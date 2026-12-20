@@ -25,3 +25,8 @@ test-server = ["koema-appimage/test-server"]
 [dev-dependencies]
 proptest.workspace = true
 koema-aur = { path = ".", features = ["test-server"] }
+
+# `arch_container`: set by scripts/check-arch.sh, it leaves out the tests that need user namespaces
+# and the user's systemd, which a Docker container has not.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(arch_container)"] }

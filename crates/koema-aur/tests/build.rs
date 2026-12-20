@@ -95,6 +95,7 @@ fn running(needle: &str) -> bool {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_real_build_gives_the_package_with_the_right_contents() {
     for extension in [".pkg.tar.xz", ".pkg.tar.zst"] {
         let c = case(&format!("build-real{}", &extension[9..]));
@@ -125,6 +126,8 @@ fn a_real_build_gives_the_package_with_the_right_contents() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_package_function_that_copies_with_cp_a_builds_and_the_files_belong_to_root() {
     let c = case("build-cp-a");
     // `cp -a` inside fakeroot in the box: the owner 0 does not exist in the user namespace
@@ -138,6 +141,7 @@ fn a_package_function_that_copies_with_cp_a_builds_and_the_files_belong_to_root(
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_recipe_that_downloads_in_build_fails_with_its_own_error_until_the_person_allows_it() {
     let c = case("build-network");
     let url = inside(&c.server.url(1, "/extra"));
@@ -156,6 +160,8 @@ fn a_recipe_that_downloads_in_build_fails_with_its_own_error_until_the_person_al
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_network_question_is_for_failures_that_print_a_network_error() {
     let network = [
         "curl: (6) Could not resolve host: example.org",
@@ -216,6 +222,7 @@ build() { probe b; }
 "#;
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_build_cannot_reach_what_is_outside_in_either_step() {
     let c = case("build-probe");
     // a fake home with something worth stealing, and a victim process outside
@@ -259,6 +266,7 @@ fn the_build_cannot_reach_what_is_outside_in_either_step() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_process_left_running_does_not_outlive_the_build() {
     let c = case("build-leftover");
     let (a, b) = (200_000 + std::process::id(), 300_000 + std::process::id());
@@ -270,6 +278,7 @@ fn a_process_left_running_does_not_outlive_the_build() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_build_that_allocates_without_end_is_killed_at_the_memory_limit() {
     let c = case("build-memory");
     let n = 500_000 + std::process::id();
@@ -288,6 +297,7 @@ fn a_build_that_allocates_without_end_is_killed_at_the_memory_limit() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_normal_build_passes_under_the_scope_and_sees_nothing_of_it() {
     let c = case("build-scope");
     let probe = "build() { echo \"ADJ-$(cat /proc/self/oom_score_adj)\"; echo \"ENV-$(env | grep -cE 'XDG_|DBUS|RUNTIME')\"; }";
@@ -299,6 +309,7 @@ fn a_normal_build_passes_under_the_scope_and_sees_nothing_of_it() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_limits_hold_disk_output_and_time() {
     let c = case("build-limits");
     let limited = |f: fn(&mut koema_aur::sandbox::Limits)| {
@@ -341,6 +352,7 @@ fn the_limits_hold_disk_output_and_time() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn cancel_in_the_middle_of_either_step_kills_the_whole_tree_and_cleans_up() {
     for (i, step) in ["prepare", "build"].into_iter().enumerate() {
         let c = case(&format!("build-cancel-{step}"));
@@ -413,6 +425,7 @@ fn what_was_reviewed_is_what_is_built() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn what_step_a_changes_in_the_recipe_is_undone_before_step_b() {
     let c = case("build-rewrite");
     let functions = format!(
@@ -425,6 +438,7 @@ fn what_step_a_changes_in_the_recipe_is_undone_before_step_b() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_package_that_declares_more_than_the_recipe_is_refused() {
     let c = case("build-differs");
     // the recipe's .SRCINFO says no dependencies; the PKGBUILD makes the package depend on glibc
@@ -436,6 +450,7 @@ fn a_package_that_declares_more_than_the_recipe_is_refused() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_library_whose_version_makepkg_fills_in_is_what_the_recipe_declared() {
     let c = case("build-soname");
     let functions = "build() { echo 'int toy;' > t.c; gcc -shared -Wl,-soname,libtoy.so.1 -o libtoy.so.1 t.c; }\n\
@@ -446,6 +461,7 @@ fn a_library_whose_version_makepkg_fills_in_is_what_the_recipe_declared() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn keys_that_cannot_be_had_are_an_error_of_their_own() {
     let c = case("build-keys");
     let key = "0123456789ABCDEF0123456789ABCDEF01234567";

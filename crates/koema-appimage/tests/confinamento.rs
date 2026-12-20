@@ -57,6 +57,7 @@ if (echo x > /usr/probe) ; then echo usr=writable; else echo usr=blocked; fi
 if (echo x > /koema-inner) ; then echo inner=writable; else echo inner=blocked; fi"#;
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_confined_probe_reaches_neither_the_network_nor_the_home() {
     let dir = scratch("probe");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -101,6 +102,7 @@ fn the_confined_probe_reaches_neither_the_network_nor_the_home() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_library_runs_the_probe_with_the_file_as_its_input() {
     let dir = scratch("run");
     let probe = script(&dir, "read -r -n 8 head; echo \"got=$head\"");
@@ -115,6 +117,7 @@ fn the_library_runs_the_probe_with_the_file_as_its_input() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_reader_that_loops_is_killed_by_the_wall_clock_and_by_the_cpu_limit() {
     let dir = scratch("loop");
     let probe = script(&dir, "while :; do :; done");
@@ -152,6 +155,7 @@ fn a_reader_that_loops_is_killed_by_the_wall_clock_and_by_the_cpu_limit() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_reader_that_asks_for_too_much_memory_is_stopped() {
     let dir = scratch("memory");
     let probe = script(
@@ -176,6 +180,7 @@ fn a_reader_that_asks_for_too_much_memory_is_stopped() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_answer_is_capped_and_a_reader_that_dies_has_no_answer() {
     let dir = scratch("cap");
     let input = || File::open(write(&dir, "in", b"x")).unwrap();
@@ -209,6 +214,7 @@ fn answer_of(dir: &Path, json: &str) -> koema_appimage::Info {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_answer_of_the_reader_is_checked_again() {
     let dir = scratch("answer");
     let ok = r#"{"read":{"name":"Fine","comment":null,"categories":["Utility"],"terminal":false,"version":null,"wm_class":null,"icon":null,"icon_note":"missing","update_info":null}}"#;
@@ -252,6 +258,7 @@ fn exists(p: &Path) -> bool {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn an_appimage_that_would_leave_a_sentinel_if_run_is_read_and_never_run() {
     let dir = scratch("sentinel");
     let sentinel = dir.join("it-was-run");
@@ -312,6 +319,7 @@ fn an_appimage_that_would_leave_a_sentinel_if_run_is_read_and_never_run() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn without_a_reader_the_file_is_not_read_and_not_run() {
     let dir = scratch("noreader");
     let sentinel = dir.join("it-was-run");
@@ -346,6 +354,7 @@ fn without_a_reader_the_file_is_not_read_and_not_run() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_hundred_megabyte_image_through_the_sandbox() {
     let mut w = writer(Compressor::Zstd);
     file(&mut w, "/harmless.desktop", DESKTOP.as_bytes());
@@ -365,6 +374,7 @@ fn a_hundred_megabyte_image_through_the_sandbox() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn an_svg_icon_is_drawn_inside_the_sandbox_and_a_fifo_is_not_opened() {
     let dir = scratch("svg-sandbox");
     let mut w = writer(Compressor::Gzip);

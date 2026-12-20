@@ -49,3 +49,8 @@ smithay = { workspace = true, features = ["wayland_frontend", "desktop"] }
 png = "0.18"
 # The made-up AppImages of koema-appimage's own tests (tests/appimages): the same version and features.
 backhand = { version = "0.25.5", default-features = false, features = ["gzip", "xz", "zstd"] }
+
+# `arch_container`: set by scripts/check-arch.sh, it leaves out the tests that need user namespaces
+# and the user's systemd, which a Docker container has not.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(arch_container)"] }

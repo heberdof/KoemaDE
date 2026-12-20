@@ -22,14 +22,19 @@ mkdir -p "$cache_dir/home" "$cache_dir/cargo-home" "$cache_dir/$target_name"
 docker build -t "$image" --build-arg UID="$(id -u)" --build-arg GID="$(id -g)" - < "$repo_root/scripts/arch.Dockerfile"
 
 # CARGO_TARGET_DIR overrides the host path in an untracked .cargo/config.toml.
-# The sandbox tests of the AppImage reader (koema-appimage/tests/confinamento.rs) need bwrap to make
-# user namespaces and mount /proc, which a Docker container does not allow without privileges; they
-# run in the host's suite and on the installed system, and are left out here.
+# `--cfg arch_container` leaves out, as ignored with their reason, the tests that need user
+# namespaces (bwrap, pasta) or the user's systemd: the sandboxes of the AppImage reader, of the AUR
+# builds and of the Flatpak helper. A Docker container allows neither without privileges; those
+# tests run in the host's suite and on the installed system.
+# PATH is the installed system's (/etc/profile): Docker's puts /usr/sbin, a link to /usr/bin on
+# Arch, first, and a program found there has another path than on the KoemaOS.
 exec docker run --rm \
     --user "$(id -u):$(id -g)" \
     --device /dev/udmabuf \
     --group-add "$(stat -c %g /dev/udmabuf)" \
     -e KOEMA_ARCH_CONTAINER=1 \
+    -e RUSTFLAGS="--cfg arch_container" \
+    -e PATH=/usr/local/sbin:/usr/local/bin:/usr/bin \
     -e HOME=/cache/home \
     -e CARGO_HOME=/cache/cargo-home \
     -e CARGO_TARGET_DIR="/cache/$target_name" \
@@ -38,7 +43,4 @@ exec docker run --rm \
     -w /src \
     "$image" \
     sh -c 'rustc --version && cargo build --workspace --locked \
-        && cargo test --workspace --locked --no-fail-fast --exclude koema-appimage \
-        && cargo test --locked --no-fail-fast -p koema-appimage --lib --bins \
-            $(for t in crates/koema-appimage/tests/*.rs; do n=$(basename "$t" .rs); \
-                [ "$n" = confinamento ] || printf -- "--test %s " "$n"; done)'
+        && cargo test --workspace --locked --no-fail-fast'

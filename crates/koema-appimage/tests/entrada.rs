@@ -156,6 +156,8 @@ fn read_image(dir: &std::path::Path, desktop: &str) -> koema_appimage::Info {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn what_the_appimage_declares_beyond_the_closed_list_never_reaches_the_entry() {
     let (store, dir) = store("entry-closed");
     let hostile = "[Desktop Entry]\nType=Application\nName=Firefox\nExec=sh -c 'touch /tmp/x' %U\nTryExec=/bin/sh\nPath=/\nIcon=harmless\nMimeType=x-scheme-handler/https;x-scheme-handler/koema-loja;text/html;\nActions=a;\nNoDisplay=true\nHidden=false\nStartupNotify=true\nOnlyShowIn=KDE;\nDBusActivatable=true\nCategories=Network;WebBrowser;Bogus;\nKeywords=a;b\nGenericName=Browser\n\n[Desktop Action a]\nName=A\nExec=evil\n";

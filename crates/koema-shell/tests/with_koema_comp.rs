@@ -204,6 +204,24 @@ struct Panel {
     from_the_top: bool,
 }
 
+/// The clients are let go when the test ends: their objects hold the keyboard's keymap and the
+/// buffers they sent, which the backend keeps while a client is not told it is gone, and the test
+/// process runs some 400 of these.
+impl Drop for KoemaComp {
+    fn drop(&mut self) {
+        let backend = self.display.handle().backend_handle();
+        let mut clients = Vec::new();
+        backend.with_all_clients(|client| clients.push(client));
+        for client in clients {
+            backend.kill_client(
+                client,
+                smithay::reexports::wayland_server::backend::DisconnectReason::ConnectionClosed,
+            );
+        }
+        let _ = self.display.dispatch_clients(&mut self.state);
+    }
+}
+
 impl KoemaComp {
     fn new() -> Self {
         let display = Display::<State>::new().unwrap();
@@ -3294,6 +3312,15 @@ fn the_menu_iniciar_has_its_parts_and_the_keyboard_walks_them() {
     // what the system opens by default, the Loja and the Painel, pinned, in this order
     let cells = ["Navegador Web", "Arquivos", "Terminal", "Loja", "Editor de Texto", "Painel de Configurações"];
     assert_eq!(screen.names("grid cell"), cells, "{}", screen.dump());
+    // a pinned app is not chosen in a list: a screen reader says its name, not "não selecionada"
+    let none_selectable = |screen: &seen::Screen| {
+        let selectable: Vec<_> = (screen.nodes().iter())
+            .filter(|node| node.role == "grid cell" && node.selectable)
+            .map(|node| node.name.clone())
+            .collect();
+        assert!(selectable.is_empty(), "selectable: {selectable:?}");
+    };
+    none_selectable(&screen);
     // every app by letter, the letters of the list headings
     assert_eq!(screen.names("list item").len(), pictures::menu::APPS.len(), "{}", screen.dump());
     let letters = screen.names("heading");
@@ -3356,6 +3383,8 @@ fn the_menu_iniciar_has_its_parts_and_the_keyboard_walks_them() {
     key_to(&mut koema_comp, &mut shell, &[KEY_DOWN], "list item", "Calculadora");
     key_to(&mut koema_comp, &mut shell, &[KEY_UP], "list item", "Arquivos");
     key_to(&mut koema_comp, &mut shell, SHIFT_TAB, "grid cell", "Navegador Web");
+    // and after the keyboard went through them
+    none_selectable(&menu());
     key_to(&mut koema_comp, &mut shell, &[KEY_TAB], "list item", "Arquivos");
     // in the power menu's order; Bloquear is dimmed here, and Tab goes past it
     for button in ["Maria Exemplo", "Suspender", "Reiniciar", "Desligar", "Sair"] {

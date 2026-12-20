@@ -22,3 +22,8 @@ path = "src/bin/koema-flatpak-ajudante/main.rs"
 proptest.workspace = true
 # What `koema_loja::catalog` makes of what Flathub gives (tests/catalogo.rs).
 koema-loja = { path = "../koema-loja" }
+
+# `arch_container`: set by scripts/check-arch.sh, it leaves out the tests that need user namespaces
+# and the user's systemd, which a Docker container has not.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(arch_container)"] }

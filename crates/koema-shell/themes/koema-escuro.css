@@ -24,10 +24,10 @@
  *
  *   As zonas da barra, caixas dentro de .taskbar:
  *     .taskbar-center           ao centro: o botão do Menu Iniciar e os aplicativos
- *       .taskbar-start-button   o botão do Menu Iniciar, uma image com o símbolo do Koema
- *                               (o do Tema embutido em vigor; num Tema do usuário, o do
- *                               Koema Escuro ou o de -koema-start-symbol, abaixo); o
- *                               tamanho dele é o -gtk-icon-size
+ *       .taskbar-start-button   o botão do Menu Iniciar, um button (flat) com o símbolo do
+ *                               Koema numa image (o do Tema embutido em vigor; num Tema do
+ *                               usuário, o do Koema Escuro ou o de -koema-start-symbol,
+ *                               abaixo); o tamanho do símbolo é o -gtk-icon-size do button
  *       .taskbar-apps           os aplicativos fixados e os abertos, um botão .taskbar-app para
  *                               cada um
  *         .taskbar-app-menu     o menu do botão direito de um deles, um menu do GTK

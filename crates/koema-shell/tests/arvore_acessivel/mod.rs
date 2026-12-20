@@ -85,7 +85,6 @@ fn windows(screen: &seen::Screen) -> Vec<String> {
 
 /// The button names of the bars that open a panel (the others change the desktop or the tiling).
 const OPENERS: &[&str] = &["Ajustes rápidos", "Relógio", "Rede", "Volume", "Notificações", "Clima"];
-const ALT_S: &[u32] = &[56, 31];
 
 #[test]
 fn every_control_of_the_bars_the_ilha_and_their_panels_has_a_name_and_the_keyboard_finds_it() {
@@ -113,9 +112,8 @@ fn every_control_of_the_bars_the_ilha_and_their_panels_has_a_name_and_the_keyboa
     }
     let named: Vec<String> = bar.names("button").iter().map(|name| name.to_string()).collect();
 
-    // the Menu Iniciar: the shortcut opens it (its button is a picture with a click and has no action
-    // for a screen reader to call, which the first panel below would need)
-    koema_comp.chord(ALT_S);
+    // the Menu Iniciar, by its button's own action, as a screen reader calls it
+    seen.click(bar.find("button", "Menu Iniciar").expect("the button, found above"));
     koema_comp.run_until(&mut shell, "the Menu", |_, _| {
         seen.screen().window("Menu Iniciar do monitor headless-1").find("button", "Desligar").map(|_| ())
     });

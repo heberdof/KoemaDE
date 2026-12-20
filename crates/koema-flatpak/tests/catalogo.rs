@@ -9,6 +9,7 @@ use std::{fs, process::Command};
 use common::*;
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_remotes_catalogue_is_downloaded_and_the_loja_reads_what_it_can_of_it() {
     let env = Env::new("catalogo");
     env.publish_here(&App::default());

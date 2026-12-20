@@ -904,6 +904,8 @@ Antes de enviar uma mudança, compile e teste no Arch Linux, a base do KoemaOS, 
 
 O script constrói a imagem (`scripts/arch.Dockerfile`, com um usuário do mesmo uid de quem o roda, que o `dbus-daemon` dos testes exige) e roda `cargo build` e `cargo test` dentro dela; termina com erro se algo falhar. O build e o cache do Cargo do contêiner ficam em `${XDG_CACHE_HOME:-~/.cache}/koema/arch`, separados do build do host. A imagem não tem data fixa: o KoemaOS acompanha o Arch, e ela pega o Arch de quando é construída.
 
+Os testes que precisam de isolamento de verdade (namespaces de usuário, para o `bwrap` e o `pasta`, e o systemd do usuário) ficam de fora no contêiner, que não os dá sem privilégios: o script compila com `--cfg arch_container`, e esses testes aparecem como ignorados, com o motivo. Eles rodam na suíte do host e no sistema instalado.
+
 No Arch, os nomes dos layouts do teclado em português vêm do próprio `xkeyboard-config`; basta o locale `pt_BR.UTF-8` gerado (sem ele, o Painel mostra os nomes em inglês).
 
 ## Licença

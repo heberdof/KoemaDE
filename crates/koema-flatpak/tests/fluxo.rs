@@ -27,6 +27,7 @@ fn installed(env: &Env, id: &str) -> Option<koema_flatpak::Installed> {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn plan_then_install_with_progress() {
     let env = Env::new("instalar");
     env.publish_here(&App::default());
@@ -66,6 +67,7 @@ fn plan_then_install_with_progress() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn an_update_that_asks_for_more_says_so_and_what_runs_is_what_was_planned() {
     let env = Env::new("atualizar");
     env.publish_here(&App::default());
@@ -102,6 +104,7 @@ fn an_update_that_asks_for_more_says_so_and_what_runs_is_what_was_planned() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn removing_takes_the_runtimes_nobody_uses_and_the_data_only_when_asked() {
     let env = Env::new("remover");
     env.publish_here(&App::default());
@@ -148,6 +151,7 @@ fn removing_takes_the_runtimes_nobody_uses_and_the_data_only_when_asked() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn cancelling_in_the_middle_leaves_the_app_not_installed() {
     let env = Env::new("cancelar");
     env.publish_here(&App { payload: 160 * 1024 * 1024, ..App::default() });
@@ -177,6 +181,7 @@ fn cancelling_in_the_middle_leaves_the_app_not_installed() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_repository_signed_with_another_key_installs_nothing() {
     let env = Env::new("assinatura");
     let other_home = env.dir.join("gpg-other");
@@ -198,6 +203,7 @@ fn a_repository_signed_with_another_key_installs_nothing() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn an_app_whose_runtime_no_remote_has_needs_another_remote() {
     let env = Env::new("sem-runtime");
     env.publish_here(&App { runtime: false, ..App::default() });
@@ -207,6 +213,7 @@ fn an_app_whose_runtime_no_remote_has_needs_another_remote() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn end_of_life_is_refused_to_install_and_said_for_what_is_installed() {
     let env = Env::new("eol");
     env.publish_here(&App { end_of_life: Some("Replaced by something else"), ..App::default() });
@@ -229,6 +236,7 @@ fn end_of_life_is_refused_to_install_and_said_for_what_is_installed() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_masked_app_is_never_updated_and_is_said() {
     let env = Env::new("mascarado");
     env.publish_here(&App::default());
@@ -244,6 +252,7 @@ fn a_masked_app_is_never_updated_and_is_said() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn names_are_checked_before_anything_and_the_missing_is_told() {
     let env = Env::new("nomes");
     env.publish_here(&App::default());
@@ -278,6 +287,7 @@ impl Drop for EndRevokefs {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_helper_killed_while_it_installs_leaves_nothing_half_done() {
     let env = Env::new("helper-morto");
     let _revokefs = EndRevokefs(env.dir.clone());
@@ -310,6 +320,7 @@ fn the_helper_killed_while_it_installs_leaves_nothing_half_done() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn no_free_space_is_told() {
     let env = Env::new("sem-espaco");
     env.publish_here(&App { payload: 1024 * 1024, ..App::default() });
@@ -333,6 +344,7 @@ fn run_ostree_config(env: &Env, key: &str, value: &str) {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_data_of_an_app_that_is_still_installed_is_not_deleted() {
     let env = Env::new("dados-ainda");
     env.publish_here(&App::default());

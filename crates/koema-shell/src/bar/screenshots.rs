@@ -17,7 +17,7 @@ use std::{
 };
 
 use gettextrs::gettext;
-use gtk4::{gio, glib, prelude::*};
+use gtk4::{gdk, gio, glib, prelude::*};
 use koema_shell::notifications::dbus::{NAME, PATH};
 
 use crate::koema_comp::{KoemaComp, RecordingEnd};
@@ -101,7 +101,10 @@ fn open(path: &str, kind: &str) {
     if viewer.is_some_and(|app| !koema_shell::accounts::parental::current().allows(&app)) {
         return;
     }
-    if let Err(error) = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>) {
+    // with the screen's launch context, as from the Menu Iniciar: the app gets a token, by which
+    // Koema Comp brings its window to the user (also one of an app that was already open)
+    let context = gdk::Display::default().map(|display| display.app_launch_context());
+    if let Err(error) = gio::AppInfo::launch_default_for_uri(&uri, context.as_ref()) {
         eprintln!("{} {error}", gettext("Koema Shell: captura de tela:"));
     }
 }

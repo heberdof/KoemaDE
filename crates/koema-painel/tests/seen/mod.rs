@@ -24,6 +24,7 @@ const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const CHECKED: u32 = 4;
 const PRESSED: u32 = 20;
 const SELECTED: u32 = 23;
+const SELECTABLE: u32 = 22;
 const EXPANDED: u32 = 10;
 const FOCUSED: u32 = 12;
 const FOCUSABLE: u32 = 11;
@@ -57,6 +58,9 @@ pub struct Node {
     pub focusable: bool,
     /// A toggle that is down, a mark that is set, or the row chosen in a list.
     pub chosen: bool,
+    /// Can be chosen: a screen reader says "não selecionada" of one that is not.
+    #[allow(dead_code)] // only the shell's tests ask
+    pub selectable: bool,
     /// What opens something (a Painel, a list) and has it open now.
     #[allow(dead_code)] // only the shell's tests ask
     pub expanded: bool,
@@ -236,6 +240,7 @@ impl Seen {
             focused: has(FOCUSED),
             focusable: has(FOCUSABLE),
             chosen: has(CHECKED) || has(PRESSED) || has(SELECTED),
+            selectable: has(SELECTABLE),
             expanded: has(EXPANDED),
             modal: has(MODAL),
             showing: has(SHOWING),

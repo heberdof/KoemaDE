@@ -12,6 +12,8 @@
 # polkit: libpolkit-agent-1, which the Koema Shell's authentication agent links.
 # libsoup3 (the weather's HTTP client) and glib-networking (the TLS and proxy GIO loads for it).
 # flatpak: libflatpak, which the Loja's Flatpak helper (koema-flatpak) links.
+# passt: the pasta the AUR builds need, so the test of a machine without the user's systemd reaches
+# that refusal and not an earlier one (the builds themselves are left out here, scripts/check-arch.sh).
 # Not pinned to a date: the KoemaOS follows Arch, so the check takes Arch as it is when the image
 # is built; Docker keeps that build until this file changes.
 FROM archlinux:base-devel
@@ -26,18 +28,19 @@ RUN pacman -Syu --noconfirm --needed \
     libpulse pipewire pipewire-pulse \
     polkit \
     libsoup3 glib-networking \
-    flatpak \
+    flatpak passt \
  && pacman -Scc --noconfirm \
  && install -d -m 1777 /tmp/.X11-unix
 # en_US.UTF-8: the one locale besides C that the English tests need (glibc ignores LANGUAGE in C and
 # C.UTF-8), and the language the KoemaOS installs for English. es_MX.UTF-8 is the same for the
-# Spanish test of the Painel.
+# Spanish test of the Painel, and pt_BR.UTF-8 for the Loja's tests, which run in Portuguese.
 # The Docker image's pacman.conf does not extract the locale definitions (NoExtract), so glibc is
 # installed again with them, or es_MX has no definition to generate from.
 RUN sed -i '/^NoExtract.*i18n/d' /etc/pacman.conf && pacman -Sy --noconfirm glibc \
  && pacman -Scc --noconfirm
-RUN sed -i -e 's/^#en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' -e 's/^#es_MX.UTF-8 UTF-8/es_MX.UTF-8 UTF-8/' /etc/locale.gen && locale-gen \
- && locale -a | grep -qx en_US.utf8 && locale -a | grep -qx es_MX.utf8
+RUN sed -i -e 's/^#en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' -e 's/^#es_MX.UTF-8 UTF-8/es_MX.UTF-8 UTF-8/' \
+        -e 's/^#pt_BR.UTF-8 UTF-8/pt_BR.UTF-8 UTF-8/' /etc/locale.gen && locale-gen \
+ && locale -a | grep -qx en_US.utf8 && locale -a | grep -qx es_MX.utf8 && locale -a | grep -qx pt_BR.utf8
 # The user check-arch.sh runs the container as, passed in by it: dbus-daemon looks its uid up and
 # refuses every connection when the password database has no such user.
 ARG UID=1000

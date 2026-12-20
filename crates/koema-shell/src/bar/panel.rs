@@ -137,32 +137,6 @@ impl Panels {
         })))
     }
 
-    /// Makes a click on `widget` open a Painel of `content()`, which the Tema names `class` and a
-    /// screen reader `name`, or close it, going where `place` says.
-    pub fn opens_at(
-        &self,
-        widget: &impl IsA<gtk::Widget>,
-        class: &'static str,
-        name: String,
-        place: Place,
-        content: impl Fn() -> gtk::Widget + 'static,
-    ) {
-        let (name, content) = (Rc::new(name), Rc::new(content));
-        let click = gtk::GestureClick::new();
-        let panels = self.clone();
-        let (named, made) = (name.clone(), content.clone());
-        click.connect_released(move |click, _, _, _| {
-            let widget = click.widget().expect("a gesture in use is on its widget");
-            panels.toggle_at(&widget, class, &named, place, &*made);
-        });
-        widget.add_controller(click);
-        // and Enter, with the bar on the keyboard
-        let panels = self.clone();
-        super::keys::item(widget, move |widget| {
-            panels.toggle_at(widget, class, &name, place, &*content)
-        });
-    }
-
     /// What a click on `widget` does: opens its Painel of `content()`, which the Tema names
     /// `class` and a screen reader `name`, closing any other, or closes it. Also for opening one
     /// without the pointer.

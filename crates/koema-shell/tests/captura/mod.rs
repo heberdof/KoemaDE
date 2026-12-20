@@ -58,12 +58,13 @@ impl Rig {
         let program = root.join("encoder.sh");
         std::fs::write(&program, STAND_IN).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // the video's viewer, by the type of a video
+        // the video's viewer, by the type of a video: it writes down the file and the activation
+        // token it was opened with (GIO hands one only to an app that says it takes one)
         let script = runtime_dir.join("viewer.sh");
         executable_file::write_executable(
             &script,
             format!(
-                "#!/bin/sh\nprintf %s \"$1\" > \"{0}/opened.new\" && mv \"{0}/opened.new\" \"{0}/opened\"\n",
+                "#!/bin/sh\nprintf '%s\\n%s' \"$1\" \"$XDG_ACTIVATION_TOKEN\" > \"{0}/opened.new\" && mv \"{0}/opened.new\" \"{0}/opened\"\n",
                 root.display()
             ),
         );
@@ -72,7 +73,7 @@ impl Rig {
         std::fs::write(
             applications.join("org.koemaos.Viewer.desktop"),
             format!(
-                "[Desktop Entry]\nType=Application\nName=Visualizador\nExec=\"{}\" %f\nMimeType=video/mp4;video/x-matroska;\nNoDisplay=true\n",
+                "[Desktop Entry]\nType=Application\nName=Visualizador\nExec=\"{}\" %f\nMimeType=video/mp4;video/x-matroska;\nNoDisplay=true\nStartupNotify=true\n",
                 script.display()
             ),
         )
@@ -524,7 +525,11 @@ fn a_recording_of_the_screen_shows_the_sign_on_every_taskbar_counts_stops_once_a
     let opened = rig.root.join("opened");
     rig.koema_comp
         .click_until(&mut rig.shell, at, "the video opened", |_| opened.exists());
-    assert!(std::fs::read_to_string(&opened).unwrap().contains(".mp4"));
+    let opened = std::fs::read_to_string(&opened).unwrap();
+    let (file, token) = opened.split_once('\n').unwrap();
+    assert!(file.ends_with(".mp4"), "{file}");
+    // as an app opened from the Menu Iniciar: Koema Comp brings its window to the user
+    assert!(!token.is_empty(), "opened with an activation token");
 }
 
 /// With the keyboard: Tab and the arrows move among the controls, Enter and Space press, each
@@ -622,15 +627,27 @@ fn the_end_of_a_recording_is_told_by_how_it_ended_and_only_once_the_session_is_u
     // the lock ends a recording, and nothing is said of it while the session is locked
     let mut rig = Rig::new("captura-aviso-bloqueio", &[(1280, 720)]);
     rig.start_recording();
+    // a recording stopped before its first frame keeps nothing and is not saved: the lock comes
+    // after one (on a loaded machine the encoder starts late)
+    rig.until("a frame written to the encoder", |rig, _| {
+        let written = rig.koema_comp.state.recording.frames().map(|(written, _)| written);
+        written.is_some_and(|written| written > 0).then_some(())
+    });
     let mut window = TestWindow::open(&mut rig.koema_comp, &mut rig.shell, "org.koemaos.TestApp", "Tela de bloqueio");
     let lock = window.lock_session(&mut rig.koema_comp, &mut rig.shell);
     rig.until("the recording ended by the lock", |rig, _| (!rig.koema_comp.state.recording.is_recording()).then_some(()));
-    rig.frames(2500);
+    // the video finished, its hidden file gone (on a loaded machine the encoder takes its time),
+    // and a while after it still nothing is said
+    rig.until("the video the lock ended, saved", |rig, _| {
+        let files = rig.files("videos");
+        let saved = |file: &PathBuf| !file.file_name().unwrap().to_string_lossy().starts_with('.');
+        (files.len() == 1 && files.iter().all(saved)).then_some(())
+    });
+    rig.frames(1000);
     let screen = rig.read();
     for title in ["Koema Shell: Gravação salva", "Koema Shell: Gravação não salva"] {
         assert!(screen.window(title).nodes().is_empty(), "{title}: {}", screen.dump());
     }
-    assert_eq!(rig.files("videos").len(), 1);
     // the person is back: now the aviso says the recording was saved
     window.unlock_session(lock, &mut rig.koema_comp, &mut rig.shell);
     rig.until("the aviso of the recording the lock ended, after the unlock", |_, screen| {

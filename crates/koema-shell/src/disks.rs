@@ -209,9 +209,12 @@ pub fn open_in_file_manager(uri: &str) {
     if manager.as_ref().is_some_and(|app| !crate::accounts::parental::current().allows(app)) {
         return;
     }
+    // the program gets a token, as an app opened from the Menu Iniciar does
+    use gtk4::prelude::DisplayExt;
+    let context = gtk4::gdk::Display::default().map(|display| display.app_launch_context());
     let launched = manager
-        .map(|app| app.launch_uris(&[uri], None::<&gio::AppLaunchContext>))
-        .unwrap_or_else(|| gio::AppInfo::launch_default_for_uri(uri, None::<&gio::AppLaunchContext>));
+        .map(|app| app.launch_uris(&[uri], context.as_ref()))
+        .unwrap_or_else(|| gio::AppInfo::launch_default_for_uri(uri, context.as_ref()));
     if let Err(error) = launched {
         eprintln!("{} {error}", gettext("Koema Shell: discos:"));
     }

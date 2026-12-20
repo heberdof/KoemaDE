@@ -77,8 +77,9 @@ fn link(text: &str, uri: &str, panels: &Panels) -> gtk::LinkButton {
     link.set_halign(gtk::Align::Start);
     let panels = panels.clone();
     link.connect_activate_link(move |link| {
-        if let Err(error) = gio::AppInfo::launch_default_for_uri(&link.uri(), None::<&gio::AppLaunchContext>)
-        {
+        // the browser gets a token, as an app opened from the Menu Iniciar does
+        let context = link.display().app_launch_context();
+        if let Err(error) = gio::AppInfo::launch_default_for_uri(&link.uri(), Some(&context)) {
             eprintln!("koema-shell: weather: the link did not open: {error}");
         }
         panels.close();

@@ -153,6 +153,7 @@ fn only_wakes_for_a_reason(koema_comp: &mut KoemaComp, loja: &mut Loja) {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn an_address_makes_a_card_and_nothing_is_downloaded_or_kept_until_the_person_says_yes() {
     let server = Server::start();
     server.set("/App-1.0-x86_64.AppImage", Resp::ok(app_bytes(None)));
@@ -210,6 +211,7 @@ fn only_baixar_saves_to_the_downloads_folder_without_making_it_executable_or_ins
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_site_that_sends_the_download_elsewhere_after_the_card_is_named_in_the_last_question() {
     let server = Server::start();
     server.set("/real/Tool.AppImage", Resp::ok(app_bytes(None)));
@@ -426,6 +428,7 @@ fn a_relative_path_is_the_folder_of_who_called_also_for_the_loja_already_open() 
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_file_of_the_disk_is_read_closed_and_its_own_proposal_of_an_origem_is_taken_only_when_accepted() {
     let server = Server::start();
     let file = {
@@ -462,6 +465,7 @@ fn a_file_of_the_disk_is_read_closed_and_its_own_proposal_of_an_origem_is_taken_
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn an_appimage_for_another_processor_is_refused_in_words_and_nothing_is_kept() {
     let server = Server::start();
     let mut bytes = app_bytes(None);

@@ -22,6 +22,7 @@ fn fetch(name: &str, bytes: Vec<u8>) -> (Result<koema_aur::Recipe, Error>, std::
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_good_snapshot_gives_the_recipe() {
     let (r, dir) = fetch("archive-good", good(&[("toy.install", "post_install() { :; }\n")]));
     let r = r.unwrap();
@@ -39,6 +40,7 @@ fn a_good_snapshot_gives_the_recipe() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_recipe_is_never_run_to_be_read() {
     let marker = scratch("archive-marker").join("ran");
     let evil = format!("pkgname=toy\npkgver=1\npkgrel=1\narch=(any)\ntouch {m}\n_x=$(touch {m})\n", m = marker.display());
@@ -52,6 +54,7 @@ fn raw(entries: Vec<Vec<u8>>) -> Vec<u8> {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn hostile_archives_are_refused() {
     let info = srcinfo("toy", "1-1", "");
     let ok = |name: &str| entry(&format!("toy/{name}"), Kind::File, if name == "PKGBUILD" { PKGBUILD.as_bytes() } else { info.as_bytes() }, "");
@@ -74,6 +77,7 @@ fn hostile_archives_are_refused() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_million_files_and_a_bomb_are_refused_quickly() {
     let t = std::time::Instant::now();
     let many = gzip(|w| {
@@ -107,6 +111,7 @@ fn a_million_files_and_a_bomb_are_refused_quickly() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_recipe_without_its_files_or_for_another_base_is_refused() {
     let (r, _) = fetch("archive-nopkg", snapshot("toy", &[(".SRCINFO", &srcinfo("toy", "1-1", ""))]));
     assert!(matches!(r, Err(Error::NoPkgbuild)), "{r:?}");

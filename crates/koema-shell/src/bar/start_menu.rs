@@ -37,7 +37,7 @@ use super::{
 const FALLBACK: &str = "start-here";
 
 thread_local! {
-    /// The symbol of the Tema in force, `None` when it did not load, and every bar's button.
+    /// The symbol of the Tema in force, `None` when it did not load, and every bar button's symbol.
     static SYMBOL: RefCell<(Option<gtk::Svg>, Vec<glib::WeakRef<gtk::Image>>)> = Default::default();
 }
 
@@ -92,26 +92,28 @@ pub struct Parts {
 pub type AccountWatchers = Rc<RefCell<Vec<Box<dyn Fn(&accounts::dbus::Source) -> bool>>>>;
 
 /// The Menu Iniciar button of one bar: a click opens the Menu on that bar's monitor. Pinning
-/// from the Menu to the bar needs `open_apps`.
-pub fn button(parts: &Parts, open_apps: Option<OpenApps>) -> gtk::Image {
+/// from the Menu to the bar needs `open_apps`. A button of GTK's, with the symbol inside, so that
+/// a screen reader can click it too.
+pub fn button(parts: &Parts, open_apps: Option<OpenApps>) -> gtk::Button {
     let label = gettext("Menu Iniciar");
-    let button = gtk::Image::builder()
-        .tooltip_text(&label)
-        .accessible_role(gtk::AccessibleRole::Button)
+    // the button says what it is; the symbol is only seen
+    let symbol = gtk::Image::builder()
+        .accessible_role(gtk::AccessibleRole::Presentation)
         .build();
-    button.update_property(&[gtk::accessible::Property::Label(&label)]);
-    button.add_css_class("taskbar-start-button");
-    SYMBOL.with_borrow_mut(|(shown, buttons)| {
-        show(&button, shown);
-        buttons.push(button.downgrade());
+    SYMBOL.with_borrow_mut(|(shown, symbols)| {
+        show(&symbol, shown);
+        symbols.push(symbol.downgrade());
     });
-    let (menu_parts, weak) = (parts.clone(), button.downgrade());
-    parts
-        .panels
-        .opens_at(&button, "start-menu", label, Place::Monitor, move || {
-            let button = weak.upgrade().expect("the button that opens it is in its bar");
+    let button = gtk::Button::builder().child(&symbol).tooltip_text(&label).build();
+    button.update_property(&[gtk::accessible::Property::Label(&label)]);
+    button.add_css_class("flat");
+    button.add_css_class("taskbar-start-button");
+    let (panels, menu_parts) = (parts.panels.clone(), parts.clone());
+    button.connect_clicked(move |button| {
+        panels.toggle_at(button.upcast_ref(), "start-menu", &label, Place::Monitor, || {
             content(&menu_parts, open_apps.clone(), button.upcast_ref())
         });
+    });
     button
 }
 
@@ -123,7 +125,7 @@ type Button = (WlOutput, glib::WeakRef<gtk::Widget>);
 
 impl Buttons {
     /// Keeps `button`, of the bar on `monitor`, while that bar lasts.
-    pub fn add(&self, button: &gtk::Image, monitor: &gdk::Monitor) {
+    pub fn add(&self, button: &gtk::Button, monitor: &gdk::Monitor) {
         let output = monitor
             .downcast_ref::<gdk4_wayland::WaylandMonitor>()
             .and_then(|monitor| monitor.wl_output());
@@ -662,6 +664,10 @@ impl Menu {
         let name = self.cell_name(&entry.name);
         content.append(&name);
         let child = gtk::FlowBoxChild::new();
+        // the grid chooses nothing, but GTK marks each of its cells as one that can be chosen, and
+        // a screen reader says "não selecionada" after the name; the mark is set again by the
+        // time the cell is shown
+        child.connect_map(|child| child.reset_state(gtk::AccessibleState::Selected));
         child.set_child(Some(&content));
         child.set_size_request(self.cell_width, -1);
         child.update_property(&[gtk::accessible::Property::Label(&entry.name)]);

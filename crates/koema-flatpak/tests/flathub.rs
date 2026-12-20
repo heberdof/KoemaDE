@@ -52,6 +52,7 @@ fn flathub_is_added_checked_and_never_replaced() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_remote_called_flathub_with_another_address_or_key_is_left_alone() {
     // another address
     let env = Env::new("flathub-outro-endereco");
@@ -106,6 +107,7 @@ fn watched() -> Vec<PathBuf> {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn nothing_of_this_machines_own_flatpak_is_read_or_written() {
     let before: Vec<_> = watched().iter().map(|p| stamp(p)).collect();
     let env = Env::new("isolamento");

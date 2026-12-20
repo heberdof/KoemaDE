@@ -1960,7 +1960,12 @@ fn the_janelas_and_efeitos_pages_write_each_key_and_none_goes_back() {
     }
     koema_comp.wait(&mut painel, Duration::from_secs(2));
     radii.extend(number(&read(&file), "corner_radius"));
-    assert_eq!(radii.last(), Some(&13.0), "{radii:?}");
+    if radii.last() != Some(&13.0) {
+        // once, on a machine loaded past the test's own work, only the first key counted: where
+        // the keyboard is then tells a key that went elsewhere from one the Painel undid
+        let screen = koema_comp.read(&mut painel, &seen);
+        panic!("each key counts: {radii:?}, in\n{}", screen.dump());
+    }
     assert!(radii.is_sorted(), "never back: {radii:?}");
     let text = koema_comp.press(&mut painel, &[], &[HOME], &file);
     assert_eq!(number(&text, "corner_radius"), Some(0.0), "{text}");
@@ -3145,7 +3150,14 @@ const PAGES_WITHOUT_LINES: [&str; 1] = ["Som"];
 /// the search never indexed is looked for all the same; and every option of the models is one of
 /// them.
 fn every_line_is_found_and_led_to(name: &str, shard: usize, of: usize) {
-    let (mut koema_comp, mut painel, config, seen) = open_seen(name, |_| {});
+    // a terminal of its own, which the default pins, so the Aplicativos fixados line has an app to
+    // take the keyboard on a machine with none installed, as the Arch container
+    let (mut koema_comp, mut painel, config, seen) = open_seen(name, |runtime_dir| {
+        let applications = runtime_dir.join("data/applications");
+        std::fs::create_dir_all(&applications).unwrap();
+        let entry = "[Desktop Entry]\nType=Application\nName=koema-test-terminal\nExec=true\nCategories=System;TerminalEmulator;\n";
+        std::fs::write(applications.join("koema-test-terminal.desktop"), entry).unwrap();
+    });
     let pages: Vec<String> = (seen.screen().names("list item").into_iter())
         .map(str::to_owned)
         .collect();

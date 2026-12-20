@@ -434,6 +434,7 @@ fn server() -> &'static Server {
 
 /// Without this the property above could pass by only ever reaching a refusal.
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_frame_of_the_snapshots_is_one_that_is_taken() {
     let (server, dir) = (server(), scratch("propriedades-moldura-arquivo"));
     let recipe = aur(server, &dir).unpack("toy", &tarball(&[("toy/extra.txt".into(), 0, b"x".to_vec())], true, None, None), &cancel()).unwrap();

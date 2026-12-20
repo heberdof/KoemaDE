@@ -400,6 +400,7 @@ fn accept(koema_comp: &mut KoemaComp, loja: &mut Loja, world: &World) {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_page_has_the_button_at_the_top_and_the_window_shows_the_recipe_as_plain_text_with_the_marks_the_findings_and_the_caveat() {
     let server = Server::start();
     serve(&server, "toyaur", &toy("toyaur", "# hidden: \u{202E}x\u{200b}y\n", ""), "");
@@ -444,6 +445,7 @@ fn the_page_has_the_button_at_the_top_and_the_window_shows_the_recipe_as_plain_t
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn cancelar_in_the_window_touches_nothing_and_the_keyboard_goes_back_to_the_button() {
     let server = Server::start();
     serve(&server, "toyaur", &toy("toyaur", "", ""), "");
@@ -470,6 +472,7 @@ fn cancelar_in_the_window_touches_nothing_and_the_keyboard_goes_back_to_the_butt
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_recipe_that_changes_while_it_is_read_is_shown_again_and_nothing_is_accepted() {
     let server = Server::start();
     serve(&server, "toyaur", &toy("toyaur", "", ""), "");
@@ -492,6 +495,7 @@ fn a_recipe_that_changes_while_it_is_read_is_shown_again_and_nothing_is_accepted
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn what_was_accepted_is_what_is_built_and_installed_and_the_build_leaves_nothing_behind() {
     let server = Server::start();
     let pkgbuild = toy("toyaur", "", "");
@@ -535,6 +539,7 @@ fn what_was_accepted_is_what_is_built_and_installed_and_the_build_leaves_nothing
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn updates_that_wait_hold_what_was_built_and_it_goes_on_by_itself_when_they_are_done() {
     let server = Server::start();
     serve(&server, "toyaur", &toy("toyaur", "", ""), "");
@@ -561,6 +566,7 @@ fn updates_that_wait_hold_what_was_built_and_it_goes_on_by_itself_when_they_are_
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_package_that_would_take_an_installed_one_away_is_refused_and_what_came_before_it_is_said() {
     let server = Server::start();
     serve(&server, "toyaur", &toy("toyaur", "makedepends=(coreutils)\nconflicts=(cantiga)\n", ""), "\tmakedepends = coreutils\n\tconflicts = cantiga");
@@ -583,6 +589,7 @@ fn a_package_that_would_take_an_installed_one_away_is_refused_and_what_came_befo
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_recipe_that_needs_the_internet_to_build_has_it_only_after_a_yes() {
     let server = Server::start();
     // the build works only where there is a network interface besides the loopback
@@ -600,6 +607,7 @@ fn a_recipe_that_needs_the_internet_to_build_has_it_only_after_a_yes() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn cancelar_works_in_each_step_and_nothing_stays_behind() {
     // (what the recipe does, what the line says while it does it)
     let cases = [
@@ -655,6 +663,7 @@ fn close_window(koema_comp: &mut KoemaComp, loja: &mut Loja) {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn closing_the_window_in_the_middle_of_a_build_lets_the_request_end_and_say_so() {
     let server = Server::start();
     serve(&server, "toyaur", &toy("toyaur", "", "build() { sleep 3; }"), "");
@@ -680,6 +689,7 @@ fn closing_the_window_in_the_middle_of_a_build_lets_the_request_end_and_say_so()
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_hostile_recipe_is_plain_text_and_a_huge_one_does_not_freeze_the_window() {
     let server = Server::start();
     // markup in the recipe's own words and in a file's name, a 1.9 MB file of one line, hidden characters
@@ -752,6 +762,7 @@ fn real_calls(world: &World) -> Vec<String> {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_dependencies_recipes_are_seen_one_by_one_then_built_in_order_and_what_only_built_is_offered_for_removal() {
     let server = Server::start();
     // `gzip` (the dependency, from the AUR in this test) and `coreutils` (from the repositories) are what
@@ -824,6 +835,7 @@ fn radio_of(screen: &seen::Screen, start: &str) -> Option<seen::Node> {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_name_only_a_provides_answers_is_picked_by_the_loja_with_trocar_and_changing_it_changes_what_is_installed() {
     let server = Server::start();
     let (mut koema_comp, mut loja, world) = provides_world(&server, "aur-provides", &["jre-a", "jre-b"], &[]);
@@ -856,6 +868,7 @@ fn a_name_only_a_provides_answers_is_picked_by_the_loja_with_trocar_and_changing
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_list_of_trocar_works_with_the_keyboard_tab_enter_and_esc() {
     let server = Server::start();
     let (mut koema_comp, mut loja, world) = provides_world(&server, "aur-provides-teclado", &["jre-a", "jre-b"], &[]);
@@ -889,6 +902,7 @@ fn the_list_of_trocar_works_with_the_keyboard_tab_enter_and_esc() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn an_installed_provider_satisfies_the_name_and_nothing_is_picked_nor_installed() {
     let server = Server::start();
     let (mut koema_comp, mut loja, world) = provides_world(&server, "aur-provides-instalado", &["jre-a", "jre-b"], &["jre-b"]);
@@ -899,6 +913,7 @@ fn an_installed_provider_satisfies_the_name_and_nothing_is_picked_nor_installed(
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_picked_aur_dependency_still_has_its_own_recipe_window_and_changing_the_pick_changes_which() {
     let server = Server::start();
     serve(&server, "toyroot", &toy("toyroot", "depends=(java-runtime)\n", ""), "\tdepends = java-runtime");
@@ -949,6 +964,7 @@ fn accepted_before(server: &Server, world: &World, name: &str, pkgbuild: &str) {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn what_changed_since_the_recipe_that_was_accepted_is_shown_as_a_difference() {
     let server = Server::start();
     let before = toy("toyaur", "", "");
@@ -978,6 +994,7 @@ fn what_changed_since_the_recipe_that_was_accepted_is_shown_as_a_difference() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn an_installed_package_of_the_aur_is_recognised_in_instalados_and_removing_it_forgets_the_record() {
     let server = Server::start();
     let pkgbuild = toy("toyaur", "", "");
@@ -1015,6 +1032,7 @@ fn an_installed_package_of_the_aur_is_recognised_in_instalados_and_removing_it_f
 mod pictures_of_the_aur;
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_option_aur_opens_the_page_with_nothing_accepted_and_with_the_source_off_a_card_says_so() {
     let server = Server::start();
     serve(&server, "toyaur", &toy("toyaur", "", ""), "");
@@ -1034,6 +1052,7 @@ fn the_option_aur_opens_the_page_with_nothing_accepted_and_with_the_source_off_a
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_page_of_an_installed_package_offers_the_update_after_what_changed_and_only_when_there_is_one() {
     use private_packagekit::Package;
     for (installed, newer) in [("0.9-1", true), ("1-1", true), ("2-1", false), ("3-1", false)] {
@@ -1089,6 +1108,7 @@ fn with_only_packages_of_no_repository_installed_instalados_shows_the_aur_s_or_s
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_page_of_a_name_that_is_the_systems_says_so_at_the_top_and_has_no_button_to_accept() {
     use private_packagekit::Package;
     let server = Server::start();

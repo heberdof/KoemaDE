@@ -82,6 +82,7 @@ fn a_link_swapped_for_a_file_is_refused() {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_review_shows_what_changed_and_that_the_maintainer_changed() {
     let (server, dir) = (Server::start(), scratch("accepted-review"));
     let aur = aur(&server, &dir);

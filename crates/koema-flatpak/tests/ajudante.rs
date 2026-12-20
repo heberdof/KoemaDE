@@ -152,6 +152,7 @@ fn state_with_path(path: &str) -> String {
 }
 
 #[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn the_real_helper_without_the_library_is_no_flatpak() {
     // the real helper in a sandbox where libflatpak is an empty file: what an image without flatpak is
     let dir = scratch("ajudante-sem-biblioteca");
