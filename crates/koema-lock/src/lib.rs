@@ -2,6 +2,10 @@
 //! the password with: the shipped binary hands it [`pam::Pam`], and the tests' fake lives in
 //! test code (`examples/fake_lock.rs`), never behind a flag or a variable of the binary.
 
+#[cfg(test)]
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 pub mod authenticator;
 pub mod pam;
 pub mod ui;

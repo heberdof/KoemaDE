@@ -130,8 +130,8 @@ impl Source {
     /// The options as they are now: a switch turned off stops what it asked for, at once.
     pub fn set_options(&self, options: Options) {
         if *self.0.options.borrow() != options {
-            *self.0.options.borrow_mut() = options;
-            self.change(|_| {});
+            // stored inside, so what was shown is read under the old options
+            self.change(|_| *self.0.options.borrow_mut() = options);
         }
     }
 

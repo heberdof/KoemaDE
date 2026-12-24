@@ -4,6 +4,9 @@
 //! and the content of the frames can be looked at; one test uses the real `ffmpeg`, with video
 //! only: no test here opens a sound device.
 
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 mod common;
 #[path = "../../koema-shell/tests/executable_file/mod.rs"]
 mod executable_file;
@@ -82,7 +85,7 @@ struct Rig {
 impl Rig {
     fn new(name: &str) -> Self {
         let mut koema_comp = Headless::new();
-        let root = std::env::temp_dir().join(format!("koema-comp-recording-{}-{name}", std::process::id()));
+        let root = short_dir::base().join(format!("koema-comp-recording-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let script = root.join("encoder.sh");

@@ -5,6 +5,9 @@
 //! One module per page, and the search over all of them, next to this file, all in this one
 //! test binary. Each case gets its own directory standing for `~/.config/koema/`.
 
+#[path = "../../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 mod acessibilidade;
 mod animations;
 mod animations_preview;
@@ -33,8 +36,5 @@ mod windows;
 use std::path::PathBuf;
 
 fn config_dir(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("widget-data-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    short_dir::folder(&format!("widget-data-{name}"))
 }

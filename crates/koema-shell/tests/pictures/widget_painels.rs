@@ -1333,7 +1333,7 @@ fn serde_json_string(text: &str) -> String {
 }
 
 fn cover_bytes(side: u32) -> Vec<u8> {
-    let path = std::env::temp_dir().join(format!("capa-letras-{}.png", std::process::id()));
+    let path = crate::short_dir::base().join(format!("capa-letras-{}.png", std::process::id()));
     write_cover(&path, side);
     let bytes = std::fs::read(&path).unwrap();
     let _ = std::fs::remove_file(&path);

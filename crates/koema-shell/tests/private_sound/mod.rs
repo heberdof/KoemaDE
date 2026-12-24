@@ -6,7 +6,6 @@
 //! the server cannot start, [`Sound::start`] says why and the test is skipped.
 
 use std::{
-    hash::{DefaultHasher, Hash, Hasher},
     io::Write,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
@@ -17,6 +16,8 @@ use std::{
 
 #[path = "../die_with_parent/mod.rs"]
 mod die_with_parent;
+#[path = "../short_dir/mod.rs"]
+mod short_dir;
 use die_with_parent::SpawnTied as _;
 
 /// What the server and the tests run.
@@ -56,10 +57,8 @@ pub fn address(name: &str) -> String {
 }
 
 fn dir(name: &str) -> PathBuf {
-    // one per checkout, so two running their tests at once never share it
-    let mut checkout = DefaultHasher::new();
-    env!("CARGO_TARGET_TMPDIR").hash(&mut checkout);
-    let dir = std::env::temp_dir().join(format!("koema-sound-{:08x}-{name}", checkout.finish() as u32));
+    let dir = short_dir::base().join(format!("sound-{name}"));
+    short_dir::short(&dir);
     assert!(!dir.to_str().unwrap().contains(char::is_whitespace), "{dir:?}");
     dir
 }
@@ -324,6 +323,25 @@ impl Sound {
 
     pub fn thaw_pulse(&self) {
         Self::signal(self.pulse.as_ref().unwrap(), "-CONT");
+    }
+
+    /// `sink` becomes the default output, at `percent`, and the server hangs before it answers what the
+    /// program `follower` asks because of that: the program is held meanwhile.
+    pub fn change_and_freeze(&self, follower: u32, sink: &str, percent: &str) {
+        let signal = |name: &str| {
+            let sent = Command::new("kill").args([name, &follower.to_string()]).status();
+            assert!(sent.unwrap().success());
+        };
+        signal("-STOP");
+        self.pactl(&["set-sink-volume", sink, percent]);
+        self.set_default(sink);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.pactl(&["get-default-sink"]).trim() != sink {
+            assert!(Instant::now() < deadline, "{sink} is not the default");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.freeze_pulse();
+        signal("-CONT");
     }
 
     /// [`Sound::freeze_pulse`] for PipeWire itself.

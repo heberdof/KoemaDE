@@ -41,6 +41,10 @@
 //! [`timedate`] is the Data e hora page's, with [`timedate::dbus`] against a fake `timedated` in
 //! `tests/timedate_dbus.rs`.
 
+#[cfg(test)]
+#[path = "../tests/short_dir/mod.rs"]
+mod short_dir;
+
 /// What the variable `$name` holds in the tests' build (the `test-server` feature of the crate that
 /// uses this); always `None` in every other build, which has not even the name in it.
 #[macro_export]

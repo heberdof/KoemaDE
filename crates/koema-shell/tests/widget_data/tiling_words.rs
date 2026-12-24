@@ -38,7 +38,7 @@ fn the_tip_has_the_shortcut_when_there_is_one() {
 }
 #[test]
 fn the_shortcut_is_read_from_the_configuration_as_the_run_mode_reads_it() {
-    let dir = std::env::temp_dir().join(format!("koema-tiling-words-{}", std::process::id()));
+    let dir = crate::short_dir::base().join(format!("koema-tiling-words-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     // none written: the default, Mod+T
     assert_eq!(

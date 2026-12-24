@@ -4,7 +4,6 @@
 use std::{
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixListener,
-    path::Path,
 };
 
 use koema_config::shortcuts::{Action, Keys, Modifier};
@@ -462,7 +461,7 @@ fn a_users_shortcut_is_made_edited_and_deleted_as_its_list() {
 
 #[test]
 fn the_mode_comes_from_koema_comps_canal_de_consultas() {
-    let socket = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shortcuts-session.sock");
+    let socket = crate::short_dir::base().join("shortcuts-session.sock");
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).unwrap();
     let server = std::thread::spawn(move || {

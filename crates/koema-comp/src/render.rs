@@ -625,7 +625,7 @@ impl BackgroundEffects {
         output: &Output,
         renderer: &mut GlesRenderer,
     ) {
-        if state.picture_asked.is_some()
+        if state.picture_asked_of(output)
             || state.capture_asked(output)
             || state.ext_capture_asked(output)
             || state.screenshot_asked_of(output)
@@ -1678,7 +1678,8 @@ fn save_picture_asked(
     elements: &[OutputElement],
     output: &Output,
 ) {
-    if let Some(path) = state.picture_asked.take()
+    if state.picture_asked_of(output)
+        && let Some((path, _)) = state.picture_asked.take()
         && let Err(err) = save_picture(renderer, elements, output, &path)
     {
         eprintln!("Koema Comp: picture {}: {err}", path.display());

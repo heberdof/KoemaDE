@@ -808,13 +808,16 @@ fn a_widget_that_goes_with_the_keyboard_on_it_leaves_the_keyboard_on_its_neighbo
     );
     let seen = &world.seen;
     // the three Widgets are there before the keyboard goes to the Ilha
-    world
-        .koema_comp
-        .until_the_ilha_shows(&mut world.shell, seen, "the Tiling Widget", |_, screen| {
-            island_window(screen, "main", "headless-1")
-                .find("button", "Tiling desligado")
-                .map(|_| ())
-        });
+    world.koema_comp.until_the_ilha_shows(
+        &mut world.shell,
+        seen,
+        "the battery and the Tiling",
+        |_, screen| {
+            let ilha = island_window(screen, "main", "headless-1");
+            let battery = ilha.nodes().iter().any(|node| node.name.starts_with("Bateria"));
+            (battery && ilha.find("button", "Tiling desligado").is_some()).then_some(())
+        },
+    );
     let held_name = |koema_comp: &mut KoemaComp, shell: &mut ShellSupervisor| {
         let screen = koema_comp.read_the_ilha(shell, seen);
         let ilha = island_window(&screen, "main", "headless-1");
@@ -854,7 +857,8 @@ fn a_widget_that_goes_with_the_keyboard_on_it_leaves_the_keyboard_on_its_neighbo
     };
     assert!(
         neighbour.starts_with("Tiling"),
-        "the one at its place, the Tiling: {neighbour:?}"
+        "the one at its place, the Tiling: {neighbour:?}, in\n{}",
+        world.koema_comp.read_the_ilha(&mut world.shell, seen).dump()
     );
     assert!(
         world.koema_comp.island_with_the_keyboard(&world.shell).is_some(),

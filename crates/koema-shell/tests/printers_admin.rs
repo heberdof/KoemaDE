@@ -2,6 +2,8 @@
 //! against a fake of it on a private bus (`private_bus`, `private_cupshelper`) and a fake CUPS on a
 //! private socket. Nothing here reads `DBUS_SYSTEM_BUS_ADDRESS` or the machine's CUPS.
 
+mod short_dir;
+
 #[allow(dead_code)]
 mod private_bus;
 #[allow(dead_code)]
@@ -10,8 +12,6 @@ mod private_cups;
 mod private_cupshelper;
 #[allow(dead_code)]
 mod private_objects;
-
-use std::path::PathBuf;
 
 use koema_shell::printers::{Admin, Client, Error};
 use private_bus::Bus;
@@ -100,9 +100,7 @@ fn polkit_saying_no_is_not_authorized_and_no_service_is_a_machine_without_the_pa
 fn cups_refusing_is_what_sends_the_page_to_the_helper() {
     // CUPS says no to a user outside `wheel` on its socket: `Admin::ipp` is that refusal, which the
     // view answers with the helper (the page's own test covers the click)
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("printers-admin-refused");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = short_dir::folder("printers-admin-refused");
     let socket = dir.join("cups.sock");
     let world = private_cups::start(&socket);
     let client = Client::new(&socket, "bia");

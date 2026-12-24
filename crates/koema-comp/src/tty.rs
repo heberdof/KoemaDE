@@ -313,6 +313,8 @@ pub fn init_tty(
             away_and_back(&mut |real_session| match event {
                 SessionEvent::PauseSession => {
                     // no picture waits for Koema Comp to come back and is taken late
+                    state.away = true;
+                    state.picture_asked = None;
                     state.fail_captures(None);
                     state.fail_thumbnails();
                     state.cancel_screenshots();
@@ -320,7 +322,10 @@ pub fn init_tty(
                     state.cancel_switcher();
                     real_session.pause()
                 }
-                SessionEvent::ActivateSession => real_session.activate(state),
+                SessionEvent::ActivateSession => {
+                    state.away = false;
+                    real_session.activate(state)
+                }
             })
         })
         .map_err(|err| registration(err.error))?;

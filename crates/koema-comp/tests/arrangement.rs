@@ -13,10 +13,17 @@ use koema_comp::{
 use smithay::{
     input::keyboard::Keycode,
     output::{Mode, Output, PhysicalProperties, Subpixel},
-    utils::{Logical, Rectangle, Transform},
+    utils::{Logical, Point, Rectangle, Transform},
+};
+use wayland_client::protocol::wl_seat;
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
 };
 
-use common::*;
+use common::{
+    lock::{LockScreen, told},
+    *,
+};
 
 // xkb keycodes are evdev codes + 8
 const KEY_LEFTCTRL: Keycode = Keycode::new(29 + 8);
@@ -1088,6 +1095,8 @@ fn the_middle_monitor_turned_off_leaves_no_window_to_the_one_that_takes_its_plac
     );
 }
 
+/// A letter, as evdev numbers it.
+const TYPED: u32 = 30;
 const NEXT: [Keycode; 3] = [KEY_LEFTALT, KEY_LEFTCTRL, KEY_RIGHT];
 const SEND_LEFT: [Keycode; 3] = [KEY_LEFTALT, KEY_LEFTSHIFT, KEY_LEFT];
 const SEND_RIGHT: [Keycode; 3] = [KEY_LEFTALT, KEY_LEFTSHIFT, KEY_RIGHT];
@@ -1319,9 +1328,10 @@ fn a_window_partly_out_of_its_monitor_is_restored_where_the_user_had_it() {
 
 /// Sent to the other monitor and back four times from each, by the shortcut or, minimised, by
 /// the socket, a window that fits on both ends where it began.
-fn sent_and_back(name: &str, minimised: bool) {
+fn sent_and_back(name: &str, minimised: bool, bars: bool) {
     let (mut koema_comp, dir) = virtual_monitors(&format!("sent-back-{name}"));
     second_monitor(&mut koema_comp, &dir, BIG);
+    let shells = bars.then(|| [0, 1].map(|monitor| open_shell(&mut koema_comp, monitor)));
     let there_and_back = |koema_comp: &mut Headless, app: &mut App, place: Rectangle<i32, Logical>| {
         koema_comp.place(app, place.loc.x, place.loc.y);
         let element = koema_comp.window(app);
@@ -1355,16 +1365,19 @@ fn sent_and_back(name: &str, minimised: bool) {
             rect(1280 + 603 + by, 357 + by, 401, 301),
         );
     }
+    drop(shells);
 }
 
 #[test]
 fn a_window_sent_to_the_other_monitor_and_back_is_where_it_was() {
-    sent_and_back("shown", false);
+    sent_and_back("shown", false, false);
+    sent_and_back("shown-bars", false, true);
 }
 
 #[test]
 fn a_minimised_window_sent_to_the_other_monitor_and_back_is_where_it_was() {
-    sent_and_back("minimised", true);
+    sent_and_back("minimised", true, false);
+    sent_and_back("minimised-bars", true, true);
 }
 
 /// Two monitors of the same size, and a window as tall as nearly all of the left one, where Koema
@@ -1409,4 +1422,1384 @@ fn a_window_opened_by_koema_comp_is_back_in_place_after_the_others_ilha_covered_
 #[test]
 fn a_window_opened_by_koema_comp_is_back_in_place_after_an_ilha_opened_over_it() {
     opened_window_under_the_others_ilha(false);
+}
+
+/// `first` on Virtual-1 and `second` on Virtual-2, whose plugged in monitors are also returned;
+/// the pointer is on Virtual-1 and `first` has the keyboard.
+fn a_window_on_each(name: &str) -> (Headless, Vec<Connected>, App, App) {
+    let (mut koema_comp, _dir) = virtual_monitors(name);
+    let both = koema_comp.state.connected.clone();
+    let second = koema_comp.open_app(400, 300);
+    koema_comp.motion(100.0, 700.0);
+    koema_comp.click(100.0, 700.0);
+    // its first one came from the monitor of the harness, taken out
+    koema_comp.chord(&NEW);
+    let first = koema_comp.open_app(400, 300);
+    let on = monitors_of(&koema_comp, &[&first, &second]);
+    assert_eq!(on, [Some("Virtual-1".into()), Some("Virtual-2".into())]);
+    (koema_comp, both, first, second)
+}
+
+/// Locks the session, confirmed without a frame: with the monitors off there is none to wait for.
+fn lock(koema_comp: &mut Headless) -> LockScreen {
+    koema_comp.state.power_off_monitors().unwrap();
+    let screen = koema_comp.lock_session();
+    assert_eq!(told(&screen.told), ["locked"]);
+    screen
+}
+
+fn close(koema_comp: &mut Headless, mut app: App) {
+    app.toplevel.destroy();
+    app.surface.destroy();
+    koema_comp.roundtrip(&mut app.client);
+}
+
+#[test]
+fn a_window_comes_back_with_the_keyboard_when_the_other_monitor_has_no_window() {
+    let (mut koema_comp, _dir) = virtual_monitors("focus-empty");
+    let both = koema_comp.state.connected.clone();
+    let mut app = koema_comp.open_app(400, 300);
+    assert_eq!(monitors_of(&koema_comp, &[&app]), [Some("Virtual-2".into())]);
+    for time in 1..=2 {
+        scan(&mut koema_comp, &both[..1]);
+        koema_comp.sync(&mut [&mut app]);
+        assert!(!has_focus(&app), "off screen");
+        scan(&mut koema_comp, &both);
+        koema_comp.sync(&mut [&mut app]);
+        assert!(has_focus(&app), "time {time}");
+    }
+
+    // a click on the empty desktop took it from the window before the cable went
+    koema_comp.click(100.0, 700.0);
+    scan(&mut koema_comp, &both[..1]);
+    scan(&mut koema_comp, &both);
+    koema_comp.sync(&mut [&mut app]);
+    assert!(!has_focus(&app));
+}
+
+/// A KVM switch takes both monitors and gives them back, in any order.
+#[test]
+fn the_window_that_had_the_keyboard_has_it_again_once_both_monitors_are_back() {
+    for case in 0..8 {
+        let (on_second, second_goes_first, second_comes_first) =
+            (case & 1 != 0, case & 2 != 0, case & 4 != 0);
+        let (mut koema_comp, both, mut first, mut second) = a_window_on_each(&format!("focus-kvm-{case}"));
+        if on_second {
+            koema_comp.click(1280.0 + 500.0, 384.0);
+        }
+        koema_comp.sync(&mut [&mut first, &mut second]);
+        assert_eq!((has_focus(&first), has_focus(&second)), (!on_second, on_second));
+
+        let alone = |second: bool| if second { &both[1..] } else { &both[..1] };
+        scan(&mut koema_comp, alone(!second_goes_first));
+        scan(&mut koema_comp, &[]);
+        scan(&mut koema_comp, alone(second_comes_first));
+        koema_comp.sync(&mut [&mut first, &mut second]);
+        assert!(
+            has_focus(&first) || has_focus(&second),
+            "one in sight has it meanwhile"
+        );
+        scan(&mut koema_comp, &both);
+        koema_comp.sync(&mut [&mut first, &mut second]);
+        assert_eq!(
+            (has_focus(&first), has_focus(&second)),
+            (!on_second, on_second),
+            "on the second: {on_second}, it goes first: {second_goes_first}, comes first: {second_comes_first}"
+        );
+    }
+}
+
+#[test]
+fn a_window_typed_in_while_the_other_monitor_is_still_out_keeps_the_keyboard() {
+    let (mut koema_comp, both, mut first, mut second) = a_window_on_each("focus-typed");
+    scan(&mut koema_comp, &both[1..]);
+    scan(&mut koema_comp, &[]);
+    scan(&mut koema_comp, &both[1..]);
+    koema_comp.type_key(TYPED);
+    scan(&mut koema_comp, &both);
+    koema_comp.sync(&mut [&mut first, &mut second]);
+    assert!(has_focus(&second) && !has_focus(&first));
+}
+
+#[test]
+fn a_window_that_closes_leaves_the_keyboard_to_one_of_its_monitor() {
+    let (mut koema_comp, both, mut first, mut second) = a_window_on_each("focus-closes");
+    scan(&mut koema_comp, &both[..1]);
+    let notice = koema_comp.open_app(300, 200);
+    // the windows of the monitor that comes back go in front of those of the other
+    scan(&mut koema_comp, &both);
+    close(&mut koema_comp, notice);
+    koema_comp.sync(&mut [&mut first, &mut second]);
+    assert!(has_focus(&first) && !has_focus(&second));
+
+    // with none left there, one the user sees on the other
+    close(&mut koema_comp, first);
+    koema_comp.sync(&mut [&mut second]);
+    assert!(has_focus(&second));
+}
+
+#[test]
+fn a_panel_gives_the_keyboard_back_on_the_monitor_of_the_window_that_left_meanwhile() {
+    for closes in [true, false] {
+        let (mut koema_comp, both, mut first, mut second) =
+            a_window_on_each(&format!("focus-panel-{closes}"));
+        scan(&mut koema_comp, &both[..1]);
+        let notice = koema_comp.open_app(300, 200);
+        scan(&mut koema_comp, &both);
+        let mut shell = koema_comp.connect();
+        let panel = open_panel(
+            &mut koema_comp,
+            &mut shell,
+            Layer::Top,
+            KeyboardInteractivity::OnDemand,
+        );
+        if closes {
+            close(&mut koema_comp, notice);
+        } else {
+            let window = koema_comp.window(&notice);
+            koema_comp.state.minimize_window(&window);
+        }
+        panel.layer.destroy();
+        panel.surface.destroy();
+        koema_comp.roundtrip(&mut shell);
+        koema_comp.sync(&mut [&mut first, &mut second]);
+        assert!(has_focus(&first) && !has_focus(&second), "closes: {closes}");
+    }
+}
+
+#[test]
+fn an_area_of_a_monitor_that_went_shows_with_the_keyboard_in_its_front_window() {
+    let (mut koema_comp, both, mut first, mut second) = a_window_on_each("focus-guest");
+    scan(&mut koema_comp, &both[..1]);
+    koema_comp.chord(&NEXT);
+    koema_comp.sync(&mut [&mut first, &mut second]);
+    assert_eq!(monitors_of(&koema_comp, &[&second]), [Some("Virtual-1".into())]);
+    assert!(has_focus(&second));
+
+    // left on purpose, it has no active window
+    let (mut koema_comp, both, mut first, mut second) = a_window_on_each("focus-guest-empty");
+    koema_comp.click(100.0, 700.0);
+    scan(&mut koema_comp, &both[..1]);
+    koema_comp.chord(&NEXT);
+    koema_comp.sync(&mut [&mut first, &mut second]);
+    assert_eq!(monitors_of(&koema_comp, &[&second]), [Some("Virtual-1".into())]);
+    assert!(!has_focus(&first) && !has_focus(&second));
+}
+
+/// Any monitor goes and comes back with the session locked: no window hears a key meanwhile, and
+/// the one that had the keyboard has it at the unlock.
+#[test]
+fn locked_a_monitor_that_goes_or_comes_leaves_the_keyboard_to_the_same_window_at_the_unlock() {
+    for case in 0..8 {
+        let (on_second, second_goes, all_go) = (case & 1 != 0, case & 2 != 0, case & 4 != 0);
+        let (mut koema_comp, both, mut first, mut second) = a_window_on_each(&format!("focus-locked-{case}"));
+        if on_second {
+            koema_comp.click(1280.0 + 500.0, 384.0);
+        }
+        let mut screen = lock(&mut koema_comp);
+        let stays = if second_goes { &both[..1] } else { &both[1..] };
+        let steps = [stays, if all_go { &[] } else { stays }, stays, &both[..]];
+        for step in steps {
+            scan(&mut koema_comp, step);
+            koema_comp.type_key(TYPED);
+            koema_comp.sync(&mut [&mut first, &mut second]);
+            assert!(!has_focus(&first) && !has_focus(&second), "locked");
+            assert_eq!(koema_comp.state.focused_window(), None);
+        }
+        screen.lock.unlock_and_destroy();
+        koema_comp.roundtrip(&mut screen.client);
+        koema_comp.sync(&mut [&mut first, &mut second]);
+        assert_eq!(
+            (has_focus(&first), has_focus(&second)),
+            (!on_second, on_second),
+            "on the second: {on_second}, it goes: {second_goes}, both go: {all_go}"
+        );
+        assert!(first.client.events.keys.is_empty());
+        assert!(second.client.events.keys.is_empty());
+    }
+}
+
+#[test]
+fn unlocked_with_the_monitor_still_out_one_in_sight_has_the_keyboard() {
+    let (mut koema_comp, both, mut first, mut second) = a_window_on_each("focus-unlocked-out");
+    let mut screen = lock(&mut koema_comp);
+    scan(&mut koema_comp, &both[1..]);
+    screen.lock.unlock_and_destroy();
+    koema_comp.roundtrip(&mut screen.client);
+    koema_comp.sync(&mut [&mut first, &mut second]);
+    assert!(has_focus(&second) && !has_focus(&first));
+
+    // with no window in sight, its own has it as the monitor comes back
+    let (mut koema_comp, _dir) = virtual_monitors("focus-unlocked-empty");
+    let both = koema_comp.state.connected.clone();
+    let mut app = koema_comp.open_app(400, 300);
+    let mut screen = lock(&mut koema_comp);
+    scan(&mut koema_comp, &both[..1]);
+    screen.lock.unlock_and_destroy();
+    koema_comp.roundtrip(&mut screen.client);
+    scan(&mut koema_comp, &both);
+    koema_comp.sync(&mut [&mut app]);
+    assert!(has_focus(&app));
+}
+
+#[test]
+fn locked_with_a_panel_open_it_has_the_keyboard_at_the_unlock_or_its_window_once_it_is_gone() {
+    for closes in [false, true] {
+        let (mut koema_comp, both, mut first, mut second) =
+            a_window_on_each(&format!("focus-locked-panel-{closes}"));
+        let mut shell = koema_comp.connect();
+        shell.bind::<wl_seat::WlSeat>(9).get_keyboard(&shell.qh, ());
+        let panel = open_panel(
+            &mut koema_comp,
+            &mut shell,
+            Layer::Top,
+            KeyboardInteractivity::OnDemand,
+        );
+        assert_eq!(shell.events.keyboard_focus.as_ref(), Some(&panel.surface));
+        let mut screen = lock(&mut koema_comp);
+        // the Painel is on the first monitor
+        scan(&mut koema_comp, &both[..1]);
+        scan(&mut koema_comp, &both);
+        if closes {
+            panel.layer.destroy();
+            panel.surface.destroy();
+        }
+        koema_comp.roundtrip(&mut shell);
+        screen.lock.unlock_and_destroy();
+        koema_comp.roundtrip(&mut screen.client);
+        koema_comp.roundtrip(&mut shell);
+        koema_comp.sync(&mut [&mut first, &mut second]);
+        assert_eq!(shell.events.keyboard_focus.is_some(), !closes);
+        assert_eq!(has_focus(&first), closes);
+        assert!(!has_focus(&second));
+    }
+}
+
+/// Windows on 1920x1080 and where each is on 1024x768, less 48 at the top and at the bottom:
+/// their size, their place, and that one.
+const NOT_FITTING: [[(i32, i32); 3]; 5] = [
+    // its right side, with the buttons, would be off
+    [(697, 529), (800, 100), (1024 - 697, 100)],
+    // its centre would be off
+    [(697, 529), (1100, 500), (1024 - 697, 768 - 48 - 529)],
+    // wider, taller, and both: the top left corner is in sight
+    [(1280, 500), (320, 100), (0, 100)],
+    [(697, 900), (300, 60), (300, 48)],
+    [(1280, 900), (320, 60), (0, 48)],
+];
+
+#[test]
+fn a_window_that_does_not_fit_a_smaller_resolution_is_brought_inside_and_goes_back_with_it() {
+    for (index, [size, big, small]) in NOT_FITTING.into_iter().enumerate() {
+        let (mut koema_comp, dir) = virtual_monitors(&format!("smaller-{index}"));
+        second_monitor(&mut koema_comp, &dir, BIG);
+        let shell = open_shell(&mut koema_comp, 1);
+        let mut app = koema_comp.open_app(size.0, size.1);
+        koema_comp.place(&app, 1280 + big.0, big.1);
+        for time in 1..=2 {
+            second_monitor(&mut koema_comp, &dir, SMALL);
+            koema_comp.sync(&mut [&mut app]);
+            assert_eq!(
+                koema_comp.geometry(&app),
+                rect(1280 + small.0, small.1, size.0, size.1),
+                "from {big:?}, time {time}"
+            );
+            second_monitor(&mut koema_comp, &dir, BIG);
+            koema_comp.sync(&mut [&mut app]);
+            assert_eq!(
+                koema_comp.geometry(&app),
+                rect(1280 + big.0, big.1, size.0, size.1),
+                "back, time {time}"
+            );
+        }
+        drop(shell);
+    }
+}
+
+#[test]
+fn a_window_moved_while_the_resolution_was_smaller_stays_where_it_was_moved_to() {
+    let (mut koema_comp, dir) = virtual_monitors("smaller-moved");
+    second_monitor(&mut koema_comp, &dir, BIG);
+    let mut app = koema_comp.open_app(697, 529);
+    koema_comp.place(&app, 1280 + 1100, 500);
+    second_monitor(&mut koema_comp, &dir, SMALL);
+    assert_eq!(
+        koema_comp.geometry(&app).loc,
+        (1280 + 1024 - 697, 768 - 529).into()
+    );
+    koema_comp.place(&app, 1280 + 40, 30);
+    second_monitor(&mut koema_comp, &dir, BIG);
+    koema_comp.sync(&mut [&mut app]);
+    assert_eq!(koema_comp.geometry(&app), rect(1280 + 40, 30, 697, 529));
+
+    // partly off on purpose, it is not taken inside by a bigger one
+    second_monitor(&mut koema_comp, &dir, SMALL);
+    koema_comp.place(&app, 1280 + 800, 30);
+    second_monitor(&mut koema_comp, &dir, BIG);
+    second_monitor(&mut koema_comp, &dir, SMALL);
+    second_monitor(&mut koema_comp, &dir, BIG);
+    koema_comp.sync(&mut [&mut app]);
+    assert_eq!(koema_comp.geometry(&app), rect(1280 + 800, 30, 697, 529));
+}
+
+/// By way of a third size, by a bigger scale, and by a turn: the place is worked out from the one
+/// the user gave, and not from the last one.
+#[test]
+fn a_window_goes_back_to_its_place_by_way_of_other_sizes_of_the_monitor() {
+    let (mut koema_comp, dir) = virtual_monitors("smaller-by-way");
+    second_monitor(&mut koema_comp, &dir, BIG);
+    let mut app = koema_comp.open_app(697, 529);
+    let place = rect(1280 + 1200, 540, 697, 529);
+    koema_comp.place(&app, place.loc.x, place.loc.y);
+    let second = output(&koema_comp, "Virtual-2").unwrap();
+    let scaled = |scale: &str| format!("{BIG}scale = {scale}\n");
+    for (rest, whole) in [
+        (scaled("1.5"), rect(1280, 0, 1280, 720)),
+        (SMALL.to_owned(), rect(1280, 0, 1024, 768)),
+        (format!("{BIG}rotation = 90\n"), rect(1280, 0, 1080, 1920)),
+        (scaled("1.25"), rect(1280, 0, 1536, 864)),
+    ] {
+        second_monitor(&mut koema_comp, &dir, &rest);
+        koema_comp.sync(&mut [&mut app]);
+        assert_eq!(geometry(&koema_comp, &second), whole, "{rest}");
+        let there = koema_comp.geometry(&app);
+        assert!(whole.contains_rect(there), "{there:?} with {rest}");
+    }
+    second_monitor(&mut koema_comp, &dir, BIG);
+    koema_comp.sync(&mut [&mut app]);
+    assert_eq!(koema_comp.geometry(&app), place);
+}
+
+#[test]
+fn minimised_windows_and_the_ones_of_an_area_not_shown_are_brought_inside_too() {
+    let (mut koema_comp, dir) = virtual_monitors("smaller-kept");
+    second_monitor(&mut koema_comp, &dir, BIG);
+    let mut hidden = koema_comp.open_app(697, 529);
+    koema_comp.place(&hidden, 1280 + 1100, 500);
+    koema_comp.chord(&NEW);
+    let mut minimised = koema_comp.open_app(501, 333);
+    koema_comp.place(&minimised, 1280 + 1400, 700);
+    let window = koema_comp.window(&minimised);
+    koema_comp.state.minimize_window(&window);
+
+    second_monitor(&mut koema_comp, &dir, SMALL);
+    koema_comp.state.unminimize_window(&window);
+    koema_comp.sync(&mut [&mut minimised]);
+    let there = rect(1280 + 1024 - 501, 768 - 333, 501, 333);
+    assert_eq!(koema_comp.geometry(&minimised), there);
+    koema_comp.chord(&PREVIOUS);
+    koema_comp.sync(&mut [&mut hidden]);
+    let there = rect(1280 + 1024 - 697, 768 - 529, 697, 529);
+    assert_eq!(koema_comp.geometry(&hidden), there);
+
+    second_monitor(&mut koema_comp, &dir, BIG);
+    koema_comp.sync(&mut [&mut hidden]);
+    assert_eq!(koema_comp.geometry(&hidden), rect(1280 + 1100, 500, 697, 529));
+    koema_comp.chord(&NEXT);
+    koema_comp.sync(&mut [&mut minimised]);
+    assert_eq!(koema_comp.geometry(&minimised), rect(1280 + 1400, 700, 501, 333));
+}
+
+/// Maximised, in tela cheia or in a layout, a window fills what it filled; floating again at the
+/// resolution from before, it is where it was.
+#[test]
+fn a_maximised_or_fullscreen_window_follows_the_resolution_and_floats_again_where_it_was() {
+    let maximise: [Keycode; 2] = [KEY_LEFTALT, KEY_UP];
+    for fullscreen in [false, true] {
+        let (mut koema_comp, dir) = virtual_monitors(&format!("smaller-fills-{fullscreen}"));
+        second_monitor(&mut koema_comp, &dir, BIG);
+        let mut app = koema_comp.open_app(697, 529);
+        let place = rect(1280 + 1100, 500, 697, 529);
+        koema_comp.place(&app, place.loc.x, place.loc.y);
+        match fullscreen {
+            true => app.toplevel.set_fullscreen(None),
+            false => koema_comp.chord(&maximise),
+        }
+        redrawn(&mut koema_comp, &mut app);
+        second_monitor(&mut koema_comp, &dir, SMALL);
+        redrawn(&mut koema_comp, &mut app);
+        assert_eq!(
+            koema_comp.geometry(&app),
+            rect(1280, 0, 1024, 768),
+            "tela cheia: {fullscreen}"
+        );
+        second_monitor(&mut koema_comp, &dir, BIG);
+        redrawn(&mut koema_comp, &mut app);
+        assert_eq!(
+            koema_comp.geometry(&app),
+            rect(1280, 0, 1920, 1080),
+            "tela cheia: {fullscreen}"
+        );
+        match fullscreen {
+            true => app.toplevel.unset_fullscreen(),
+            false => app.toplevel.unset_maximized(),
+        }
+        redrawn(&mut koema_comp, &mut app);
+        assert_eq!(koema_comp.geometry(&app), place, "tela cheia: {fullscreen}");
+    }
+}
+
+#[test]
+fn a_fullscreen_window_floats_again_inside_its_monitor_back_smaller() {
+    let (mut koema_comp, dir) = virtual_monitors("restored-fullscreen");
+    second_monitor(&mut koema_comp, &dir, BIG);
+    let mut app = koema_comp.open_app(697, 529);
+    koema_comp.place(&app, 1280 + 1100, 500);
+    app.toplevel.set_fullscreen(None);
+    assert_eq!(redrawn(&mut koema_comp, &mut app), rect(1280, 0, 1920, 1080));
+    second_monitor(&mut koema_comp, &dir, OFF);
+    second_monitor(&mut koema_comp, &dir, SMALL);
+    let shell = open_shell(&mut koema_comp, 1);
+    assert_eq!(redrawn(&mut koema_comp, &mut app), rect(1280, 0, 1024, 768));
+    app.toplevel.unset_fullscreen();
+    let there = rect(1280 + 1024 - 697, 768 - 48 - 529, 697, 529);
+    assert_eq!(redrawn(&mut koema_comp, &mut app), there);
+    drop(shell);
+}
+
+/// The only monitor goes and a different one comes: a window the user had moved right under the
+/// Ilha is not under the one of the new monitor, and goes back to its place with its own.
+#[test]
+fn a_window_makes_room_for_the_ilha_of_another_monitor_put_in_place_of_its_own() {
+    let (mut koema_comp, _dir) = virtual_monitors("swapped");
+    let own = koema_comp.state.connected[..1].to_vec();
+    let other = [connected("Virtual-3", "", vec![mode(1024, 768, 60)])];
+    scan(&mut koema_comp, &own);
+    let mut app = koema_comp.open_app(697, 301);
+    let place = rect(303, 48, 697, 301);
+    koema_comp.place(&app, place.loc.x, place.loc.y);
+    let shell = open_shell(&mut koema_comp, 0);
+
+    scan(&mut koema_comp, &[]);
+    scan(&mut koema_comp, &other);
+    let another = open_shell(&mut koema_comp, 0);
+    koema_comp.sync(&mut [&mut app]);
+    let there = koema_comp.geometry(&app);
+    assert_eq!(there.loc.y, 48, "right under the Ilha: {there:?}");
+
+    scan(&mut koema_comp, &[]);
+    scan(&mut koema_comp, &own);
+    let back = open_shell(&mut koema_comp, 0);
+    koema_comp.sync(&mut [&mut app]);
+    assert_eq!(koema_comp.geometry(&app), place);
+    drop((shell, another, back));
+}
+
+fn three_monitors(name: &str) -> (Headless, PathBuf, Vec<Connected>) {
+    let (mut koema_comp, dir) = virtual_monitors(name);
+    let mut three = koema_comp.state.connected.clone();
+    three.push(connected("Virtual-3", "", vec![mode(1280, 800, 60)]));
+    scan(&mut koema_comp, &three);
+    (koema_comp, dir, three)
+}
+
+/// Its source pulled out, a mirror is a monitor of its own with no place in the file, until the
+/// new set is known: it is not laid over one that has a place, whose windows would count as its.
+#[test]
+fn a_mirror_whose_source_went_is_not_over_another_monitor() {
+    let (mut koema_comp, dir, three) = three_monitors("mirror-over");
+    arrange(
+        &mut koema_comp,
+        &dir,
+        &[
+            ("Virtual-1", "mirror = { connector = \"Virtual-3\" }"),
+            ("Virtual-2", "x = 0\ny = 0"),
+            ("Virtual-3", "x = 1024\ny = 0"),
+        ],
+    );
+    assert_eq!(output(&koema_comp, "Virtual-1"), None, "it mirrors");
+    koema_comp.motion(100.0, 700.0);
+    let mut app = koema_comp.open_app(400, 300);
+    assert_eq!(monitors_of(&koema_comp, &[&app]), [Some("Virtual-2".into())]);
+
+    let source = output(&koema_comp, "Virtual-3").unwrap();
+    koema_comp.state.remove_output(&source);
+    let [mirror, other] = ["Virtual-1", "Virtual-2"].map(|name| output(&koema_comp, name).unwrap());
+    let (mirror, other) = (geometry(&koema_comp, &mirror), geometry(&koema_comp, &other));
+    assert!(!mirror.overlaps(other), "{mirror:?} over {other:?}");
+    scan(&mut koema_comp, &three[..2]);
+    koema_comp.sync(&mut [&mut app]);
+    assert_eq!(monitors_of(&koema_comp, &[&app]), [Some("Virtual-2".into())]);
+}
+
+#[test]
+fn an_area_whose_monitor_never_came_back_follows_the_one_it_is_on() {
+    let (mut koema_comp, _dir, three) = three_monitors("never-back");
+    koema_comp.motion(1280.0 + 1024.0 + 100.0, 700.0);
+    let mut app = koema_comp.open_app(401, 301);
+    let own = rect(1280 + 1024 + 203, 157, 401, 301);
+    koema_comp.place(&app, own.loc.x, own.loc.y);
+    let on = |koema_comp: &Headless, app: &App| monitors_of(koema_comp, &[app])[0].clone();
+    assert_eq!(on(&koema_comp, &app).as_deref(), Some("Virtual-3"));
+
+    // it goes for good, and the user goes on with its Área on the first, where it is shown
+    scan(&mut koema_comp, &three[..2]);
+    koema_comp.motion(100.0, 700.0);
+    while on(&koema_comp, &app).is_none() {
+        let first = output(&koema_comp, "Virtual-1").unwrap();
+        let (count, shown) = workspaces(&koema_comp, &first);
+        assert!(shown + 1 < count, "its Área is on the first");
+        koema_comp.chord(&NEXT);
+    }
+    let there = rect(303, 217, 401, 301);
+    koema_comp.place(&app, there.loc.x, there.loc.y);
+    for time in 1..=2 {
+        scan(&mut koema_comp, &three[1..2]);
+        scan(&mut koema_comp, &three[..2]);
+        koema_comp.sync(&mut [&mut app]);
+        assert_eq!(on(&koema_comp, &app).as_deref(), Some("Virtual-1"), "time {time}");
+        assert_eq!(koema_comp.geometry(&app), there, "time {time}");
+        assert!(has_focus(&app), "time {time}");
+    }
+}
+
+/// A guest on the first monitor, which goes and comes, still goes home with its own.
+#[test]
+fn an_area_that_followed_another_monitor_still_goes_back_to_its_own_and_its_place() {
+    let (mut koema_comp, _dir, three) = three_monitors("late-back");
+    koema_comp.motion(1280.0 + 1024.0 + 100.0, 700.0);
+    let mut app = koema_comp.open_app(401, 301);
+    let own = rect(1280 + 1024 + 203, 157, 401, 301);
+    koema_comp.place(&app, own.loc.x, own.loc.y);
+    for middle in [&three[1..2], &[]] {
+        scan(&mut koema_comp, &three[..2]);
+        scan(&mut koema_comp, middle);
+        scan(&mut koema_comp, &three[..2]);
+        scan(&mut koema_comp, &three);
+        koema_comp.sync(&mut [&mut app]);
+        assert_eq!(monitors_of(&koema_comp, &[&app]), [Some("Virtual-3".into())]);
+        assert_eq!(koema_comp.geometry(&app), own);
+    }
+}
+
+/// Bigger than the monitor by so much that its centre is off it, a window still belongs to it:
+/// its top left corner is in sight, and it goes back to its place.
+fn by_its_corner(name: &str, size: (i32, i32), big: (i32, i32), smaller: &str, small: (i32, i32)) {
+    let (mut koema_comp, dir) = virtual_monitors(name);
+    second_monitor(&mut koema_comp, &dir, BIG);
+    let shell = open_shell(&mut koema_comp, 1);
+    let mut app = koema_comp.open_app(size.0, size.1);
+    koema_comp.place(&app, 1280 + big.0, big.1);
+    for time in 1..=2 {
+        second_monitor(&mut koema_comp, &dir, smaller);
+        koema_comp.sync(&mut [&mut app]);
+        let there = koema_comp.geometry(&app).loc;
+        assert_eq!(there, (1280 + small.0, small.1).into(), "{name}, time {time}");
+        assert_eq!(monitors_of(&koema_comp, &[&app]), [Some("Virtual-2".into())]);
+        second_monitor(&mut koema_comp, &dir, BIG);
+        koema_comp.sync(&mut [&mut app]);
+        let back = koema_comp.geometry(&app).loc;
+        assert_eq!(back, (1280 + big.0, big.1).into(), "{name}, back, time {time}");
+    }
+    drop(shell);
+}
+
+#[test]
+fn a_window_whose_centre_is_off_a_smaller_monitor_stays_on_it_by_its_corner() {
+    by_its_corner("corner-resolution", (2100, 1000), (100, 60), SMALL, (0, 48));
+}
+
+/// As tall as the usable area at scale 1.
+#[test]
+fn a_window_whose_centre_is_off_its_monitor_at_a_bigger_scale_stays_on_it_by_its_corner() {
+    let scaled = format!("{BIG}scale = 2.0\n");
+    by_its_corner(
+        "corner-scale",
+        (800, 1080 - 96),
+        (300, 48),
+        &scaled,
+        (960 - 800, 48),
+    );
+}
+
+/// The second monitor off and on at 1920x1080, with a window that is too tall for what the bars
+/// leave of 1024x768 and not for 768.
+fn tall_window_back_with_its_monitor(name: &str) -> (Headless, PathBuf, App) {
+    let (mut koema_comp, dir) = virtual_monitors(name);
+    second_monitor(&mut koema_comp, &dir, BIG);
+    let app = koema_comp.open_app(697, 740);
+    koema_comp.place(&app, 1280 + 300, 200);
+    second_monitor(&mut koema_comp, &dir, OFF);
+    second_monitor(&mut koema_comp, &dir, BIG);
+    koema_comp.motion(1400.0, 700.0);
+    (koema_comp, dir, app)
+}
+
+#[test]
+fn a_window_brought_inside_and_then_moved_by_the_ilha_still_goes_back_to_its_place() {
+    let (mut koema_comp, dir, mut app) = tall_window_back_with_its_monitor("inside-ilha");
+    second_monitor(&mut koema_comp, &dir, SMALL);
+    assert_eq!(koema_comp.geometry(&app).loc, (1280 + 300, 28).into());
+    let shell = open_shell(&mut koema_comp, 1);
+    assert_eq!(koema_comp.geometry(&app).loc, (1280 + 300, 48).into());
+    second_monitor(&mut koema_comp, &dir, BIG);
+    koema_comp.sync(&mut [&mut app]);
+    assert_eq!(koema_comp.geometry(&app).loc, (1280 + 300, 200).into());
+    drop(shell);
+}
+
+#[test]
+fn a_window_brought_inside_out_of_sight_makes_room_for_the_ilha_as_it_shows() {
+    let (mut koema_comp, dir, mut app) = tall_window_back_with_its_monitor("inside-hidden-ilha");
+    koema_comp.chord(&NEW);
+    second_monitor(&mut koema_comp, &dir, SMALL);
+    let shell = open_shell(&mut koema_comp, 1);
+    koema_comp.chord(&PREVIOUS);
+    koema_comp.sync(&mut [&mut app]);
+    assert_eq!(koema_comp.geometry(&app).loc, (1280 + 300, 48).into());
+    second_monitor(&mut koema_comp, &dir, BIG);
+    koema_comp.sync(&mut [&mut app]);
+    assert_eq!(koema_comp.geometry(&app).loc, (1280 + 300, 200).into());
+    drop(shell);
+}
+
+/// A window has one place, the one the user gave it at 1920x1080, whatever happens to it and to
+/// its monitor while that is smaller: `meanwhile` does, and ends at 1920x1080.
+fn back_at_its_only_place(name: &str, meanwhile: impl Fn(&mut Headless, &Path, &mut App)) {
+    let (mut koema_comp, dir) = virtual_monitors(&format!("only-place-{name}"));
+    second_monitor(&mut koema_comp, &dir, BIG);
+    let mut app = koema_comp.open_app(697, 529);
+    let place = rect(1280 + 1100, 500, 697, 529);
+    koema_comp.place(&app, place.loc.x, place.loc.y);
+    meanwhile(&mut koema_comp, &dir, &mut app);
+    let settled = |koema_comp: &mut Headless, app: &mut App| {
+        // one never told a size draws its own
+        match app.client.events.toplevel_sizes.last() {
+            Some((0, 0)) | None => koema_comp.sync(&mut [app]),
+            _ => _ = redrawn(koema_comp, app),
+        }
+        koema_comp.geometry(app)
+    };
+    assert_eq!(settled(&mut koema_comp, &mut app), place, "{name}");
+    // nor does a later change take it to one from before
+    for rest in [format!("{BIG}scale = 1.25\n"), BIG.to_owned()] {
+        second_monitor(&mut koema_comp, &dir, &rest);
+    }
+    assert_eq!(settled(&mut koema_comp, &mut app), place, "{name}, later");
+}
+
+#[test]
+fn a_window_is_back_at_its_place_when_its_monitor_goes_smaller_and_comes_bigger() {
+    back_at_its_only_place("goes-small", |koema_comp, dir, _| {
+        for rest in [SMALL, OFF, BIG] {
+            second_monitor(koema_comp, dir, rest);
+        }
+    });
+}
+
+#[test]
+fn a_window_is_back_at_its_place_when_its_monitor_comes_smaller_and_is_then_bigger() {
+    back_at_its_only_place("comes-small", |koema_comp, dir, _| {
+        for rest in [OFF, SMALL, BIG] {
+            second_monitor(koema_comp, dir, rest);
+        }
+    });
+}
+
+#[test]
+fn a_window_is_back_at_its_place_after_it_was_maximised_on_the_smaller_monitor() {
+    back_at_its_only_place("maximised", |koema_comp, dir, app| {
+        second_monitor(koema_comp, dir, SMALL);
+        app.toplevel.set_maximized();
+        redrawn(koema_comp, app);
+        second_monitor(koema_comp, dir, BIG);
+        redrawn(koema_comp, app);
+        app.toplevel.unset_maximized();
+    });
+}
+
+#[test]
+fn a_window_is_back_at_its_place_after_it_was_in_a_layout_on_the_smaller_monitor() {
+    back_at_its_only_place("tiled", |koema_comp, dir, app| {
+        second_monitor(koema_comp, dir, SMALL);
+        tiling_of_first_area(koema_comp, true);
+        redrawn(koema_comp, app);
+        second_monitor(koema_comp, dir, BIG);
+        redrawn(koema_comp, app);
+        tiling_of_first_area(koema_comp, false);
+    });
+}
+
+#[test]
+fn a_window_restored_on_the_smaller_monitor_is_back_at_its_place_on_the_bigger() {
+    back_at_its_only_place("restored-small", |koema_comp, dir, app| {
+        app.toplevel.set_maximized();
+        redrawn(koema_comp, app);
+        second_monitor(koema_comp, dir, SMALL);
+        redrawn(koema_comp, app);
+        app.toplevel.unset_maximized();
+        redrawn(koema_comp, app);
+        second_monitor(koema_comp, dir, BIG);
+    });
+}
+
+#[test]
+fn a_window_the_ilha_of_the_other_monitor_moved_is_back_where_it_was() {
+    let (mut koema_comp, dir) = virtual_monitors("sent-under-ilha");
+    second_monitor(&mut koema_comp, &dir, BIG);
+    let shells = [0, 1].map(|monitor| open_shell(&mut koema_comp, monitor));
+    let mut app = koema_comp.open_app(401, 301);
+    let place = rect(1280 + 603, 60, 401, 301);
+    koema_comp.place(&app, place.loc.x, place.loc.y);
+    for time in 1..=4 {
+        koema_comp.chord(&SEND_LEFT);
+        assert_eq!(koema_comp.geometry(&app).loc.y, 48, "under the Ilha there");
+        koema_comp.chord(&SEND_RIGHT);
+        koema_comp.sync(&mut [&mut app]);
+        assert_eq!(koema_comp.geometry(&app), place, "time {time}");
+    }
+
+    // moved there by the user, it goes from where it is
+    koema_comp.chord(&SEND_LEFT);
+    koema_comp.place(&app, 335, 100);
+    koema_comp.chord(&SEND_RIGHT);
+    let back = ((100.0 + 150.5) * 1080.0 / 800.0 - 150.5_f64).round() as i32;
+    assert_eq!(koema_comp.geometry(&app).loc.y, back);
+    drop(shells);
+}
+
+/// The place kept for the way back counts only while the other monitor has the size it was worked
+/// out for.
+#[test]
+fn a_window_sent_to_a_monitor_that_changed_since_comes_back_from_where_it_is() {
+    let (mut koema_comp, dir) = virtual_monitors("sent-changed");
+    second_monitor(&mut koema_comp, &dir, BIG);
+    let shell = open_shell(&mut koema_comp, 1);
+    let mut app = koema_comp.open_app(200, 100);
+    koema_comp.place(&app, 300, 0);
+    koema_comp.chord(&SEND_RIGHT);
+    assert_eq!(koema_comp.geometry(&app).loc.y, 48, "under the Ilha there");
+    second_monitor(&mut koema_comp, &dir, SMALL);
+    assert_eq!(koema_comp.geometry(&app).loc.y, 48);
+    koema_comp.chord(&SEND_LEFT);
+    koema_comp.sync(&mut [&mut app]);
+    let back = ((48.0 + 50.0) * 800.0 / 768.0 - 50.0_f64).round() as i32;
+    assert_eq!(koema_comp.geometry(&app).loc.y, back);
+    drop(shell);
+}
+
+/// Its monitor back as big as it was, a window the user left partly out of it is only brought within
+/// reach: a bar that opens after does not pull it whole into sight.
+#[test]
+fn a_window_partly_out_of_its_monitor_is_not_pulled_whole_by_the_ilha_once_it_is_back() {
+    let (mut koema_comp, dir) = virtual_monitors("partly-out-ilha");
+    second_monitor(&mut koema_comp, &dir, BIG);
+    let mut app = koema_comp.open_app(600, 400);
+    koema_comp.place(&app, 1280 - 100, 800);
+    second_monitor(&mut koema_comp, &dir, OFF);
+    second_monitor(&mut koema_comp, &dir, BIG);
+    koema_comp.sync(&mut [&mut app]);
+    assert_eq!(koema_comp.geometry(&app).loc, (1280, 800).into());
+    let shell = open_shell(&mut koema_comp, 1);
+    koema_comp.sync(&mut [&mut app]);
+    assert_eq!(koema_comp.geometry(&app).loc, (1280, 800).into());
+    drop(shell);
+}
+
+/// The one that holds it while its own is out has a change of its own: that is not the user's
+/// place on the other.
+#[test]
+fn a_window_is_back_at_its_place_after_the_monitor_that_held_it_changed() {
+    back_at_its_only_place("held", |koema_comp, dir, _| {
+        second_monitor(koema_comp, dir, SMALL);
+        second_monitor(koema_comp, dir, OFF);
+        let scaled = [("Virtual-1", "scale = 1.25"), ("Virtual-2", OFF)];
+        arrange(koema_comp, dir, &scaled);
+        second_monitor(koema_comp, dir, OFF);
+        second_monitor(koema_comp, dir, BIG);
+    });
+}
+
+/// Minimised all the way, or shown on the other monitor meanwhile.
+#[test]
+fn a_minimised_window_the_ilha_of_the_other_monitor_would_cover_is_back_where_it_was() {
+    let (mut koema_comp, dir) = virtual_monitors("minimised-under-ilha");
+    second_monitor(&mut koema_comp, &dir, BIG);
+    let shells = [0, 1].map(|monitor| open_shell(&mut koema_comp, monitor));
+    let mut app = koema_comp.open_app(401, 301);
+    let place = rect(1280 + 603, 60, 401, 301);
+    koema_comp.place(&app, place.loc.x, place.loc.y);
+    let element = koema_comp.window(&app);
+    let number = window(element.number());
+    for shown_there in [false, true, false, true] {
+        koema_comp.state.minimize_window(&element);
+        command(&mut koema_comp, "window-to-left-monitor", &number);
+        if shown_there {
+            koema_comp.state.unminimize_window(&element);
+            assert_eq!(koema_comp.geometry(&app).loc.y, 48, "under the Ilha there");
+            koema_comp.state.minimize_window(&element);
+        }
+        command(&mut koema_comp, "window-to-right-monitor", &number);
+        koema_comp.state.unminimize_window(&element);
+        koema_comp.sync(&mut [&mut app]);
+        assert_eq!(koema_comp.geometry(&app), place, "shown there: {shown_there}");
+    }
+    drop(shells);
+}
+
+/// With the pointer on a monitor that has no window, a window in sight on another takes the
+/// keyboard of the one that went, at once or at the unlock.
+#[test]
+fn a_window_on_a_third_monitor_has_the_keyboard_when_the_pointers_has_none() {
+    for locked in [false, true] {
+        let (mut koema_comp, _dir, three) = three_monitors(&format!("focus-third-{locked}"));
+        koema_comp.motion(100.0, 700.0);
+        let mut first = koema_comp.open_app(400, 300);
+        koema_comp.motion(1280.0 + 1024.0 + 100.0, 700.0);
+        let mut third = koema_comp.open_app(400, 300);
+        let on = monitors_of(&koema_comp, &[&first, &third]);
+        assert_eq!(on, [Some("Virtual-1".into()), Some("Virtual-3".into())]);
+        koema_comp.motion(1280.0 + 100.0, 700.0);
+        let screen = locked.then(|| lock(&mut koema_comp));
+        scan(&mut koema_comp, &three[..2]);
+        if let Some(mut screen) = screen {
+            screen.lock.unlock_and_destroy();
+            koema_comp.roundtrip(&mut screen.client);
+        }
+        koema_comp.sync(&mut [&mut first, &mut third]);
+        assert!(has_focus(&first), "locked: {locked}");
+    }
+}
+
+/// A third monitor plugged in while a Painel has the keyboard does not make the window whose
+/// monitor is still out lose it for good.
+#[test]
+fn a_window_comes_back_with_the_keyboard_after_a_panel_and_another_monitor_opened() {
+    for closes_first in [true, false] {
+        let (mut koema_comp, _dir) = virtual_monitors(&format!("focus-owed-panel-{closes_first}"));
+        let mut three = koema_comp.state.connected.clone();
+        // never seen before: no Área goes back to it, which would take the keyboard from the Painel
+        three.push(connected("Virtual-3", "", vec![mode(1280, 800, 60)]));
+        let mut app = koema_comp.open_app(400, 300);
+        scan(&mut koema_comp, &three[..1]);
+        let mut shell = koema_comp.connect();
+        let panel = open_panel(
+            &mut koema_comp,
+            &mut shell,
+            Layer::Top,
+            KeyboardInteractivity::OnDemand,
+        );
+        scan(&mut koema_comp, &[three[0].clone(), three[2].clone()]);
+        if !closes_first {
+            scan(&mut koema_comp, &three);
+        }
+        panel.layer.destroy();
+        panel.surface.destroy();
+        koema_comp.roundtrip(&mut shell);
+        scan(&mut koema_comp, &three);
+        koema_comp.sync(&mut [&mut app]);
+        assert!(has_focus(&app), "the Painel closes first: {closes_first}");
+    }
+}
+
+#[test]
+fn a_panel_that_opens_and_closes_behind_the_lock_leaves_the_keyboard_to_the_window() {
+    for destroyed in [true, false] {
+        let (mut koema_comp, _both, mut first, mut second) =
+            a_window_on_each(&format!("focus-panel-behind-{destroyed}"));
+        let mut shell = koema_comp.connect();
+        let mut screen = lock(&mut koema_comp);
+        let panel = open_panel(
+            &mut koema_comp,
+            &mut shell,
+            Layer::Top,
+            KeyboardInteractivity::OnDemand,
+        );
+        if destroyed {
+            panel.layer.destroy();
+            panel.surface.destroy();
+        } else {
+            panel.surface.attach(None, 0, 0);
+            panel.surface.commit();
+        }
+        koema_comp.roundtrip(&mut shell);
+        screen.lock.unlock_and_destroy();
+        koema_comp.roundtrip(&mut screen.client);
+        koema_comp.sync(&mut [&mut first, &mut second]);
+        assert!(has_focus(&first) && !has_focus(&second), "destroyed: {destroyed}");
+    }
+}
+
+#[test]
+fn a_window_clicked_while_the_other_monitor_is_still_out_keeps_the_keyboard() {
+    let (mut koema_comp, both, mut first, mut second) = a_window_on_each("focus-clicked");
+    scan(&mut koema_comp, &both[1..]);
+    scan(&mut koema_comp, &[]);
+    scan(&mut koema_comp, &both[1..]);
+    let at = koema_comp.geometry(&second).loc;
+    koema_comp.click(f64::from(at.x + 200), f64::from(at.y + 150));
+    scan(&mut koema_comp, &both);
+    koema_comp.sync(&mut [&mut first, &mut second]);
+    assert!(has_focus(&second) && !has_focus(&first));
+}
+
+/// A resolution, a scale and a rotation, and the size they give the monitor.
+#[derive(Clone, Copy, Debug)]
+struct Shape {
+    entry: &'static str,
+    size: (i32, i32),
+}
+
+const WIDE: Shape = Shape {
+    entry: "width = 2560\nheight = 1440\nscale = 1.0",
+    size: (2560, 1440),
+};
+/// The other shapes it takes.
+const NARROWER: [Shape; 3] = [
+    Shape {
+        entry: "width = 1280\nheight = 720\nscale = 1.0",
+        size: (1280, 720),
+    },
+    Shape {
+        entry: "width = 2560\nheight = 1440\nscale = 2.0",
+        size: (1280, 720),
+    },
+    Shape {
+        entry: "width = 2560\nheight = 1440\nscale = 1.0\nrotation = 90",
+        size: (1440, 2560),
+    },
+];
+
+/// Where a monitor whose shape changes is, seen from the other one, put against it.
+#[derive(Clone, Copy, Debug)]
+enum Side {
+    Left,
+    Above,
+    Right,
+    Below,
+}
+
+/// Two monitors that share an edge, `changes` in a shape of its own and `other` at 2560x1440,
+/// in one save of the file, as the Painel de Configurações writes it.
+fn against(koema_comp: &mut Headless, dir: &Path, side: Side, changes: &str, other: &str, shape: Shape) {
+    let size = shape.size;
+    let (at, others) = match side {
+        Side::Left => ((0, 0), (size.0, 0)),
+        Side::Above => ((0, 0), (0, size.1)),
+        Side::Right => ((WIDE.size.0, 0), (0, 0)),
+        Side::Below => ((0, WIDE.size.1), (0, 0)),
+    };
+    let entry = |shape: Shape, (x, y): (i32, i32)| format!("{}\nx = {x}\ny = {y}", shape.entry);
+    arrange(
+        koema_comp,
+        dir,
+        &[(changes, &entry(shape, at)), (other, &entry(WIDE, others))],
+    );
+}
+
+/// `app` where it is on the monitor `name`, relative to it.
+fn relative(koema_comp: &Headless, app: &App, name: &str) -> Point<i32, Logical> {
+    let monitor = output(koema_comp, name).unwrap();
+    koema_comp.geometry(app).loc - geometry(koema_comp, &monitor).loc
+}
+
+/// Either monitor may have been plugged in first, and either be the one that changes.
+fn on_every_side(name: &str, check: impl Fn(&mut Headless, &Path, Side, &str, &str)) {
+    for side in [Side::Left, Side::Above, Side::Right, Side::Below] {
+        for (changes, other) in [("Virtual-1", "Virtual-2"), ("Virtual-2", "Virtual-1")] {
+            let (mut koema_comp, dir) = virtual_monitors(&format!("against-{name}-{side:?}-{changes}"));
+            let modes = || vec![mode(2560, 1440, 60), mode(1280, 720, 60)];
+            let both = ["Virtual-1", "Virtual-2"].map(|name| connected(name, "", modes()));
+            scan(&mut koema_comp, &[]);
+            scan(&mut koema_comp, &both);
+            against(&mut koema_comp, &dir, side, changes, other, WIDE);
+            check(&mut koema_comp, &dir, side, changes, other);
+        }
+    }
+}
+
+/// Both monitors have a window whole between their bars, near the edge they share.
+#[test]
+fn a_window_by_the_edge_of_two_monitors_stays_on_its_own_as_one_changes() {
+    on_every_side("whole", |koema_comp, dir, side, changes, other| {
+        let shells = [0, 1].map(|monitor| open_shell(koema_comp, monitor));
+        let mut app = koema_comp.open_app(648, 400);
+        let mut another = koema_comp.open_app(600, 300);
+        let (place, others): ((i32, i32), (i32, i32)) = match side {
+            Side::Left => ((1896, 800), (10, 300)),
+            Side::Above => ((900, 980), (300, 60)),
+            Side::Right => ((16, 700), (WIDE.size.0 - 610, 300)),
+            Side::Below => ((900, 60), (300, WIDE.size.1 - 360)),
+        };
+        let at = |koema_comp: &Headless, name: &str, place: (i32, i32)| {
+            let monitor = output(koema_comp, name).unwrap();
+            geometry(koema_comp, &monitor).loc + Point::from(place)
+        };
+        let to = at(koema_comp, changes, place);
+        koema_comp.place(&app, to.x, to.y);
+        let to = at(koema_comp, other, others);
+        koema_comp.place(&another, to.x, to.y);
+        for narrower in NARROWER {
+            let case = format!("{side:?}, {changes}, {narrower:?}");
+            for shape in [narrower, WIDE] {
+                against(koema_comp, dir, side, changes, other, shape);
+                koema_comp.sync(&mut [&mut app, &mut another]);
+                assert_eq!(
+                    monitors_of(koema_comp, &[&app, &another]),
+                    [Some(changes.into()), Some(other.into())],
+                    "{case}, {shape:?}"
+                );
+                assert_eq!(
+                    relative(koema_comp, &another, other),
+                    others.into(),
+                    "{case}, {shape:?}"
+                );
+                let usable = koema_comp
+                    .state
+                    .usable_area(&output(koema_comp, changes).unwrap());
+                assert_eq!(usable.size.h, shape.size.1 - 96, "{case}");
+                let window = koema_comp.geometry(&app);
+                assert!(usable.contains_rect(window), "{case}: {window:?} in {usable:?}");
+            }
+            assert_eq!(relative(koema_comp, &app, changes), place.into(), "{case}");
+        }
+        drop(shells);
+    });
+}
+
+/// It covers more than twice what its monitor has now, until it draws at the new size.
+#[test]
+fn a_maximised_window_stays_on_its_monitor_as_that_shrinks_to_half_against_the_other() {
+    on_every_side("maximised", |koema_comp, dir, side, changes, other| {
+        let mut app = koema_comp.open_app(648, 400);
+        let monitor = geometry(koema_comp, &output(koema_comp, changes).unwrap());
+        koema_comp.place(&app, monitor.loc.x + 300, monitor.loc.y + 200);
+        app.toplevel.set_maximized();
+        redrawn(koema_comp, &mut app);
+        for shape in NARROWER.into_iter().flat_map(|narrower| [narrower, WIDE]) {
+            against(koema_comp, dir, side, changes, other, shape);
+            let monitor = geometry(koema_comp, &output(koema_comp, changes).unwrap());
+            assert_eq!(
+                redrawn(koema_comp, &mut app),
+                monitor,
+                "{side:?}, {changes}, {shape:?}"
+            );
+        }
+        app.toplevel.unset_maximized();
+        redrawn(koema_comp, &mut app);
+        assert_eq!(
+            relative(koema_comp, &app, changes),
+            (300, 200).into(),
+            "{side:?}, {changes}"
+        );
+    });
+}
+
+/// Partly over the other monitor, a window belongs to the one that has its centre: to that one it
+/// goes back, whole inside it meanwhile if it is the one that changes, and it does not move on the
+/// other.
+#[test]
+fn a_window_over_two_monitors_stays_with_the_one_of_its_centre_as_one_changes() {
+    on_every_side("over-both", |koema_comp, dir, side, changes, other| {
+        let mut app = koema_comp.open_app(648, 400);
+        let (on_changes, on_other) = match side {
+            Side::Left => ((WIDE.size.0 - 400, 300), (-200, 300)),
+            Side::Above => ((300, WIDE.size.1 - 250), (300, -150)),
+            Side::Right => ((-200, 300), (WIDE.size.0 - 400, 300)),
+            Side::Below => ((300, -150), (300, WIDE.size.1 - 250)),
+        };
+        for (its, place) in [(changes, on_changes), (other, on_other)] {
+            for narrower in NARROWER {
+                let to = geometry(koema_comp, &output(koema_comp, its).unwrap()).loc + Point::from(place);
+                koema_comp.place(&app, to.x, to.y);
+                let case = format!("{side:?}, of {its}, {changes} changes, {narrower:?}");
+                against(koema_comp, dir, side, changes, other, narrower);
+                koema_comp.sync(&mut [&mut app]);
+                assert_eq!(monitors_of(koema_comp, &[&app]), [Some(its.into())], "{case}");
+                if its == changes {
+                    let monitor = geometry(koema_comp, &output(koema_comp, its).unwrap());
+                    let window = koema_comp.geometry(&app);
+                    assert!(monitor.contains_rect(window), "{case}: {window:?} in {monitor:?}");
+                } else {
+                    assert_eq!(relative(koema_comp, &app, its), place.into(), "{case}");
+                }
+                against(koema_comp, dir, side, changes, other, WIDE);
+                koema_comp.sync(&mut [&mut app]);
+                // a monitor that changes keeps the top left corner of its windows in sight
+                let back = match its == changes {
+                    true => (place.0.max(0), place.1.max(0)),
+                    false => place,
+                };
+                assert_eq!(relative(koema_comp, &app, its), back.into(), "{case}, back");
+            }
+        }
+    });
+}
+
+/// As a KVM switch taken back and forth: the window used in between is the one to give it to.
+#[test]
+fn a_window_used_while_the_other_monitor_was_out_has_the_keyboard_after_both_went_again() {
+    for (clicked, locked) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("clicked: {clicked}, locked: {locked}");
+        let (mut koema_comp, both, mut first, mut second) =
+            a_window_on_each(&format!("focus-again-{clicked}-{locked}"));
+        for step in [&both[1..], &[], &both[1..]] {
+            scan(&mut koema_comp, step);
+        }
+        if clicked {
+            let at = koema_comp.geometry(&second).loc;
+            koema_comp.click(f64::from(at.x + 200), f64::from(at.y + 150));
+        } else {
+            koema_comp.type_key(TYPED);
+        }
+        let screen = locked.then(|| lock(&mut koema_comp));
+        for step in [&[], &both[1..], &both[..]] {
+            scan(&mut koema_comp, step);
+        }
+        if let Some(mut screen) = screen {
+            screen.lock.unlock_and_destroy();
+            koema_comp.roundtrip(&mut screen.client);
+        }
+        koema_comp.sync(&mut [&mut first, &mut second]);
+        assert!(has_focus(&second) && !has_focus(&first), "{case}");
+    }
+}
+
+/// On an Área not shown, it goes to the one the other monitor shows.
+#[test]
+fn a_hidden_window_sent_under_the_ilha_of_the_other_monitor_makes_room_and_is_back_where_it_was() {
+    let (mut koema_comp, dir) = virtual_monitors("hidden-under-ilha");
+    second_monitor(&mut koema_comp, &dir, BIG);
+    let shells = [0, 1].map(|monitor| open_shell(&mut koema_comp, monitor));
+    let mut app = koema_comp.open_app(401, 301);
+    let place = rect(1280 + 603, 60, 401, 301);
+    koema_comp.place(&app, place.loc.x, place.loc.y);
+    let number = window(koema_comp.window(&app).number());
+    koema_comp.chord(&NEW);
+    assert_eq!(monitors_of(&koema_comp, &[&app]), [None], "hidden");
+    command(&mut koema_comp, "window-to-left-monitor", &number);
+    assert_eq!(monitors_of(&koema_comp, &[&app]), [Some("Virtual-1".into())]);
+    assert_eq!(koema_comp.geometry(&app).loc.y, 48, "under the Ilha there");
+    command(&mut koema_comp, "window-to-right-monitor", &number);
+    koema_comp.sync(&mut [&mut app]);
+    assert_eq!(koema_comp.geometry(&app), place);
+    drop(shells);
+}
+
+/// The window opened, used and closed meanwhile leaves nobody with the keyboard to keep it from
+/// the one whose monitor comes back.
+#[test]
+fn a_window_comes_back_with_the_keyboard_after_another_was_used_and_closed_meanwhile() {
+    for clicked in [false, true] {
+        let (mut koema_comp, _dir) = virtual_monitors(&format!("focus-used-closed-{clicked}"));
+        let both = koema_comp.state.connected.clone();
+        let mut app = koema_comp.open_app(400, 300);
+        assert_eq!(monitors_of(&koema_comp, &[&app]), [Some("Virtual-2".into())]);
+        scan(&mut koema_comp, &both[..1]);
+        let meanwhile = koema_comp.open_app(300, 200);
+        if clicked {
+            let at = koema_comp.geometry(&meanwhile).loc;
+            koema_comp.click(f64::from(at.x + 100), f64::from(at.y + 100));
+        } else {
+            koema_comp.type_key(TYPED);
+        }
+        close(&mut koema_comp, meanwhile);
+        scan(&mut koema_comp, &both);
+        koema_comp.sync(&mut [&mut app]);
+        assert!(has_focus(&app), "clicked: {clicked}");
+    }
+}
+
+/// The same with the other window already open as the first one's monitor went.
+#[test]
+fn a_window_comes_back_with_the_keyboard_after_the_one_given_it_closed() {
+    let (mut koema_comp, both, mut first, second) = a_window_on_each("focus-given-closed");
+    scan(&mut koema_comp, &both[1..]);
+    assert_eq!(
+        koema_comp.state.focused_window(),
+        Some(koema_comp.window(&second))
+    );
+    close(&mut koema_comp, second);
+    scan(&mut koema_comp, &both);
+    koema_comp.sync(&mut [&mut first]);
+    assert!(has_focus(&first));
+}
+
+/// The one given it closed behind the lock, with another one left on its monitor.
+#[test]
+fn a_window_comes_back_with_the_keyboard_after_the_one_given_it_closed_behind_the_lock() {
+    for all_go in [false, true] {
+        let (mut koema_comp, both, mut first, mut left) =
+            a_window_on_each(&format!("focus-given-closed-locked-{all_go}"));
+        koema_comp.motion(1280.0 + 100.0, 700.0);
+        koema_comp.click(1280.0 + 100.0, 700.0);
+        let given = koema_comp.open_app(400, 300);
+        let on = monitors_of(&koema_comp, &[&left, &given]);
+        assert_eq!(on, [Some("Virtual-2".into()), Some("Virtual-2".into())]);
+        let at = koema_comp.geometry(&first).loc;
+        koema_comp.click(f64::from(at.x + 200), f64::from(at.y + 150));
+        if all_go {
+            scan(&mut koema_comp, &[]);
+        }
+        scan(&mut koema_comp, &both[1..]);
+        assert_eq!(koema_comp.state.focused_window(), Some(koema_comp.window(&given)));
+        let mut screen = lock(&mut koema_comp);
+        close(&mut koema_comp, given);
+        scan(&mut koema_comp, &both);
+        // the pointer is where the other one left is in front
+        koema_comp.motion(1280.0 + 100.0, 700.0);
+        screen.lock.unlock_and_destroy();
+        koema_comp.roundtrip(&mut screen.client);
+        koema_comp.sync(&mut [&mut first, &mut left]);
+        assert!(has_focus(&first) && !has_focus(&left), "all go: {all_go}");
+    }
+}
+
+/// The window with the keyboard closes behind the lock and its monitor goes after it: the other one
+/// there is the active one of its Área, and has the keyboard once that is shown.
+#[test]
+fn an_area_that_changes_monitor_after_its_active_window_closed_behind_the_lock_has_its_front_one_active() {
+    let (mut koema_comp, both, _first, mut left) = a_window_on_each("active-closed-locked");
+    koema_comp.motion(1280.0 + 100.0, 700.0);
+    koema_comp.click(1280.0 + 100.0, 700.0);
+    let closes = koema_comp.open_app(400, 300);
+    let on = monitors_of(&koema_comp, &[&left, &closes]);
+    assert_eq!(on, [Some("Virtual-2".into()), Some("Virtual-2".into())]);
+    let mut screen = lock(&mut koema_comp);
+    close(&mut koema_comp, closes);
+    scan(&mut koema_comp, &both[..1]);
+    screen.lock.unlock_and_destroy();
+    koema_comp.roundtrip(&mut screen.client);
+    koema_comp.chord(&NEXT);
+    koema_comp.sync(&mut [&mut left]);
+    assert_eq!(monitors_of(&koema_comp, &[&left]), [Some("Virtual-1".into())]);
+    assert!(has_focus(&left));
+}
+
+/// Every monitor went with the session locked, which is unlocked as only the other one is back:
+/// that one's window has the keyboard until the first one's is back, unless it was used.
+#[test]
+fn unlocked_between_two_monitors_coming_back_the_window_from_before_the_lock_gets_the_keyboard() {
+    // the first one's monitor also came back and went again before the unlock: one like any other
+    for (used, back_meanwhile) in [(false, false), (true, false), (false, true)] {
+        let case = format!("used: {used}, back meanwhile: {back_meanwhile}");
+        let (mut koema_comp, both, mut first, mut second) =
+            a_window_on_each(&format!("focus-unlocked-between-{used}-{back_meanwhile}"));
+        let mut screen = lock(&mut koema_comp);
+        scan(&mut koema_comp, &[]);
+        if back_meanwhile {
+            scan(&mut koema_comp, &both);
+        }
+        scan(&mut koema_comp, &both[1..]);
+        screen.lock.unlock_and_destroy();
+        koema_comp.roundtrip(&mut screen.client);
+        assert_eq!(
+            koema_comp.state.focused_window(),
+            Some(koema_comp.window(&second)),
+            "{case}"
+        );
+        if used {
+            koema_comp.type_key(TYPED);
+        }
+        scan(&mut koema_comp, &both);
+        koema_comp.sync(&mut [&mut first, &mut second]);
+        let stays = used || back_meanwhile;
+        assert_eq!((has_focus(&first), has_focus(&second)), (!stays, stays), "{case}");
+    }
+}
+
+/// A device that points at a place and not by how much (a virtual machine's mouse, a remote
+/// control) covers the rectangle around the monitors, whichever was plugged in first.
+#[test]
+fn an_absolute_pointer_falls_on_the_monitor_that_is_there_in_the_arrangement() {
+    let (mut koema_comp, dir) = virtual_monitors("absolute");
+    let both = [
+        connected("Virtual-1", "", vec![mode(2560, 1440, 60)]),
+        connected("Virtual-2", "", vec![mode(1920, 1080, 60)]),
+    ];
+    // the first one's size and scale, and the rectangle around both
+    for (scale, width, around) in [("1.0", 2560, (4480, 1440)), ("2.0", 1280, (3200, 1080))] {
+        let first = format!("x = 0\ny = 0\nscale = {scale}");
+        let second = format!("x = {width}\ny = 0\nscale = 1.0");
+        arrange(
+            &mut koema_comp,
+            &dir,
+            &[("Virtual-1", &first), ("Virtual-2", &second)],
+        );
+        // either plugged in first, and either pulled out and back
+        for step in [&both[..0], &both[..1], &both[..], &both[1..], &both[..]] {
+            scan(&mut koema_comp, step);
+            if step.len() < 2 {
+                continue;
+            }
+            for (x, y) in [
+                (0, 0),
+                (100, 700),
+                (width - 1, 500),
+                (width, 500),
+                (width + 1919, 1079),
+            ] {
+                // a device whose range is the rectangle: its units are the monitors'
+                let at = |w: i32, h: i32| {
+                    let across =
+                        |at: i32, size: i32, range: i32| f64::from(at) * f64::from(size) / f64::from(range);
+                    (across(x, w, around.0), across(y, h, around.1))
+                };
+                let point = koema_comp.state.absolute_point(at);
+                assert_eq!(point, Some((f64::from(x), f64::from(y)).into()), "scale {scale}");
+            }
+        }
+    }
+    scan(&mut koema_comp, &[]);
+    assert_eq!(koema_comp.state.absolute_point(|_, _| (0.0, 0.0)), None);
+}
+
+/// The rectangle such a device covers, however the monitors are laid out: Koema Comp puts its
+/// corner at 0, 0 even with negative places in the file.
+#[test]
+fn an_absolute_pointer_covers_the_rectangle_around_the_monitors_in_any_arrangement() {
+    let both = [
+        connected("Virtual-1", "", vec![mode(2560, 1440, 60)]),
+        connected("Virtual-2", "", vec![mode(1920, 1080, 60)]),
+    ];
+    let plain = "x = 0\ny = 0\nscale = 1.0";
+    let turned = "x = 0\ny = 0\nscale = 1.0\nrotation = 90";
+    let mirror = "mirror = { connector = \"Virtual-1\" }";
+    for (case, first, second, around) in [
+        (
+            "turned",
+            turned,
+            "x = 1440\ny = 0\nscale = 1.0",
+            rect(0, 0, 3360, 2560),
+        ),
+        (
+            "a gap",
+            plain,
+            "x = 3000\ny = 0\nscale = 1.0",
+            rect(0, 0, 4920, 1440),
+        ),
+        (
+            "negative",
+            plain,
+            "x = -1920\ny = -200\nscale = 1.0",
+            rect(0, 0, 4480, 1640),
+        ),
+        (
+            "scales",
+            "x = 0\ny = 0\nscale = 2.0",
+            "x = 1280\ny = 360\nscale = 1.5",
+            rect(0, 0, 2560, 1080),
+        ),
+        ("mirror", plain, mirror, rect(0, 0, 2560, 1440)),
+        ("one", plain, "enabled = false", rect(0, 0, 2560, 1440)),
+    ] {
+        let (mut koema_comp, dir) = virtual_monitors(&format!("absolute-{}", case.replace(' ', "-")));
+        scan(&mut koema_comp, &both);
+        arrange(
+            &mut koema_comp,
+            &dir,
+            &[("Virtual-1", first), ("Virtual-2", second)],
+        );
+        let mut told = None;
+        let start = koema_comp.state.absolute_point(|w, h| {
+            told = Some((w, h));
+            (0.0, 0.0)
+        });
+        assert_eq!(told, Some((around.size.w, around.size.h)), "{case}");
+        assert_eq!(start, Some(around.loc.to_f64()), "{case}");
+        let end = koema_comp
+            .state
+            .absolute_point(|w, h| (f64::from(w), f64::from(h)));
+        assert_eq!(end, Some((around.loc + around.size).to_f64()), "{case}");
+    }
 }

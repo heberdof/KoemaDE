@@ -158,7 +158,7 @@ browser = ""
 open_terminal = "Mod+Return"
 
 # Abre o navegador.
-open_browser = ""
+open_browser = "Mod+W"
 
 # Fecha a janela ativa.
 close_window = "Alt+F4"

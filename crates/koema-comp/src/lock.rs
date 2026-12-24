@@ -22,7 +22,7 @@ use smithay::{
             utils::CommitCounter,
         },
     },
-    desktop::{WindowSurfaceType, utils::under_from_surface_tree},
+    desktop::{LayerSurface, WindowSurfaceType, utils::under_from_surface_tree},
     input::pointer::{ButtonEvent, CursorImageStatus, PointerTarget},
     output::Output,
     reexports::{
@@ -56,6 +56,8 @@ pub(crate) struct Lock {
     surfaces: Vec<(Output, LockSurface)>,
     /// Who gets the keyboard at the unlock: who had it, or who was last given it meanwhile.
     focus_after: Option<KeyboardFocusTarget>,
+    /// Every monitor went since the lock, and that window's is not back.
+    pub(crate) all_went: bool,
     /// The black behind the lock surfaces, the same element on every frame.
     backdrop: Id,
     /// Counts the requests, for a deadline to know it is still its own.
@@ -80,6 +82,7 @@ impl Lock {
             pending: None,
             surfaces: Vec::new(),
             focus_after: None,
+            all_went: false,
             backdrop: Id::new(),
             requests: 0,
             ask: None,
@@ -105,6 +108,11 @@ impl State {
         self.sync_pointer_constraint();
     }
 
+    /// What gets the keyboard at the unlock.
+    pub(crate) fn focus_at_unlock(&self) -> Option<KeyboardFocusTarget> {
+        self.lock.focus_after.clone()
+    }
+
     /// Hands Koema Comp something to do, in place of starting the lock screen, when the lock is
     /// asked for, or takes it back. For tests: the shipped Koema Comp starts the lock screen itself
     /// (see [`State::set_locker`]).
@@ -115,6 +123,9 @@ impl State {
     /// At a lock screen's request, before anything of it is drawn: nothing of the session is
     /// shown or hears the user from here on.
     fn hide_the_session(&mut self) {
+        // while the reader has the keyboard away from a window: it is given back now, with the keys
+        // from before the lock, and not later over it
+        self.end_nudge();
         // a picture not yet taken would be of the session
         self.fail_captures(None);
         self.fail_thumbnails();
@@ -124,6 +135,7 @@ impl State {
         self.cancel_switcher();
         let keyboard = self.keyboard();
         self.lock.focus_after = keyboard.current_focus();
+        self.lock.all_went = false;
         self.release_to_x11_focus();
         // a drag, a resize, a menu
         self.end_grab();
@@ -316,13 +328,33 @@ impl SessionLockHandler for State {
         lock.surfaces.clear();
         let was_confirmed = std::mem::take(&mut lock.confirmed);
         let serial = SERIAL_COUNTER.next_serial();
-        match lock.focus_after.take().filter(|target| target.alive()) {
-            Some(KeyboardFocusTarget::Window(window)) => {
-                let shown = self.space.elements().any(|w| *w == window);
-                self.focus_window(shown.then_some(window), serial);
-            }
+        match lock.focus_after.take() {
+            Some(KeyboardFocusTarget::Window(window)) => self.focus_or_front(Some(window)),
             None => self.focus_window(None, serial),
-            painel => self.keyboard().set_focus(self, painel, serial),
+            Some(KeyboardFocusTarget::Surface(surface)) => {
+                let layer = self.layer_for(&surface).map(|(_, layer)| layer);
+                let shown = |l: &LayerSurface| Self::layer_showing(l) && l.can_receive_keyboard_focus();
+                let menu = surface.alive() && self.popups.find_popup(&surface).is_some();
+                match layer.filter(|_| surface.alive()) {
+                    // it hid, or let the keyboard go, behind the lock screen
+                    Some(layer) if !shown(&layer) => self.leave_layer(&layer),
+                    // it closed there
+                    None if !menu => {
+                        let window = self.focus_before_layer.take();
+                        self.focus_or_front(window);
+                    }
+                    // a menu has it even from a bar that asks for none
+                    _ => {
+                        let target = KeyboardFocusTarget::Surface(surface);
+                        self.keyboard().set_focus(self, Some(target), serial);
+                    }
+                }
+            }
+        }
+        if self.lock.all_went
+            && let Some(owed) = self.focus_owed.as_mut().filter(|owed| !owed.used)
+        {
+            owed.all_went = true;
         }
         if was_confirmed {
             self.set_locked_hint(false);

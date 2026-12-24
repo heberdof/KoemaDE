@@ -1,6 +1,9 @@
 //! Copy and paste between X11 and Wayland test apps, through the clipboard and the primary
 //! selection, with the XWayland of a headless Koema Comp.
 
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 mod common;
 
 use std::{
@@ -513,7 +516,7 @@ fn send(offers: &Offers, mime: &str, fd: std::os::fd::OwnedFd) {
 #[test]
 fn a_screenshot_on_the_clipboard_pastes_in_an_x11_app() {
     let mut koema_comp = XHeadless::new();
-    let folder = std::env::temp_dir().join(format!("koema-comp-x11-shot-{}", std::process::id()));
+    let folder = short_dir::base().join(format!("koema-comp-x11-shot-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     koema_comp.state.screenshots.folder = Some(folder.clone());
     let mut wayland = koema_comp.open_app(300, 200);

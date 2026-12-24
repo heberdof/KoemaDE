@@ -364,6 +364,18 @@ _Avoid_: aplicativo preferido, default app
 O aplicativo do KoemaOS para procurar, instalar e remover aplicativos, de todas as Fontes; por extenso, Loja do KoemaOS. Não atualiza nada: isso é da página Atualizações do Painel de Configurações.
 _Avoid_: gerenciador de pacotes, central de programas, Galeria (é a de Widgets), instalador (é o do sistema)
 
+**Suspensão das atualizações**:
+O período em que o KoemaOS não atualiza o sistema, por decisão do projeto, porque uma atualização deixaria o computador quebrado. Vale para todas as máquinas, traz um Motivo da suspensão e um prazo, e termina pela Liberação ou pelo vencimento do prazo. Os aplicativos em Flatpak e AppImage continuam atualizando.
+_Avoid_: bloqueio (é o da tela, e o de um pacote no `pacman.conf`), trava (travado é o Flatpak preso numa versão), pausa, congelamento
+
+**Liberação**:
+O fim de uma Suspensão das atualizações declarado pelo projeto, quando o problema foi resolvido. O vencimento do prazo não é Liberação: nele ninguém declarou nada.
+_Avoid_: desbloqueio, destravar
+
+**Motivo da suspensão**:
+A frase curta, para leigos, que diz por que há uma Suspensão das atualizações; aparece em todo aviso dela.
+_Avoid_: descrição, justificativa, mensagem
+
 **Fonte**:
 De onde a Loja instala: repositórios, Flatpak, AppImage e AUR. Os repositórios estão sempre ligados; as outras três vêm desligadas e são ligadas nas configurações da Loja. Quando puder se confundir com a letra do texto, "Fonte da Loja".
 _Avoid_: repositório (é uma das Fontes), canal, origem

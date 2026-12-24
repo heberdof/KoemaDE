@@ -1,6 +1,9 @@
 //! The real `koemactl` against a Koema Comp without a screen, through the real socket. One test,
 //! because it changes the process environment.
 
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 use std::{
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -45,9 +48,7 @@ fn text(bytes: &[u8]) -> &str {
 
 #[test]
 fn koemactl_turns_tiling_on_and_off_and_says_what_it_cannot_do() {
-    let runtime_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("koemactl-runtime");
-    let _ = std::fs::remove_dir_all(&runtime_dir);
-    std::fs::create_dir_all(&runtime_dir).unwrap();
+    let runtime_dir = short_dir::folder("koemactl-runtime");
     // SAFETY: the only test of this binary, so no other thread reads the environment
     unsafe {
         std::env::set_var("XDG_RUNTIME_DIR", &runtime_dir);

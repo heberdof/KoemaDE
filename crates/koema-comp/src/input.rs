@@ -57,9 +57,8 @@ impl State {
                 self.pointer_motion_by(event.delta(), event.delta_unaccel(), event.time())
             }
             InputEvent::PointerMotionAbsolute { event, .. } => {
-                let size = self.window_size();
-                let pos = (event.x_transformed(size.w), event.y_transformed(size.h));
-                if let Some(pos) = self.window_point(pos.into()) {
+                let point = self.absolute_point(|w, h| (event.x_transformed(w), event.y_transformed(h)));
+                if let Some(pos) = point {
                     self.pointer_motion_to(pos, event.time());
                 }
             }
@@ -132,6 +131,9 @@ impl State {
                 // with no surface to get it (one at boot, before the login window)
                 if !modifier_only && keyboard.current_focus().is_some() {
                     self.screen_reader_keys = true;
+                    if !self.is_locked() {
+                        self.window_used();
+                    }
                 }
                 let focus = keyboard
                     .current_focus()
@@ -173,6 +175,19 @@ impl State {
             .fold((0, 0).into(), |size: Size<i32, Physical>, mode| {
                 (size.w + mode.size.w, size.h.max(mode.size.h)).into()
             })
+    }
+
+    /// The point in the space an absolute pointing device is at; `at` gives its place in an area
+    /// of the width and height it is told: the Koema Comp window or, in the real session, the
+    /// rectangle around the monitors as they are laid out. `None` with no monitor.
+    pub fn absolute_point(&self, at: impl FnOnce(i32, i32) -> (f64, f64)) -> Option<Point<f64, Logical>> {
+        if self.window_mode {
+            let size = self.window_size();
+            return self.window_point(at(size.w, size.h).into());
+        }
+        let monitors = self.space.outputs().filter_map(|o| self.space.output_geometry(o));
+        let around = monitors.reduce(|around, monitor| around.merge(monitor))?;
+        Some(around.loc.to_f64() + Point::from(at(around.size.w, around.size.h)))
     }
 
     /// The point in the space shown at `pos`, in pixels of the Koema Comp window: on the monitor
@@ -409,6 +424,7 @@ impl State {
                 Some((window, _)) if window.is_override_redirect() => {}
                 Some((window, window_location)) => {
                     self.focus_window(Some(window.clone()), serial);
+                    self.window_used();
                     let start_data = GrabStartData {
                         focus: None,
                         button,

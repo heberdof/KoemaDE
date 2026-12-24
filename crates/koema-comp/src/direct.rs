@@ -241,7 +241,7 @@ impl State {
     /// Taken before a frame serves what is asked, which empties the lists it reads.
     pub fn capturing(&self, output: &Output) -> bool {
         !self.thumbnails.is_empty()
-            || self.picture_asked.is_some()
+            || self.picture_asked_of(output)
             || self.capture_asked(output)
             || self.ext_capture_asked(output)
             || self.ext_session_open_on(output)

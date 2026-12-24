@@ -330,6 +330,7 @@ impl Action {
         let window = matches!(modifier, Modifier::Alt);
         match self {
             Action::OpenTerminal => mods(true, false, false, Keysym::Return),
+            Action::OpenBrowser => mods(true, false, false, Keysym::w),
             Action::CloseWindow => mods(false, false, false, Keysym::F4),
             Action::MaximizeWindow => mods(true, false, false, Keysym::Up),
             Action::RestoreWindow => mods(true, false, false, Keysym::Down),
@@ -416,8 +417,7 @@ impl Action {
             Action::MediaNext => bare(Keysym::XF86_AudioNext),
             Action::MediaPrevious => bare(Keysym::XF86_AudioPrev),
             Action::MediaStop => bare(Keysym::XF86_AudioStop),
-            Action::OpenBrowser
-            | Action::SendWindowToPreviousWorkspace
+            Action::SendWindowToPreviousWorkspace
             | Action::SendWindowToNextWorkspace
             | Action::SwitchLayout
             | Action::StartMenu => None,
@@ -425,7 +425,7 @@ impl Action {
     }
 
     /// Whether its default yields to a shortcut the file gives its keys: the Tiling's, the
-    /// lock's, show-desktop's, the taskbar's and the Ilha's, the media keys' and the screenshots', which came after users had files.
+    /// lock's, the browser's, show-desktop's, the taskbar's and the Ilha's, the media keys' and the screenshots', which came after users had files.
     pub const fn yields(self) -> bool {
         self.is_tiling()
             || self.is_media_key()
@@ -440,6 +440,7 @@ impl Action {
             || matches!(
                 self,
                 Action::Lock
+                    | Action::OpenBrowser
                     | Action::ToggleKeptOnTop
                     | Action::ShowDesktop
                     | Action::FocusTaskbar

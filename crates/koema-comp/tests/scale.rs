@@ -182,14 +182,14 @@ fn a_scale_changed_while_running_lays_out_the_monitors_bars_and_windows_again() 
         maximized.events.toplevel_sizes.last(),
         Some(&(640, 360 - BAR_HEIGHT as i32))
     );
-    // a window keeps its place and logical size; one whose centre would fall off the monitor
-    // goes to the same relative place in it
+    // a window keeps its logical size, and its place while it is whole there; one the monitor no
+    // longer holds is brought inside
+    let bottom = 360 - BAR_HEIGHT as i32;
     assert_eq!(
         koema_comp.geometry(&near),
-        Rectangle::new((100, 100).into(), (400, 300).into())
+        Rectangle::new((100, bottom - 300).into(), (400, 300).into())
     );
-    // its centre (1000, 550) of 1280x720 goes to (500, 275) of 640x360
-    assert_eq!(koema_comp.geometry(&far).loc, (500 - 100, 275 - 50).into());
+    assert_eq!(koema_comp.geometry(&far).loc, (640 - 200, bottom - 100).into());
     assert_eq!(
         koema_comp.state.output_of(&koema_comp.window(&far)),
         Some(left.clone())
@@ -198,6 +198,11 @@ fn a_scale_changed_while_running_lays_out_the_monitors_bars_and_windows_again() 
     assert_eq!(near.client.events.output_scales, [1, 2]);
     after_redraw(&mut koema_comp, &mut [&mut near]);
     assert_eq!(near.client.events.preferred_scales, [120, 240]);
+
+    // and goes back with the scale
+    koema_comp.state.set_output_scale(&left, 1.0);
+    assert_eq!(koema_comp.geometry(&near).loc, (100, 100).into());
+    assert_eq!(koema_comp.geometry(&far).loc, (900, 500).into());
     drop((bar, output, maximized_surface));
 }
 
@@ -267,6 +272,17 @@ fn a_point_in_the_koema_comp_window_is_on_the_monitor_drawn_there_at_its_scale()
     assert_eq!(point(1279.0, 700.0), Some((1279.0, 700.0).into()));
     assert_eq!(point(1280.0, 100.0), Some((1280.0, 50.0).into()));
     assert_eq!(point(3199.0, 1079.0), Some((1280.0 + 959.5, 539.5).into()));
+
+    koema_comp.state.window_mode = true;
+    let point = koema_comp.state.absolute_point(|width, height| {
+        assert_eq!((width, height), (1280 + 1920, 1080));
+        (1280.0, 100.0)
+    });
+    assert_eq!(
+        point,
+        Some((1280.0, 50.0).into()),
+        "the pointer of the host is there"
+    );
 }
 
 // "Imagem renderizada": the monitor stays 1280x720 pixels, so the helpers of `common` draw it

@@ -15,12 +15,13 @@ use smithay::{
         Seat,
         keyboard::{KeyboardTarget, KeysymHandle, ModifiersState},
     },
+    output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{IsAlive, SERIAL_COUNTER, Serial},
     wayland::{compositor::with_states, seat::WaylandFocus, shell::wlr_layer::Layer},
 };
 
-use crate::{State, window::WindowElement};
+use crate::{State, tiling::front_in_sight, window::WindowElement};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum KeyboardFocusTarget {
@@ -111,7 +112,141 @@ impl KeyboardTarget<State> for KeyboardFocusTarget {
     }
 }
 
+/// Who has the keyboard as the monitors are about to change.
+pub(crate) struct InUse {
+    /// The active window; with the session locked, the one from before.
+    window: Option<WindowElement>,
+    /// With the session locked, what gets the keyboard at the unlock.
+    at_unlock: Option<KeyboardFocusTarget>,
+    /// There was a monitor.
+    lit: bool,
+}
+
+/// The window a monitor took the keyboard from as it went, until it is seen again.
+pub(crate) struct Owed {
+    window: WindowElement,
+    /// The window that got the keyboard in its stead; with another one the user chose since.
+    given: Option<WindowElement>,
+    /// Every monitor went, as with a KVM switch: they come back one by one, and the window does
+    /// not lose the keyboard to one whose monitor came first.
+    pub(crate) all_went: bool,
+    /// The user was since at the window that has the keyboard, which no monitor coming back later
+    /// takes it from; it is still owed here if that one closes.
+    pub(crate) used: bool,
+}
+
 impl State {
+    /// Who has the keyboard, or had it as the session was locked.
+    pub(crate) fn in_use(&self) -> InUse {
+        let at_unlock = self.is_locked().then(|| self.focus_at_unlock()).flatten();
+        let window = match &at_unlock {
+            _ if !self.is_locked() => self.active_window(),
+            Some(KeyboardFocusTarget::Window(window)) => Some(window.clone()),
+            Some(KeyboardFocusTarget::Surface(_)) => self.focus_before_layer.clone(),
+            None => None,
+        };
+        InUse {
+            window,
+            at_unlock,
+            lit: self.space.outputs().next().is_some(),
+        }
+    }
+
+    /// [`in_use`](Self::in_use), the window alone.
+    pub(crate) fn window_in_use(&self) -> Option<WindowElement> {
+        self.in_use().window
+    }
+
+    fn has_in_sight(&self, window: &WindowElement) -> bool {
+        self.space.elements().any(|w| w == window)
+    }
+
+    /// The front window of the Área de Trabalho `output` shows, to take the keyboard.
+    pub(crate) fn front_window_on(&self, output: &Output) -> Option<WindowElement> {
+        let on_it = |w: &&WindowElement| {
+            !w.is_override_redirect() && self.output_of(&self.root_of(w)).as_ref() == Some(output)
+        };
+        front_in_sight(self.space.elements().filter(on_it), |w| self.hidden_in_stack(w))
+    }
+
+    /// The window that gets the keyboard as one of `output` leaves the screen: the front one
+    /// there or, with none, the front one of the other monitors, which the user sees too.
+    pub(crate) fn front_window_near(&self, output: Option<&Output>) -> Option<WindowElement> {
+        output
+            .and_then(|output| self.front_window_on(output))
+            .or_else(|| {
+                let windows = self.space.elements().filter(|w| !w.is_override_redirect());
+                front_in_sight(windows, |w| self.hidden_in_stack(w))
+            })
+    }
+
+    /// The keyboard goes to `window` or, off screen by now, to the front window of the
+    /// pointer's monitor or, with none there, of the others, until its own is back.
+    pub(crate) fn focus_or_front(&mut self, window: Option<WindowElement>) {
+        let gone = window.clone().filter(|w| !self.has_in_sight(w));
+        let focus = match &gone {
+            Some(_) => {
+                let here = self.space.output_under(self.pointer_location()).next().cloned();
+                self.front_window_near(here.as_ref())
+            }
+            None => window,
+        };
+        self.focus_window(focus, SERIAL_COUNTER.next_serial());
+        if let Some(window) = gone.filter(IsAlive::alive) {
+            self.focus_owed = Some(Owed {
+                window,
+                given: self.focused_window(),
+                all_went: self.space.outputs().next().is_none(),
+                used: false,
+            });
+        }
+    }
+
+    /// After the monitors changed: the pointer is put back on one, and the keyboard focus
+    /// stays on a Painel still shown, or else on the window that had it `before`, if it is
+    /// still on screen, or else goes to the front window of the pointer's monitor. One whose
+    /// monitor took the keyboard from it gets it as it comes back, unless another has it, not
+    /// counting one that only came back sooner. With the session locked the same window has it
+    /// at the unlock.
+    pub(crate) fn settle_focus_and_pointer(&mut self, mut before: InUse) {
+        // one that closed behind the lock is still what the unlock would give it to
+        before.window = before.window.filter(IsAlive::alive);
+        self.pointer_motion(self.pointer_location(), InputTime::now());
+        let mut owed = self.focus_owed.take().filter(|owed| owed.window.alive());
+        if let Some(owed) = &mut owed {
+            // closed since, it keeps the keyboard from nobody
+            owed.given = owed.given.take().filter(IsAlive::alive);
+        }
+        let owed = owed.filter(|owed| owed.given == before.window);
+        let back = (owed.as_ref())
+            .filter(|owed| (owed.all_went || owed.given.is_none()) && self.has_in_sight(&owed.window))
+            .map(|owed| owed.window.clone());
+        // with no monitor no window had it: the one its Área de Trabalho gave it to keeps it
+        let shown = match before.window {
+            None if !before.lit => self.window_in_use().filter(IsAlive::alive),
+            _ => None,
+        };
+        let changed = shown.or(back);
+        if self.is_locked() {
+            let away = (before.window.as_ref()).is_some_and(|window| !self.has_in_sight(window));
+            self.lock.all_went = away && (self.lock.all_went || self.space.outputs().next().is_none());
+            let window = changed.map(KeyboardFocusTarget::Window);
+            self.set_keyboard_focus(window.or(before.at_unlock), SERIAL_COUNTER.next_serial());
+        } else if self.focused_layer().is_none() {
+            // only a Painel on a monitor still plugged in is found
+            self.focus_before_layer = None;
+            self.focus_or_front(changed.or(before.window));
+        }
+        // the one used last, if its own monitor went too, comes before the one from before it
+        let newer = self.focus_owed.is_some();
+        let owed = owed.filter(|owed| !self.has_in_sight(&owed.window) && !(owed.used && newer));
+        if let Some(mut owed) = owed {
+            owed.given = self.window_in_use();
+            owed.all_went |= !owed.used && self.space.outputs().next().is_none();
+            self.focus_owed = Some(owed);
+        }
+    }
+
     /// The window with the keyboard focus; none while a Painel or one of its menus has it.
     pub fn focused_window(&self) -> Option<WindowElement> {
         match self.keyboard().current_focus() {
@@ -290,26 +425,44 @@ impl State {
     }
 
     /// The keyboard goes to a surface of the Koema Shell: the window that has it is the one to
-    /// give it back to. From one of its surfaces to another, that window stays.
+    /// give it back to. From one of its surfaces to another, that window stays. With the session
+    /// locked, both have it only from the unlock on.
     pub(crate) fn keep_window_to_give_back(&mut self) {
-        if !matches!(
-            self.keyboard().current_focus(),
-            Some(KeyboardFocusTarget::Surface(_))
-        ) {
-            self.focus_before_layer = self.focused_window();
+        let focus = match self.is_locked() {
+            true => self.focus_at_unlock(),
+            false => self.keyboard().current_focus(),
+        };
+        self.focus_before_layer = match focus {
+            Some(KeyboardFocusTarget::Surface(_)) => return,
+            Some(KeyboardFocusTarget::Window(window)) => Some(window),
+            None => None,
+        };
+    }
+
+    /// The user is at the window that has the keyboard, if one has it.
+    pub(crate) fn window_used(&mut self) {
+        if self.focused_window().is_some()
+            && let Some(owed) = &mut self.focus_owed
+        {
+            owed.used = true;
+            owed.all_went = false;
         }
     }
 
     /// The window that had the keyboard before a surface of the Koema Shell took it gets it
-    /// back; if that one left the screen meanwhile, the front window does, as when it closes.
+    /// back; if that one left the screen meanwhile, the front window of its monitor does, as
+    /// when it closes.
     pub(crate) fn give_keyboard_back(&mut self) {
         self.island_before_panel = None;
         let window = self.focus_before_layer.take().and_then(|window| {
-            if self.space.elements().any(|w| *w == window) {
+            if self.has_in_sight(&window) {
                 return Some(window);
             }
-            let windows = self.space.elements().filter(|w| !w.is_override_redirect());
-            crate::tiling::front_in_sight(windows, |w| self.hidden_in_stack(w))
+            // minimised, or on an Área de Trabalho not shown
+            let area = self.workspace_of(&window);
+            let mut monitors = self.workspaces.iter();
+            let its = monitors.find(|(_, w)| w.list.iter().any(|w| Some(w.id) == area));
+            self.front_window_near(its.map(|(output, _)| output))
         });
         self.focus_window(window, SERIAL_COUNTER.next_serial());
         self.redraw_queued = true;

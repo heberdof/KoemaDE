@@ -628,7 +628,7 @@ fn a_flatpak_installed_from_another_branch_is_installed_and_what_is_removed_is_t
     let name = "fonte-outro-ramo";
     let mut setup = setup();
     // Chama is there, but from `master`: the catalogue says `stable`
-    let installation = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("runtime-loja-{name}")).join("flat/installation");
+    let installation = crate::short_dir::base().join(format!("runtime-loja-{name}")).join("flat/installation");
     let state = world::state_json(&installation, true, setup.flatpak.hub, &setup.flatpak.installed).replace("\"branch\":\"stable\"", "\"branch\":\"master\"");
     setup.flatpak.files.push(("state.json", state));
     let (mut koema_comp, mut loja, world) = open(name, &setup);

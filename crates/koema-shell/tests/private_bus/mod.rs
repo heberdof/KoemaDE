@@ -13,6 +13,8 @@ use glib::variant::ToVariant;
 #[path = "../die_with_parent/mod.rs"]
 mod die_with_parent;
 use die_with_parent::SpawnTied as _;
+#[path = "../short_dir/mod.rs"]
+mod short_dir;
 
 /// A private bus, gone when this is dropped.
 pub struct Bus {
@@ -28,13 +30,7 @@ impl Bus {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("bus-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // the socket goes to a short folder of its own: a socket path holds 107 bytes, and Cargo's
-        // test directory can be deeper than that
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let socket_dir = std::env::temp_dir().join(format!("kb-{}-{number}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&socket_dir);
-        std::fs::create_dir_all(&socket_dir).unwrap();
+        let socket_dir = short_dir::fresh("bus");
         let mut bus = Self::listening(&dir, "dir", &socket_dir);
         bus.socket_dir = Some(socket_dir);
         bus

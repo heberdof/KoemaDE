@@ -1,6 +1,9 @@
 //! The monitors turned off by a command, nothing drawn and no app asked for
 //! frames meanwhile, and on again at the user's first press or movement.
 
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 mod common;
 
 use std::{
@@ -98,7 +101,7 @@ fn the_picture_query_is_answered_with_the_monitors_off_and_leaves_them_off() {
     koema_comp.state.screen_pictures_for_all_apps = true;
     koema_comp.state.power_off_monitors().unwrap();
 
-    let path = std::env::temp_dir().join(format!("koema-comp-off-{}.ppm", std::process::id()));
+    let path = short_dir::base().join(format!("koema-comp-off-{}.ppm", std::process::id()));
     let request = format!(r#"{{"query":"picture","path":"{}"}}"#, path.display());
     answer(&mut koema_comp.state, request.as_bytes());
     // what the real session does for a monitor turned off, instead of drawing a frame

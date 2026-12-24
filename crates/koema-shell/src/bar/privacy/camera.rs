@@ -485,7 +485,7 @@ mod tests {
     impl Watch {
         /// Started, with a stand-in `script` (none: not there), tried again after 100 ms.
         fn new(name: &str, script: Option<&str>, patience: Duration) -> Self {
-            let dir = std::env::temp_dir().join(format!("koema-camera-{name}-{}", std::process::id()));
+            let dir = crate::short_dir::base().join(format!("koema-camera-{name}-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let program = dir.join("pw-dump");
             if let Some(script) = script {
@@ -628,7 +628,7 @@ mod tests {
     /// A `pw-dump` that writes what is in `feed`, which starts with `graph`, and a `pw-cli` that writes a
     /// line to `knocks` and then runs `answer`.
     fn quiet(name: &str, graph: &str, answer: &str, patience: Duration) -> Watch {
-        let dir = std::env::temp_dir().join(format!("koema-camera-{name}-{}", std::process::id()));
+        let dir = crate::short_dir::base().join(format!("koema-camera-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("feed"), format!("[\n{graph}\n]\n")).unwrap();
         executable_file::write_executable(

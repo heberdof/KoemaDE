@@ -243,6 +243,17 @@ fn amount(mut value: f64) -> (String, &'static str) {
     unreachable!("the last unit returns")
 }
 
+/// `number`, written with a point, with the decimal mark of the language instead.
+pub fn with_mark(number: &str) -> String {
+    let Some((whole, fraction)) = number.split_once('.') else {
+        return number.to_owned();
+    };
+    // the same mark as the one decimal of `amount`: only {tenth} may be longer
+    gettext("{whole},{tenth}")
+        .replace("{whole}", whole)
+        .replace("{tenth}", fraction)
+}
+
 /// `bytes` as "950 B", "1,5 kB", "112 MB" or "8,0 GB": decimal units, three digits at most.
 pub fn bytes_text(bytes: u64) -> String {
     let (number, unit) = amount(bytes as f64);

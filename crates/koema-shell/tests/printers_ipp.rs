@@ -1,5 +1,7 @@
 //! The CUPS client against a fake IPP server on a private unix socket (never this machine's CUPS).
 
+mod short_dir;
+
 use std::{
     os::unix::net::UnixListener,
     path::PathBuf,
@@ -16,10 +18,7 @@ mod private_cups;
 use private_cups::World;
 
 fn tmp(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    short_dir::folder(name)
 }
 
 fn setup(name: &str) -> (Client, Arc<Mutex<World>>, PathBuf) {

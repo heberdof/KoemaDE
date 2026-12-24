@@ -1,9 +1,11 @@
 //! What `koemactl` makes of Koema Comp's replies, with a socket that answers what the test wants.
 
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 use std::{
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixListener,
-    path::PathBuf,
 };
 
 /// `koemactl toggle-tiling` against a socket that answers `reply` to it: its exit code, and what
@@ -14,7 +16,7 @@ fn told(name: &str, reply: &'static str) -> (u8, String, String) {
 
 /// The same for the word `command`, which is to send the line `request`.
 fn asked(name: &str, command: &str, request: &str, reply: &'static str) -> (u8, String, String) {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("koemactl-{name}.sock"));
+    let path = short_dir::fresh(name).join("koema-comp.sock");
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path).unwrap();
     let server = std::thread::spawn(move || {
@@ -95,4 +97,19 @@ fn subscribe_prints_every_line_until_koema_comp_closes_and_a_refusal_is_an_error
     );
     assert_eq!(code, 1);
     assert!(err.contains("version 2"), "{err}");
+}
+
+#[test]
+fn the_help_in_english_uses_the_english_word_for_a_workspace() {
+    for args in [vec![], vec!["--help".to_owned()]] {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(koemactl::run(&args, None, &mut out, &mut err), 0);
+        let help = String::from_utf8(out).unwrap();
+        let left: Vec<&str> = help
+            .lines()
+            .filter(|line| line.contains("Trabalho") || line.contains("Área"))
+            .collect();
+        assert!(left.is_empty(), "{left:#?}");
+        assert!(help.contains("in the active Workspace"));
+    }
 }

@@ -44,17 +44,17 @@ pub const COMMANDS: &[(&str, Argument, &str)] = {
         (
             "toggle-tiling",
             None,
-            "Turn Tiling on or off in the active Área de Trabalho.",
+            "Turn Tiling on or off in the active Workspace.",
         ),
         (
             "set-tiling",
             OnOff,
-            "Turn Tiling on, or off, in the active Área de Trabalho.",
+            "Turn Tiling on, or off, in the active Workspace.",
         ),
         (
             "set-tiling-layout",
             Layout,
-            "Give the active Área de Trabalho a layout, by its name in koema-comp.toml.",
+            "Give the active Workspace a layout, by its name in koema-comp.toml.",
         ),
         ("next-tiling-layout", None, "Go to the next layout."),
         ("previous-tiling-layout", None, "Go to the previous layout."),
@@ -109,11 +109,7 @@ pub const COMMANDS: &[(&str, Argument, &str)] = {
             "Stack the focused window on the one to the right.",
         ),
         ("unstack", None, "Take the focused window out of its Pilha."),
-        (
-            "unstack-all",
-            None,
-            "Undo every Pilha of the active Área de Trabalho.",
-        ),
+        ("unstack-all", None, "Undo every Pilha of the active Workspace."),
         (
             "stack-all",
             None,
@@ -159,44 +155,40 @@ pub const COMMANDS: &[(&str, Argument, &str)] = {
             None,
             "Send the focused window to the monitor on the right.",
         ),
-        ("new-workspace", None, "Make a new Área de Trabalho and go to it."),
-        ("previous-workspace", None, "Go to the previous Área de Trabalho."),
-        ("next-workspace", None, "Go to the next Área de Trabalho."),
+        ("new-workspace", None, "Make a new Workspace and go to it."),
+        ("previous-workspace", None, "Go to the previous Workspace."),
+        ("next-workspace", None, "Go to the next Workspace."),
         (
             "remove-workspace",
             None,
-            "Remove the active Área de Trabalho; its windows go to the one beside it.",
+            "Remove the active Workspace; its windows go to the one beside it.",
         ),
         (
             "move-window-to-previous-workspace",
             None,
-            "Take the focused window to the previous Área de Trabalho, and go with it.",
+            "Take the focused window to the previous Workspace, and go with it.",
         ),
         (
             "move-window-to-next-workspace",
             None,
-            "Take the focused window to the next Área de Trabalho, and go with it.",
+            "Take the focused window to the next Workspace, and go with it.",
         ),
         (
             "send-window-to-previous-workspace",
             None,
-            "Send the focused window to the previous Área de Trabalho, and stay.",
+            "Send the focused window to the previous Workspace, and stay.",
         ),
         (
             "send-window-to-next-workspace",
             None,
-            "Send the focused window to the next Área de Trabalho, and stay.",
+            "Send the focused window to the next Workspace, and stay.",
         ),
         (
             "focus-window",
             None,
-            "Give the focus to the window of --window, bringing its Área de Trabalho.",
+            "Give the focus to the window of --window, bringing its Workspace.",
         ),
-        (
-            "focus-workspace",
-            None,
-            "Go to the Área de Trabalho of --workspace.",
-        ),
+        ("focus-workspace", None, "Go to the Workspace of --workspace."),
         (
             "power-off-monitors",
             None,
@@ -256,10 +248,7 @@ pub const ON_WORKSPACE: &[&str] = &[
 
 /// The queries, whose answer is printed as JSON, and a line about each.
 pub const QUERIES: &[(&str, &str)] = &[
-    (
-        "workspaces",
-        "Print every Área de Trabalho, with its number, as JSON.",
-    ),
+    ("workspaces", "Print every Workspace, with its number, as JSON."),
     ("windows", "Print every window, with its number, as JSON."),
 ];
 
@@ -358,7 +347,7 @@ pub fn run(args: &[String], socket: Option<&Path>, out: &mut dyn Write, err: &mu
         let _ = writeln!(
             out,
             "\n--window <number> makes these act on that window, not the focused one:\n  {}\n\
-             --workspace <number>, or <monitor>:<place> as DP-1:2, tells the Área de Trabalho of:\n  {}",
+             --workspace <number>, or <monitor>:<place> as DP-1:2, tells the Workspace of:\n  {}",
             ON_WINDOW.join(", "),
             ON_WORKSPACE.join(", ")
         );

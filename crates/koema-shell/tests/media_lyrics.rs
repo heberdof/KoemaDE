@@ -17,9 +17,9 @@ use std::{
 
 use fake_player::{FakePlayer, State, song};
 use glib::variant::ToVariant;
-use koema_config::media::Options;
+use koema_config::media::{Color, Options, Size, Width};
 use koema_shell::media::{
-    LyricsState, Player,
+    LyricsState, Player, Shown,
     dbus::Source,
     lyrics::{self, Found, Request},
     net::Net,
@@ -71,6 +71,8 @@ struct Rig {
     player: FakePlayer,
     source: Source,
     apps: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    /// How many times the source told, and what it showed the last time.
+    told: std::rc::Rc<std::cell::RefCell<(usize, Option<Shown>)>>,
 }
 
 fn rig(server: &Server, options: Options, state: State, tweak: impl FnOnce(&mut Net)) -> Rig {
@@ -86,11 +88,17 @@ fn rig(server: &Server, options: Options, state: State, tweak: impl FnOnce(&mut 
         None::<&gio::Cancellable>,
     )
     .unwrap();
-    let source = Source::start_with(&connection, net, options, |_| {});
+    let told = std::rc::Rc::new(std::cell::RefCell::new((0, None)));
+    let teller = told.clone();
+    let source = Source::start_with(&connection, net, options, move |source| {
+        let shown = source.shown();
+        let mut told = teller.borrow_mut();
+        *told = (told.0 + 1, shown);
+    });
     let apps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let seen = apps.clone();
     source.on_apps(move |list| *seen.borrow_mut() = list.to_vec());
-    Rig { _bus: bus, player, source, apps }
+    Rig { _bus: bus, player, source, apps, told }
 }
 
 fn state_of(source: &Source) -> Option<LyricsState> {
@@ -457,4 +465,210 @@ fn the_two_switches_show_what_the_player_announces_alone_and_ask_the_service_onl
         until(context, "found by the service", || state_of(&r.source) == Some(LyricsState::Found));
         assert!(server.count() > 0);
     });
+}
+
+#[test]
+fn an_option_that_changes_what_is_shown_tells_at_once() {
+    in_own_context(|context| {
+        // the service's lyrics, kept: an announced text is read anew at each look, and would tell by that
+        let server = Server::start(|_, _| {
+            json(&GOT.replace("[00:01.00] um\\n[00:03.50] dois", "[00:00.00] primeira\\n[03:00.00] segunda"))
+        });
+        // one line in view for as long as the test lasts: the next one is far off
+        let r = rig(&server, on(), playing("Canção Inventada", "Ana Inventada", 200), |_| {});
+        let sung = |shown: &Option<Shown>| {
+            shown.as_ref().and_then(|s| s.lyrics.as_ref()?.sung(true).map(str::to_owned))
+        };
+        until(context, "the line", || sung(&r.told.borrow().1).is_some());
+        pump(context, Duration::from_millis(200));
+        let changes = [
+            ("lyrics off", Options { lyrics: false, ..on() }),
+            ("in the title", Options { lyrics_in_title: true, ..on() }),
+            ("size", Options { size: Size::Large, ..on() }),
+            ("width", Options { width: Width::Short, ..on() }),
+            ("color", Options { color: Color::Accent, ..on() }),
+            ("search off", Options { lyrics_search: false, ..on() }),
+            ("application off", Options { apps: vec!["tocador-de-mentira".into()], apps_off: vec!["tocador-de-mentira".into()], ..on() }),
+        ];
+        let mut silent = Vec::new();
+        for (what, options) in changes {
+            r.source.set_options(Options { apps: vec!["tocador-de-mentira".into()], ..on() });
+            let before = r.told.borrow().0;
+            r.source.set_options(options);
+            if r.told.borrow().0 == before {
+                silent.push(what);
+            } else if what == "lyrics off" {
+                assert_eq!(sung(&r.told.borrow().1), None, "the line stays on the Ilha");
+            }
+        }
+        assert!(silent.is_empty(), "not told: {silent:?}");
+    });
+}
+
+// ---- the player that names the song before it has read it ----
+
+/// The wait the tests give a player, shorter than the real one.
+const WAIT: Duration = Duration::from_millis(1500);
+
+/// A song as a player names it before it has read the file: no length, no words.
+fn unread(title: &str) -> State {
+    song(title, &["Ana Inventada"], "Playing")
+}
+
+/// The same player, now with the file read: its length and, if it has them, its words.
+fn read_at_last(player: &FakePlayer, words: bool) {
+    player.set(|s| {
+        s.metadata
+            .insert("mpris:length".to_owned(), 200_000_000i64.to_variant());
+        if words {
+            s.metadata
+                .insert("xesam:asText".to_owned(), "[00:01.00]minha".to_variant());
+        }
+    });
+}
+
+fn waiting_rig(server: &Server, options: Options, title: &str) -> Rig {
+    rig(server, options, unread(title), |net| net.lyrics_wait = WAIT)
+}
+
+#[test]
+fn words_announced_during_the_wait_leave_nothing_to_ask() {
+    in_own_context(|context| {
+        let server = Server::start(|_, _| json(GOT));
+        let r = waiting_rig(&server, on(), "Canção Inventada");
+        until(context, "the song", || r.source.shown().is_some());
+        pump(context, Duration::from_millis(200));
+        read_at_last(&r.player, true);
+        until(context, "the words", || {
+            state_of(&r.source) == Some(LyricsState::Found)
+        });
+        pump(context, WAIT * 2);
+        assert_eq!(
+            server.count(),
+            0,
+            "the person's words are there: nothing is asked"
+        );
+        assert!(!r.source.shown().unwrap().lyrics.unwrap().from_service);
+    });
+}
+
+#[test]
+fn a_player_that_says_no_more_is_asked_about_once_after_the_wait() {
+    in_own_context(|context| {
+        // without a length the service is searched, which answers with a list
+        let server = Server::start(|_, _| json(&format!("[{GOT}]")));
+        let r = waiting_rig(&server, on(), "Canção Inventada");
+        until(context, "the song", || r.source.shown().is_some());
+        pump(context, Duration::from_millis(200));
+        assert_eq!(server.count(), 0, "still waiting");
+        until(context, "found", || {
+            state_of(&r.source) == Some(LyricsState::Found)
+        });
+        pump(context, WAIT);
+        assert_eq!(server.count(), 1);
+    });
+}
+
+#[test]
+fn a_length_without_words_ends_the_wait() {
+    in_own_context(|context| {
+        let server = Server::start(|_, _| json(GOT));
+        let r = rig(&server, on(), unread("Canção Inventada"), |net| {
+            net.lyrics_wait = Duration::from_secs(60)
+        });
+        until(context, "the song", || r.source.shown().is_some());
+        pump(context, Duration::from_millis(300));
+        assert_eq!(server.count(), 0);
+        read_at_last(&r.player, false);
+        until(context, "asked at once", || server.count() == 1);
+    });
+}
+
+#[test]
+fn a_song_left_during_the_wait_is_never_asked_about_and_waits_anew_when_it_comes_back() {
+    in_own_context(|context| {
+        let server = Server::start(|_, _| json(GOT));
+        let r = waiting_rig(&server, on(), "Primeira Inventada");
+        let play = |title: &str| {
+            r.player.set(|s| {
+                s.metadata.insert("xesam:title".to_owned(), title.to_variant());
+            })
+        };
+        until(context, "the song", || r.source.shown().is_some());
+        pump(context, Duration::from_millis(200));
+        play("Segunda Inventada");
+        until(context, "the second asked", || server.count() == 1);
+        assert!(
+            server.seen()[0].target.contains("Segunda"),
+            "{}",
+            server.seen()[0].target
+        );
+        // long after the first one's wait, it comes back: it is waited on again
+        play("Primeira Inventada");
+        pump(context, Duration::from_millis(200));
+        assert_eq!(server.count(), 1, "a new wait");
+    });
+}
+
+#[test]
+fn a_song_without_a_length_is_not_asked_about_with_the_search_off() {
+    in_own_context(|context| {
+        let server = Server::start(|_, _| json(GOT));
+        for options in [
+            Options::default(),
+            Options {
+                lyrics: true,
+                ..Options::default()
+            },
+        ] {
+            let r = waiting_rig(&server, options, "Canção Inventada");
+            until(context, "the song", || r.source.shown().is_some());
+            pump(context, WAIT * 2);
+            assert_eq!(server.count(), 0);
+        }
+        // switched off during the wait
+        let r = waiting_rig(&server, on(), "Canção Inventada");
+        until(context, "the song", || r.source.shown().is_some());
+        r.source.set_options(Options {
+            lyrics: true,
+            ..Options::default()
+        });
+        pump(context, WAIT * 2);
+        assert_eq!(server.count(), 0);
+    });
+}
+
+#[test]
+fn a_time_with_a_colon_before_the_hundredths_is_a_time() {
+    let lines = lyrics::parse_synced("[00:01:50]um\n[01:02:05]dois").unwrap();
+    let times: Vec<_> = lines.iter().map(|l| (l.at.unwrap(), l.text.as_str())).collect();
+    assert_eq!(times, [(1.5, "um"), (62.05, "dois")]);
+}
+
+#[test]
+fn the_marks_of_each_word_are_not_text() {
+    let lines = lyrics::parse_synced(
+        "[00:01.00]<00:01.00> uma <00:01.50>palavra<00:02:00>\n[00:03.00]<i>não é</i> 2 < 3 > 1",
+    )
+    .unwrap();
+    let text: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(text, ["uma palavra", "<i>não é</i> 2 < 3 > 1"]);
+    // a space on each side of a mark is one space, and the spaces of a line without marks are its own
+    let lines = lyrics::parse_synced(
+        "[00:01.00]<00:01.00> uma <00:01.50> palavra <00:02.00>\n[00:03.00]dois  espaços",
+    )
+    .unwrap();
+    let text: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(text, ["uma palavra", "dois  espaços"]);
+}
+
+#[test]
+fn a_line_full_of_openings_of_a_mark_is_read_at_once() {
+    let text = format!("[00:01.00]{}", "<".repeat(400_000));
+    let began = Instant::now();
+    assert_eq!(
+        lyrics::parse_synced(&text).unwrap()[0].text.chars().count(),
+        lyrics::MAX_LINE
+    );
+    assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
 }

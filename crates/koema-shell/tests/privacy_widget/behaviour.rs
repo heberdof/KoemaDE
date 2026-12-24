@@ -295,6 +295,28 @@ fn a_sound_server_that_hangs_puts_the_microphone_out_of_sight_until_it_goes_on()
     });
 }
 
+/// PipeWire hangs and the sound server, which is another program, answers from memory: a program that has
+/// stopped recording is not shown as if it went on.
+#[test]
+fn a_pipewire_that_hangs_behind_the_sound_server_puts_the_microphone_out_of_sight() {
+    let Some(mut scene) = Scene::start("privacidade-memoria", RIGHT, true) else {
+        return;
+    };
+    let recorder = scene.sound.record("Gravador", "mic", &[]);
+    assert_eq!(said(&mut scene), "Microfone em uso por Gravador.");
+    scene.sound.freeze_pipewire();
+    scene.sound.stop_player(recorder);
+    let since = Instant::now();
+    scene.until("the question mark", |seen| ilha(seen).find("label", "?").cloned());
+    assert!(since.elapsed() < Duration::from_secs(15), "{:?}", since.elapsed());
+    assert_eq!(
+        said(&mut scene),
+        "Não dá para ver o microfone agora: o servidor de som não responde."
+    );
+    scene.sound.thaw_pipewire();
+    scene.until("nothing to say", gone);
+}
+
 /// The sound server goes and comes back within the wait, with the same program recording: nothing ended
 /// and nothing began, so nothing is said again.
 #[test]
@@ -487,6 +509,70 @@ fn a_locked_session_does_not_knock_on_the_graph() {
     let since = Instant::now();
     scene.until("a knock once unlocked", |_| (knocks() > before).then_some(()));
     assert!(since.elapsed() < Duration::from_secs(4), "{:?}", since.elapsed());
+}
+
+/// The same for the second connection to the sound server, made to see that PipeWire answers.
+#[test]
+fn a_locked_session_makes_no_second_connection_to_the_sound_server() {
+    let Some(mut scene) = Scene::start("privacidade-som-trancada", RIGHT, true) else {
+        return;
+    };
+    scene.sound.record("Gravador", "mic", &[]);
+    let mut window = TestWindow::open(
+        &mut scene.koema_comp,
+        &mut scene.shell,
+        "org.koemaos.Tela",
+        "Tela",
+    );
+    let second = |scene: &mut Scene| {
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_secs(12) {
+            scene.a_while(Duration::from_millis(50));
+            let clients = scene.sound.pactl(&["list", "clients"]);
+            if clients.matches("application.name = \"Koema Shell\"").count() == 2 {
+                return true;
+            }
+        }
+        false
+    };
+    assert!(second(&mut scene), "with the Widget in sight");
+    let lock = window.lock_session(&mut scene.koema_comp, &mut scene.shell);
+    let output = scene.koema_comp.state.space.outputs().next().unwrap().clone();
+    let mut screen = camera::Screen::new(&output);
+    for _ in 0..20 {
+        screen.frame(&mut scene.koema_comp.state, true);
+        scene.a_while(Duration::from_millis(100));
+    }
+    assert!(!second(&mut scene), "locked");
+    window.unlock_session(lock, &mut scene.koema_comp, &mut scene.shell);
+    assert!(second(&mut scene), "unlocked");
+
+    // PipeWire hangs and goes on behind the lock: the question mark goes as the session is unlocked
+    // the wait for the next round of questions, 5 s apart, would show in one of the three
+    for frames in [80, 97, 114] {
+        // a new one each time: the server may let go of who recorded while PipeWire hung
+        scene.sound.record("Chamada", "mic", &[]);
+        scene.a_while(Duration::from_secs(1));
+        scene.sound.freeze_pipewire();
+        scene.until("the question mark", |seen| ilha(seen).find("label", "?").cloned());
+        let lock = window.lock_session(&mut scene.koema_comp, &mut scene.shell);
+        let mut screen = camera::Screen::new(&output);
+        for _ in 0..frames {
+            screen.frame(&mut scene.koema_comp.state, true);
+            scene.a_while(Duration::from_millis(100));
+        }
+        scene.sound.thaw_pipewire();
+        window.unlock_session(lock, &mut scene.koema_comp, &mut scene.shell);
+        let since = Instant::now();
+        scene.until("the microphone seen again", |seen| {
+            ilha(seen).find("label", "?").is_none().then_some(())
+        });
+        assert!(
+            since.elapsed() < Duration::from_secs(2),
+            "{frames}: {:?}",
+            since.elapsed()
+        );
+    }
 }
 
 /// The Shell is killed, with no chance to end anything, and a `pw-dump` that writes nothing more, which

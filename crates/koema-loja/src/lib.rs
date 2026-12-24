@@ -2,6 +2,10 @@
 //! anything: that is the Painel de Configurações' page Atualizações. Its models are here; the GTK
 //! interface over them is in the binary.
 
+#[cfg(test)]
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 pub mod address;
 pub mod browsers;
 pub mod aur_run;

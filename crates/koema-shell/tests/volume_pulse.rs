@@ -4,12 +4,16 @@
 //! lookup, so the sound of whoever runs the tests is never touched. Without PipeWire's programs
 //! the tests that need a server are skipped, saying so.
 
+mod short_dir;
+
 mod private_sound;
 
 use std::{
     cell::{Cell, RefCell},
-    os::unix::net::UnixListener,
+    io::{Read, Write},
+    os::unix::net::{UnixListener, UnixStream},
     rc::Rc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -175,9 +179,38 @@ fn without_a_real_output_there_is_none_until_one_comes() {
 }
 
 #[test]
+fn an_output_that_goes_leaves_none_until_it_comes_back() {
+    let Some(sound) = Sound::start("gone", &[]) else {
+        return;
+    };
+    in_own_context(|context| {
+        let source = watched(&sound);
+        let load = || sound.pactl(&["load-module", "module-null-sink", "sink_name=late"]);
+        let marked = |source: &Source| {
+            let outputs = source.mixer().outputs;
+            outputs.len() == 1 && outputs[0].default
+        };
+        let module = load();
+        sound.set_default("late");
+        until(context, "the output", || {
+            source.output() == at(100, false) && marked(&source)
+        });
+        sound.pactl(&["unload-module", module.trim()]);
+        until(context, "no output", || {
+            source.output().is_none() && source.mixer().outputs.is_empty()
+        });
+        // it comes back: the default one again, for the Ilha and on the list
+        load();
+        until(context, "the output again", || {
+            source.output() == at(100, false) && marked(&source)
+        });
+    });
+}
+
+#[test]
 fn with_no_server_there_is_no_output_and_the_loop_runs_on() {
     in_own_context(|context| {
-        let nowhere = std::env::temp_dir().join(format!("koema-no-sound-{}", std::process::id()));
+        let nowhere = short_dir::base().join(format!("koema-no-sound-{}", std::process::id()));
         let source = Source::start(Some(&format!("unix:{}", nowhere.display())), |_| {});
         // through the first failure and the retries after it
         let ticks = ticks_during(context, Duration::from_millis(2500));
@@ -189,7 +222,7 @@ fn with_no_server_there_is_no_output_and_the_loop_runs_on() {
 #[test]
 fn a_server_that_never_answers_holds_up_nothing() {
     in_own_context(|context| {
-        let path = std::env::temp_dir().join(format!("koema-mute-sound-{}", std::process::id()));
+        let path = short_dir::base().join(format!("koema-mute-sound-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         // connections queue on it, and nothing ever reads them
         let _listener = UnixListener::bind(&path).unwrap();
@@ -743,5 +776,376 @@ fn a_list_that_ends_in_an_error_is_asked_for_again() {
         };
         let read = until_in(context, Duration::from_secs(10), whole);
         assert!(read, "{:?}", source.mixer());
+    });
+}
+
+/// PipeWire hangs and pipewire-pulse, another program, goes on answering with what it knew: the program
+/// that stopped recording since is still listed, and the source says that it cannot tell. It says so until
+/// PipeWire goes on, without a blink.
+#[test]
+fn a_server_that_answers_from_memory_while_pipewire_hangs_is_silent() {
+    let Some(mut sound) = Sound::start_with_microphones("recorders-memory", &["a"], &["mic"]) else {
+        return;
+    };
+    in_own_context(|context| {
+        let source = watched(&sound);
+        source.prove(true);
+        let zoom = sound.record("Zoom", "mic", &[]);
+        until(context, "its stream", || names_of(&source) == ["Zoom"]);
+        // longer than a round of questions: PipeWire does answer
+        assert!(!until_in(context, Duration::from_secs(11), || source
+            .mixer()
+            .silent));
+        sound.freeze_pipewire();
+        sound.stop_player(zoom);
+        // ten seconds at most on a machine with nothing else to do
+        let told = until_in(context, Duration::from_secs(30), || source.mixer().silent);
+        assert!(told, "{:?}", source.mixer());
+        assert!(!until_in(context, Duration::from_secs(12), || !source
+            .mixer()
+            .silent));
+        sound.thaw_pipewire();
+        let back = until_in(context, Duration::from_secs(12), || !source.mixer().silent);
+        assert!(back, "{:?}", source.mixer());
+        until(context, "nobody records", || names_of(&source).is_empty());
+    });
+}
+
+/// pipewire-pulse or PipeWire hangs with a program recording, and goes on: the source can tell at once,
+/// not at its next round of questions, and never says that a program that ended meanwhile records.
+#[test]
+fn once_the_sound_goes_on_who_records_is_told_at_once_and_as_it_is() {
+    let Some(mut sound) = Sound::start_with_microphones("recorders-at-once", &["a"], &["mic"]) else {
+        return;
+    };
+    in_own_context(|context| {
+        let source = Source::start(Some(&sound.address), |_| {});
+        source.prove(true);
+        let wrong = Rc::new(Cell::new(false));
+        let (ended, seen) = (Rc::new(Cell::new(false)), wrong.clone());
+        let stopped = ended.clone();
+        source.watch(move |source| {
+            let mixer = source.mixer();
+            seen.set(seen.get() || stopped.get() && !mixer.silent && !mixer.recorders.is_empty());
+        });
+        for pipewire in [false, true] {
+            let zoom = sound.record("Zoom", "mic", &[]);
+            until(context, "its stream", || names_of(&source) == ["Zoom"]);
+            if pipewire {
+                sound.freeze_pipewire();
+                sound.stop_player(zoom);
+            } else {
+                sound.freeze_pulse();
+            }
+            let told = until_in(context, Duration::from_secs(30), || source.mixer().silent);
+            assert!(told, "{:?}", source.mixer());
+            // the next round is four seconds from now
+            ended.set(pipewire);
+            if pipewire {
+                sound.thaw_pipewire();
+            } else {
+                sound.thaw_pulse();
+            }
+            let back = until_in(context, Duration::from_secs(3), || !source.mixer().silent);
+            assert!(back, "PipeWire: {pipewire}, {:?}", source.mixer());
+            if !pipewire {
+                sound.stop_player(zoom);
+            }
+            until(context, "nobody records", || names_of(&source).is_empty());
+        }
+        assert!(!wrong.get(), "said to record after it ended");
+    });
+}
+
+/// Who asks for the second connection again (the session is unlocked) has it at once: what PipeWire did
+/// meanwhile is told in the time that one connection takes, not after the next round of questions.
+#[test]
+fn who_asks_for_the_second_connection_again_does_not_wait_for_the_next_round() {
+    let Some(mut sound) = Sound::start_with_microphones("second-at-once", &["a"], &["mic"]) else {
+        return;
+    };
+    in_own_context(|context| {
+        let source = watched(&sound);
+        // more than once: a round may be about to begin
+        for time in 1..=3 {
+            source.prove(true);
+            let zoom = sound.record("Zoom", "mic", &[]);
+            until(context, "its stream", || names_of(&source) == ["Zoom"]);
+            sound.freeze_pipewire();
+            let told = until_in(context, Duration::from_secs(30), || source.mixer().silent);
+            assert!(told, "{:?}", source.mixer());
+            source.prove(false);
+            // a round goes by, and lets go of the connection that waits
+            until_in(context, Duration::from_millis(5500 + 700 * time), || false);
+            sound.thaw_pipewire();
+            until_in(context, Duration::from_millis(500), || false);
+            assert!(source.mixer().silent, "nobody asked");
+            source.prove(true);
+            let back = until_in(context, Duration::from_secs(2), || !source.mixer().silent);
+            assert!(back, "time {time}: {:?}", source.mixer());
+
+            // and one that hangs meanwhile, with the program gone
+            source.prove(false);
+            until_in(context, Duration::from_millis(5500 + 700 * time), || false);
+            sound.freeze_pipewire();
+            sound.stop_player(zoom);
+            source.prove(true);
+            let told = until_in(context, Duration::from_secs(7), || source.mixer().silent);
+            assert!(told, "time {time}: {:?}", source.mixer());
+            sound.thaw_pipewire();
+            until(context, "nobody records", || {
+                names_of(&source).is_empty() && !source.mixer().silent
+            });
+        }
+    });
+}
+
+/// A second connection is made only for who asks for it, and for no longer.
+#[test]
+fn the_second_connection_is_only_for_who_asks_for_it() {
+    let Some(mut sound) = Sound::start_with_microphones("second-asked", &["a"], &["mic"]) else {
+        return;
+    };
+    in_own_context(|context| {
+        let source = watched(&sound);
+        sound.record("Zoom", "mic", &[]);
+        until(context, "its stream", || names_of(&source) == ["Zoom"]);
+        for asked in [false, true, false] {
+            source.prove(asked);
+            // one made before lasts until the round ends
+            until_in(context, Duration::from_secs(2), || false);
+            let second = until_in(context, Duration::from_secs(10), || ours(&sound) == 2);
+            assert_eq!(second, asked);
+        }
+    });
+}
+
+/// How many connections of the source the server has.
+fn ours(sound: &Sound) -> usize {
+    let clients = sound.pactl(&["list", "clients"]);
+    clients.matches("application.name = \"Koema Shell\"").count()
+}
+
+/// Panics of this thread while `test` runs: GLib and libpulse's binding catch the ones of their callbacks.
+fn panics_during(test: impl FnOnce()) -> Vec<String> {
+    let (thread, seen) = (std::thread::current().id(), Arc::new(Mutex::new(Vec::new())));
+    let (before, told) = (Arc::new(std::panic::take_hook()), seen.clone());
+    let others = before.clone();
+    std::panic::set_hook(Box::new(move |panic| {
+        if std::thread::current().id() == thread {
+            told.lock().unwrap().push(panic.to_string());
+        }
+        others(panic);
+    }));
+    test();
+    std::panic::set_hook(Box::new(move |panic| before(panic)));
+    seen.lock().unwrap().clone()
+}
+
+/// The connection falls, and before the source hears of it something is asked of it: by the person, or by
+/// the source's own clock.
+#[test]
+fn nothing_is_asked_of_a_connection_that_has_just_fallen() {
+    let Some(mut sound) = Sound::start_with_microphones("fallen", &["a"], &["mic"]) else {
+        return;
+    };
+    in_own_context(|context| {
+        let source = watched(&sound);
+        let ready = |source: &Source| source.output().is_some() && source.mixer().outputs.len() == 1;
+        until(context, "all read", || ready(&source));
+        let panics = panics_during(|| {
+            // the clock is due when the loop turns, and so is the news of the fall
+            std::thread::sleep(Duration::from_secs(5));
+            sound.stop_pulse();
+            until(context, "no output", || source.output().is_none());
+        });
+        assert_eq!(panics, Vec::<String>::new(), "by the clock");
+        assert!(sound.start_pulse());
+        until(context, "all read again", || ready(&source));
+        sound.stop_pulse();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while source.output().is_some() && Instant::now() < deadline {
+            context.iteration(false);
+            source.set_percent(50);
+            source.set_output_percent("a", 50);
+            source.set_default_output("a");
+        }
+        assert_eq!(source.output(), None);
+    });
+}
+
+/// The same for what the source asks again because it was refused, a second later: the lists, the default
+/// output and input, and the output of the Ilha.
+#[test]
+fn nothing_refused_is_asked_again_of_a_connection_that_has_just_fallen() {
+    in_own_context(|context| {
+        let server = Refusing::start("refusing-fallen");
+        let source = Source::start(Some(&format!("unix:{}", server.path.display())), |_| {});
+        source.watch(|_| {});
+        let asked = || server.asked.lock().unwrap().len();
+        until(context, "all asked", || asked() == 7);
+        // the refusals are heard
+        until_in(context, Duration::from_millis(300), || false);
+        assert_eq!(asked(), 7);
+        let panics = panics_during(|| {
+            // all are due when the loop turns, and so is the news of the fall
+            std::thread::sleep(Duration::from_millis(1200));
+            server.hang_up();
+            until(context, "the fall", || source.mixer().server == Some(false));
+        });
+        assert_eq!(panics, Vec::<String>::new());
+    });
+}
+
+/// A sound server that lets anybody in and refuses every question, with what it was asked and when.
+struct Refusing {
+    path: std::path::PathBuf,
+    asked: Arc<Mutex<Vec<(u32, Instant)>>>,
+    clients: Arc<Mutex<Vec<UnixStream>>>,
+}
+
+impl Refusing {
+    const ERROR: u32 = 0;
+    const REPLY: u32 = 2;
+    const AUTH: u32 = 8;
+    const SET_CLIENT_NAME: u32 = 9;
+    const SUBSCRIBE: u32 = 35;
+
+    fn start(name: &str) -> Self {
+        let path = short_dir::base().join(format!("koema-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let clients = Arc::new(Mutex::new(Vec::new()));
+        let (seen, came) = (asked.clone(), clients.clone());
+        std::thread::spawn(move || {
+            for client in listener.incoming().flatten() {
+                let seen = seen.clone();
+                came.lock().unwrap().push(client.try_clone().unwrap());
+                std::thread::spawn(move || Self::serve(client, &seen));
+            }
+        });
+        Self { path, asked, clients }
+    }
+
+    fn hang_up(&self) {
+        for client in self.clients.lock().unwrap().drain(..) {
+            client.shutdown(std::net::Shutdown::Both).unwrap();
+        }
+    }
+
+    /// The PulseAudio protocol, as little of it as that takes: a packet is five numbers (the length first)
+    /// and values with a letter for the type before each, "L" for a number; the first two are the command
+    /// and the tag that the answer repeats.
+    fn serve(mut client: UnixStream, asked: &Mutex<Vec<(u32, Instant)>>) -> Option<()> {
+        loop {
+            let mut head = [0; 20];
+            client.read_exact(&mut head).ok()?;
+            let number = |bytes: &[u8]| u32::from_be_bytes(bytes.try_into().unwrap());
+            let mut body = vec![0; number(&head[..4]) as usize];
+            client.read_exact(&mut body).ok()?;
+            let (command, tag) = (number(&body[1..5]), number(&body[6..10]));
+            let answer = match command {
+                // the version of the protocol, and the client's number
+                Self::AUTH => vec![Self::REPLY, tag, 13],
+                Self::SET_CLIENT_NAME => vec![Self::REPLY, tag, 1],
+                Self::SUBSCRIBE => vec![Self::REPLY, tag],
+                _ => {
+                    asked.lock().unwrap().push((command, Instant::now()));
+                    vec![Self::ERROR, tag, 1] // no access
+                }
+            };
+            let body: Vec<u8> = (answer.iter())
+                .flat_map(|value| [&b"L"[..], &value.to_be_bytes()].concat())
+                .collect();
+            let head = [body.len() as u32, u32::MAX, 0, 0, 0]
+                .map(u32::to_be_bytes)
+                .concat();
+            client.write_all(&[head, body].concat()).ok()?;
+        }
+    }
+}
+
+impl Drop for Refusing {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// A server that refuses every list is asked again 1, 2, 4 and 8 seconds later, and then each 8 seconds.
+#[test]
+fn a_server_that_always_refuses_is_asked_less_and_less_often() {
+    in_own_context(|context| {
+        let server = Refusing::start("refusing");
+        let source = Source::start(Some(&format!("unix:{}", server.path.display())), |_| {});
+        source.watch(|_| {});
+        until_in(context, Duration::from_secs(26), || false);
+        let asked = server.asked.lock().unwrap().clone();
+        // the outputs, the inputs and the programs that play; then the default input, and the default
+        // output, which the Ilha and the list each ask for
+        for (question, askers) in [(22, 1), (24, 1), (30, 1), (23, 1), (21, 2)] {
+            // two that ask do it one right after the other
+            let times = asked.iter().filter(|(command, _)| *command == question);
+            let times: Vec<_> = times.step_by(askers).map(|(_, at)| *at).collect();
+            let waits: Vec<_> = times
+                .windows(2)
+                .map(|pair| (pair[1] - pair[0]).as_secs_f64())
+                .collect();
+            assert_eq!(waits.len(), 5, "{question}: {waits:?}");
+            for (wait, right) in waits.iter().zip([1.0, 2.0, 4.0, 8.0, 8.0]) {
+                assert!((right - 0.1..right + 0.9).contains(wait), "{question}: {waits:?}");
+            }
+        }
+        assert_eq!((source.output(), source.mixer().server), (None, None));
+    });
+}
+
+/// The server hangs for longer than libpulse waits for an answer, with the questions of the default output
+/// and of the names of the defaults on their way. When it goes on, both are right with no other change.
+#[test]
+fn the_defaults_and_the_volume_come_back_after_a_long_hang() {
+    let Some(sound) = Sound::start_with_microphones("defaults-hang", &["a"], &["mic"]) else {
+        return;
+    };
+    in_own_context(|context| {
+        sound.set_default_source("mic");
+        let source = Source::start(Some(&sound.address), |_| {});
+        until(context, "connected", || source.output() == at(100, false));
+        // the news of the change is there, and what is asked because of it gets no answer
+        sound.pactl(&["set-sink-volume", "a", "40%"]);
+        sound.freeze_pulse();
+        source.watch(|_| {});
+        until_in(context, Duration::from_secs(32), || false);
+        sound.thaw_pulse();
+        let right = || {
+            let mixer = source.mixer();
+            let marked = |list: &[koema_shell::volume::Device]| list.len() == 1 && list[0].default;
+            source.output() == at(40, false) && marked(&mixer.outputs) && marked(&mixer.inputs)
+        };
+        let read = until_in(context, Duration::from_secs(12), right);
+        assert!(read, "{:?} {:?}", source.output(), source.mixer());
+    });
+}
+
+/// The source goes while its second connection is open: both are closed with it, and not by what is left
+/// on the loop, which would come after libpulse's own loop is freed.
+#[test]
+fn a_source_that_goes_closes_both_of_its_connections() {
+    let Some(mut sound) = Sound::start_with_microphones("both-closed", &["a"], &["mic"]) else {
+        return;
+    };
+    in_own_context(|context| {
+        let source = watched(&sound);
+        source.prove(true);
+        sound.record("Zoom", "mic", &[]);
+        until(context, "its stream", || names_of(&source) == ["Zoom"]);
+        until(context, "the second connection", || ours(&sound) == 2);
+        drop(source);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ours(&sound) > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(ours(&sound), 0, "with nobody turning the loop");
+        ticks_during(context, Duration::from_millis(1500));
     });
 }

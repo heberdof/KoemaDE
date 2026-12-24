@@ -534,3 +534,36 @@ fn a_window_of_the_second_monitor_stays_on_it_when_it_shrinks() {
     );
     assert_eq!(koema_comp.state.output_of(&window).as_ref(), Some(&second));
 }
+
+/// The `picture` query asked of the monitor `name`: what it replies.
+fn ask_picture(koema_comp: &mut Headless, name: &str, path: &Path) -> serde_json::Value {
+    let request = serde_json::json!({"query": "picture", "path": path, "output": name}).to_string();
+    let reply = koema_comp::query::answer(&mut koema_comp.state, request.as_bytes());
+    serde_json::from_slice(&reply).unwrap()
+}
+
+/// A mirror has no picture of its own to give: that of its source is the one to ask for.
+#[test]
+fn the_picture_query_refuses_a_mirror_and_forgets_a_monitor_that_becomes_one() {
+    let mut koema_comp = Headless::new();
+    koema_comp.state.screen_pictures_for_all_apps = true;
+    let (source, second) = two(&mut koema_comp);
+    let dir = dir("picture");
+    let path = dir.join("shot.ppm");
+
+    let reply = ask_picture(&mut koema_comp, &second.name(), &path);
+    assert!(reply.get("error").is_none(), "{reply}");
+    arrange(&mut koema_comp, &dir, true, "");
+    assert!(koema_comp.state.mirrors.contains(&second));
+    assert!(koema_comp.state.picture_asked.is_none(), "it draws none any more");
+
+    let reply = ask_picture(&mut koema_comp, &second.name(), &path);
+    assert!(reply["error"].as_str().unwrap().contains("output"), "{reply}");
+    assert!(koema_comp.state.picture_asked.is_none());
+
+    let reply = ask_picture(&mut koema_comp, &source.name(), &path);
+    assert!(reply.get("error").is_none(), "{reply}");
+    let mut renderer = software_renderer();
+    render_output(&mut koema_comp, &source, &mut Default::default(), &mut renderer);
+    assert!(std::fs::read(&path).unwrap().starts_with(b"P6\n1280 720\n255\n"));
+}

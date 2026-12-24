@@ -553,7 +553,7 @@ fn modifier_and_enter_starts_the_terminal_the_file_names() {
 
 #[test]
 fn the_browser_shortcut_starts_the_systems_browser_or_the_one_the_file_names() {
-    // the key of the browser, which has none by default, is pressed as the terminal's
+    // the browser is given the terminal's keys, which the test knows how to press
     let keys = "[shortcuts]\nopen_terminal = \"\"\nopen_browser = \"Mod+Return\"\n";
     let xdg = format!("{TMP}/koema-xdg-browser");
     let program = format!("{TMP}/koema-desktop-browser");

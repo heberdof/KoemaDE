@@ -67,12 +67,12 @@ use crate::{
     animation::Clock,
     arrangement::monitor_id,
     cursor::Cursor,
-    focus::KeyboardFocusTarget,
+    focus::{KeyboardFocusTarget, Owed},
     frame::{self, pending_title_bar_height},
     handlers::{compositor, xdg_shell},
-    tiling::{Area, front_in_sight},
+    tiling::Area,
     window::WindowElement,
-    workspaces::{Workspace, Workspaces},
+    workspaces::{Workspace, Workspaces, on_resized},
     xwayland::XWaylandProcess,
 };
 
@@ -193,6 +193,8 @@ pub struct State {
     pub seat: Seat<Self>,
     /// The window that had the keyboard before a superfície ancorada took it, to give it back.
     pub(crate) focus_before_layer: Option<WindowElement>,
+    /// The window to give the keyboard back to once its monitor is back.
+    pub(crate) focus_owed: Option<Owed>,
     /// The Koema Shell told to give the keyboard to its taskbar, and when: it may, for a second.
     pub(crate) taskbar_keyboard_asked: Option<(
         smithay::reexports::wayland_server::backend::ClientId,
@@ -374,9 +376,11 @@ pub struct State {
     /// The renderer's name, as `GL_RENDERER` gives it; `None` until a mode's glue makes its
     /// renderer, as in the tests.
     pub renderer: Option<String>,
-    /// Where the next frame drawn is also saved as a picture (the `picture` query): how
-    /// a person sees the real session's screen.
-    pub picture_asked: Option<std::path::PathBuf>,
+    /// The user is at another TTY, and no monitor is drawn until they are back.
+    pub away: bool,
+    /// Where the next frame drawn, of the monitor with the name given or of any, is also saved as
+    /// a picture (the `picture` query): how a person sees the real session's screen.
+    pub picture_asked: Option<(std::path::PathBuf, Option<String>)>,
     /// `--screen-pictures-for-all-apps`: the `picture` query answers, to any program that opens
     /// the socket. Off, it is refused: no Wayland capture protocol reaches such a program, and
     /// no query or command may read what the screen shows.
@@ -427,13 +431,35 @@ pub(crate) fn whole_inside(
     inside(whole, size, area)
 }
 
-/// Where [`rescaled`] put a window, before it was rounded to whole pixels.
+/// The window's monitor and its place there, while the layout of the monitors gives its centre to
+/// another one: they move before they change size, and one may lie over another in between.
 #[derive(Default)]
-struct ExactPlace(Cell<Option<Point<f64, Logical>>>);
+struct Held(RefCell<Option<(Output, Point<i32, Logical>)>>);
+
+impl Held {
+    fn of(window: &WindowElement) -> &RefCell<Option<(Output, Point<i32, Logical>)>> {
+        &window.user_data().get_or_insert(Self::default).0
+    }
+}
+
+/// The window's [`Exact`] place, until it goes elsewhere.
+#[derive(Default)]
+struct ExactPlace(Cell<Option<Exact>>);
+
+/// Where [`rescaled`] put a window.
+#[derive(Clone, Copy)]
+struct Exact {
+    /// Before it was rounded to whole pixels and moved from under a bar.
+    place: Point<f64, Logical>,
+    /// After: elsewhere now, someone moved it.
+    put: Point<i32, Logical>,
+    /// The size of the monitor.
+    on: Size<i32, Logical>,
+}
 
 /// `location` of `window`, relative to a monitor of size `from`, on one of size `to`: its centre
 /// at the same relative place. A window still where this put it goes on from the exact place, not
-/// from the pixel it was rounded to, so that going to another monitor and back moves it nowhere.
+/// from the pixel it was rounded to nor from where a bar moved it, so that going to another monitor and back moves it nowhere.
 pub(crate) fn rescaled(
     window: &WindowElement,
     location: Point<i32, Logical>,
@@ -441,16 +467,35 @@ pub(crate) fn rescaled(
     to: Size<i32, Logical>,
 ) -> Point<i32, Logical> {
     let kept = &window.user_data().get_or_insert(ExactPlace::default).0;
-    // one the user put on that same pixel since is less than a pixel off
-    let exact = kept.get().filter(|exact| exact.to_i32_round() == location);
+    let exact = kept
+        .get()
+        .filter(|exact| exact.put == location && exact.on == from);
     let half = window.geometry().size.to_f64().downscale(2.0).to_point();
-    let centre = exact.unwrap_or(location.to_f64()) + half;
+    let centre = exact.map_or(location.to_f64(), |exact| exact.place) + half;
     let there = Point::from((
         centre.x * f64::from(to.w) / f64::from(from.w.max(1)),
         centre.y * f64::from(to.h) / f64::from(from.h.max(1)),
     ));
-    kept.set(Some(there - half));
-    (there - half).to_i32_round()
+    let place = there - half;
+    let put = place.to_i32_round();
+    kept.set(Some(Exact { place, put, on: to }));
+    put
+}
+
+/// `location` of a floating `window`, relative to its monitor, moved the least that puts it wholly
+/// inside `area` of it when it fits there, and its top left corner when it does not. Sent back to
+/// the monitor it came from, it still goes to where it was there.
+pub(crate) fn brought_into_view(
+    window: &WindowElement,
+    location: Point<i32, Logical>,
+    area: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    let put = whole_inside(location, window.geometry().size, area);
+    let kept = &window.user_data().get_or_insert(ExactPlace::default).0;
+    if let Some(exact) = kept.get().filter(|exact| exact.put == location) {
+        kept.set(Some(Exact { put, ..exact }));
+    }
+    put
 }
 
 /// How much of a window, across and down, a monitor's edge leaves in sight at least.
@@ -591,6 +636,7 @@ impl State {
             xwayland: XWaylandProcess::default(),
             seat,
             focus_before_layer: None,
+            focus_owed: None,
             taskbar_keyboard_asked: None,
             island_keyboard_asked: None,
             island_before_panel: None,
@@ -663,6 +709,7 @@ impl State {
             color_scheme: Default::default(),
             quality: koema_config::koema_comp::Level::High,
             renderer: None,
+            away: false,
             picture_asked: None,
             screen_pictures_for_all_apps: false,
             monitors_off: false,
@@ -980,8 +1027,7 @@ impl State {
         let output = Output::new(name, properties);
         output.change_current_state(Some(mode), Some(transform), None, None);
         output.set_preferred(mode);
-        let focused = self.active_window();
-        let had_monitor = self.space.outputs().next().is_some();
+        let in_use = self.in_use();
         // out of the layout until the file says it is not a mirror
         self.mirrors.push(output.clone());
         self.sync_mirrors();
@@ -990,9 +1036,7 @@ impl State {
         self.check_arrangement();
         // the layouts' rectangles are in the space, where the monitors moved
         self.arrange_tiled();
-        // with no monitor no window had it: the one its Área de Trabalho gave it to keeps it
-        let focused = focused.or_else(|| self.active_window().filter(|_| !had_monitor));
-        self.settle_focus_and_pointer(focused);
+        self.settle_focus_and_pointer(in_use);
         output
     }
 
@@ -1049,6 +1093,10 @@ impl State {
     /// move left to close the gap.
     fn retire(&mut self, output: &Output) {
         self.fail_captures(Some(output));
+        // unplugged or a mirror now, no picture of its own comes any more
+        let name = output.name();
+        self.picture_asked
+            .take_if(|(_, asked)| asked.as_ref() == Some(&name));
         self.recording_output_gone(output);
         self.stop_ext_sessions(output);
         // a dragged window would be put back on screen by the drag
@@ -1075,7 +1123,7 @@ impl State {
     /// its Áreas de Trabalho go to a monitor that stays, and the monitors to its right move
     /// left to close the gap.
     pub fn remove_output(&mut self, output: &Output) {
-        let focused = self.active_window();
+        let in_use = self.in_use();
         if self.space.outputs().any(|o| o == output) {
             self.retire(output);
         } else if self.mirrors.contains(output) {
@@ -1089,7 +1137,13 @@ impl State {
         self.refresh_scales();
         self.check_arrangement();
         self.arrange_tiled();
-        self.settle_focus_and_pointer(focused);
+        self.settle_focus_and_pointer(in_use);
+    }
+
+    /// Whether the `picture` query waits for a frame of `output`.
+    pub(crate) fn picture_asked_of(&self, output: &Output) -> bool {
+        (self.picture_asked.as_ref())
+            .is_some_and(|(_, asked)| asked.as_ref().is_none_or(|name| *name == output.name()))
     }
 
     /// Where the pointer is, in the space's coordinates.
@@ -1110,37 +1164,6 @@ impl State {
             // until its next resize; clear the state in the grab's `unset` if it shows
             pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), InputTime::now());
         }
-    }
-
-    /// After the monitors changed: the pointer is put back on one, and the keyboard focus
-    /// stays on a Painel still shown, or else on `focused`, the [`active_window`] from before,
-    /// if it is still on screen, or else goes to the front window of the pointer's monitor.
-    ///
-    /// [`active_window`]: Self::active_window
-    pub(crate) fn settle_focus_and_pointer(&mut self, focused: Option<WindowElement>) {
-        let pointer = self.seat.get_pointer().unwrap();
-        self.pointer_motion(pointer.current_location(), InputTime::now());
-        // only a Painel on a monitor still plugged in is found
-        if self.focused_layer().is_some() {
-            return;
-        }
-        self.focus_before_layer = None;
-        let here = self
-            .space
-            .output_under(pointer.current_location())
-            .next()
-            .cloned();
-        let focus = focused.and_then(|window| {
-            if self.space.elements().any(|w| *w == window) {
-                Some(window)
-            } else {
-                let mut front = self.space.elements().rev();
-                front
-                    .find(|w| here.is_some() && !w.is_override_redirect() && self.output_of(w) == here)
-                    .cloned()
-            }
-        });
-        self.focus_window(focus, SERIAL_COUNTER.next_serial());
     }
 
     /// Each window with the monitor it belongs to and where that monitor is, taken before the
@@ -1168,15 +1191,15 @@ impl State {
 
     /// Lays the monitors out where the file's arrangement for the set plugged in now puts them,
     /// or else side by side in the order of their names, so that one plugged in again comes
-    /// back to its place. One the file gives no place goes right of those before it, and one it
-    /// turns off right of all, until the glue takes it out: over another, the windows of one
-    /// would count as the other's. The windows of a monitor that moves move along with it
+    /// back to its place. One the file gives no place, as one it turns off, until the glue takes
+    /// it out, or a mirror whose source is out, goes right of all that have one: over another, the
+    /// windows of one would count as the other's. The windows of a monitor that moves move along with it
     /// (`owners`, from [`window_owners`](Self::window_owners)).
     // shortcut: plain string order ("DP-10" before "DP-2", "eDP-1" after "HDMI-A-1") for a set the
     // file does not know; the Painel de Configurações writes an arrangement for it
     pub(crate) fn arrange_outputs(&mut self, owners: Vec<(WindowElement, Output, Point<i32, Logical>)>) {
         let mut outputs: Vec<Output> = self.space.outputs().cloned().collect();
-        outputs.sort_by_key(|output| (self.turned_off(output), output.name()));
+        outputs.sort_by_key(|output| (self.configured_location(output).is_none(), output.name()));
         let mut x = 0;
         for output in outputs {
             let location = self.configured_location(&output).unwrap_or_else(|| (x, 0).into());
@@ -1187,12 +1210,19 @@ impl State {
             x = x.max(location.x + self.space.output_geometry(&output).unwrap().size.w);
         }
         for (window, output, origin) in owners {
-            if let (Some(geometry), Some(location)) = (
+            let (Some(geometry), Some(location)) = (
                 self.space.output_geometry(&output),
                 self.space.element_location(&window),
-            ) && geometry.loc != origin
-            {
+            ) else {
+                continue;
+            };
+            if geometry.loc != origin {
                 self.relocate_window(&window, location + geometry.loc - origin);
+            }
+            // it is still of its monitor, until it moves
+            Held::of(&window).take();
+            if self.output_of(&window).as_ref() != Some(&output) {
+                Held::of(&window).replace(Some((output, location - origin)));
             }
         }
         self.update_xwayland_scale();
@@ -1219,17 +1249,6 @@ impl State {
         self.refresh_scales();
     }
 
-    /// Floating windows of `output` back inside it, after its size, scale or rotation changed.
-    fn keep_windows_in_view(&mut self, output: &Output) {
-        let on_it: Vec<_> = (self.space.elements())
-            .filter(|w| self.output_of(w).as_ref() == Some(output))
-            .cloned()
-            .collect();
-        for window in on_it {
-            self.keep_in_view(&window);
-        }
-    }
-
     /// Where a new window opens: on the monitor under the pointer.
     pub(crate) fn new_window_location(&self) -> Point<i32, Logical> {
         let pointer = self.pointer_location();
@@ -1248,8 +1267,8 @@ impl State {
         }
     }
 
-    /// The monitor `window` belongs to: the one whose layout has it, or else the one holding
-    /// its centre or, when the centre is on none, the first one. `None` with no monitor.
+    /// The monitor `window` belongs to: the one whose layout has it, or whose smaller size
+    /// brought it inside where it still is, or whose it was as they last moved and it did not, or else the one holding its centre or, when the centre is on none, the first one. `None` with no monitor.
     pub fn output_of(&self, window: &WindowElement) -> Option<Output> {
         let geometry = self.space.element_geometry(window)?;
         // one bigger than its rectangle or dragged may have its centre on another monitor
@@ -1261,6 +1280,16 @@ impl State {
             if let Some((output, _)) = listed {
                 return Some(output.clone());
             }
+        }
+        // nor does one too big for its monitor, held to it by its top left corner, go to the next
+        if let Some(output) = self.brought_inside_on(window, geometry.loc) {
+            return Some(output);
+        }
+        if let Some((output, place)) = &*Held::of(window).borrow()
+            && let Some(monitor) = self.space.output_geometry(output)
+            && monitor.loc + *place == geometry.loc
+        {
+            return Some(output.clone());
         }
         let centre = geometry.loc.to_f64() + geometry.size.to_f64().downscale(2.0);
         let under = self.space.output_under(centre).next();
@@ -1330,36 +1359,18 @@ impl State {
         self.relocate_window(window, to.loc + there);
     }
 
-    /// Moves a floating `window` the least that puts it inside the usable area of its monitor,
-    /// for when the monitor got smaller or turned under it.
-    fn keep_in_view(&mut self, window: &WindowElement) {
-        if window.is_maximized() || window.is_fullscreen() || window.is_tiled() {
-            return;
-        }
-        let (Some(output), Some(geometry)) = (self.output_of(window), self.space.element_geometry(window))
-        else {
-            return;
-        };
-        let at = inside(geometry.loc, geometry.size, self.usable_area(&output));
-        if at != geometry.loc {
-            let location = self.space.element_location(window).unwrap();
-            self.relocate_window(window, location + at - geometry.loc);
-        }
-    }
-
-    /// Moves a floating `window` the least that puts it wholly inside the usable area of
-    /// `output` when it fits there, and its top left corner when it does not.
+    /// Moves a floating `window` as [`brought_into_view`] in the usable area of `output`.
     fn keep_whole_in_view(&mut self, window: &WindowElement, output: &Output) {
         if window.is_maximized() || window.is_fullscreen() || window.is_tiled() {
             return;
         }
-        let Some(geometry) = self.space.element_geometry(window) else {
+        let Some(location) = self.space.element_location(window) else {
             return;
         };
-        let at = whole_inside(geometry.loc, geometry.size, self.usable_area(output));
-        if at != geometry.loc {
-            let location = self.space.element_location(window).unwrap();
-            self.relocate_window(window, location + at - geometry.loc);
+        let origin = self.space.output_geometry(output).unwrap().loc;
+        let at = origin + brought_into_view(window, location - origin, self.usable_on(output));
+        if at != location {
+            self.relocate_window(window, at);
         }
     }
 
@@ -1379,8 +1390,8 @@ impl State {
     /// The scale or the rotation of the monitor changed, by the user or because it was connected
     /// again: its logical size changes, so the monitors to its right move along with their windows, and its
     /// layer surfaces and maximised windows are laid out again. Its other windows keep their
-    /// logical place and size, which look bigger or smaller now; one whose centre would fall
-    /// off the monitor goes to the same relative place in it. Apps hear of the new scale
+    /// logical place and size, which look bigger or smaller now; one the monitor no longer
+    /// holds whole is brought inside while it is so. Apps hear of the new scale
     /// after the next redraw check (see [`send_frame_callbacks`](Self::send_frame_callbacks)).
     pub fn set_output_scale(&mut self, output: &Output, scale: f64) {
         self.set_output_scale_and_transform(output, scale, output.current_transform());
@@ -1399,8 +1410,9 @@ impl State {
     }
 
     /// Makes `change` to the mode, scale or rotation of `output` and lays everything out
-    /// again. A window of it whose centre would fall off it goes to the same relative place
-    /// in it, so that it is not taken for a window of another monitor.
+    /// again. A floating window of it that a smaller one does not hold is brought inside, and
+    /// goes back with the size, so that it is in reach and not taken for a window of another
+    /// monitor.
     fn change_output(&mut self, output: &Output, change: impl FnOnce(&Output)) {
         let Some(before) = self.space.output_geometry(output) else {
             return;
@@ -1416,20 +1428,9 @@ impl State {
             .collect();
         change(output);
         self.arrange_outputs(owners);
-        let after = self.space.output_geometry(output).unwrap();
-        for (window, _) in &on_it {
-            if self.output_of(window).as_ref() != Some(output) {
-                self.carry(window, before, after);
-            }
-        }
         layer_map_for_output(output).arrange();
+        self.follow_size(output, before.size, &on_it);
         self.fit_maximized_windows();
-        self.keep_windows_in_view(output);
-        for (window, was) in on_it {
-            if let Some(location) = self.space.element_location(&window) {
-                self.moved_with_monitor(&window, output, was, location - after.loc);
-            }
-        }
     }
 
     /// Puts every maximised window over the usable area of its monitor again, and every
@@ -1544,18 +1545,23 @@ impl State {
 
     /// Where `window` goes to float again on `output`, relative to it, and its content size:
     /// what [`remember_floating_geometry`](Self::remember_floating_geometry) kept, which is kept
-    /// no longer. That place was on another monitor, or on this one with another size: then the
-    /// nearest one where it is whole in the usable area.
+    /// no longer. That place was on another monitor: then the nearest one where it is whole in
+    /// the usable area. On this one with another size, where [`on_resized`] says.
     fn floating_place(&self, window: &WindowElement, output: &Output) -> Option<Rectangle<i32, Logical>> {
         let Floated { mut geometry, on } = take_floating_geometry(window)?;
-        if on != self.monitor_and_size(output) {
+        let now = self.monitor_and_size(output)?;
+        if on.as_ref() != Some(&now) {
             // the frame it is about to get
             let bar = match window.toplevel() {
                 Some(toplevel) => pending_title_bar_height(toplevel),
                 None => window.title_bar_height(),
             };
             let size = geometry.size + Size::from((0, bar));
-            geometry.loc = whole_inside(geometry.loc, size, self.usable_on(output));
+            let area = self.usable_on(output);
+            geometry.loc = match on.filter(|on| on.0 == now.0) {
+                Some(on) => on_resized(window, geometry.loc, size, &on, now.1, area),
+                None => whole_inside(geometry.loc, size, area),
+            };
         }
         Some(geometry)
     }
@@ -1808,24 +1814,32 @@ impl State {
     }
 
     /// `window` closed: it leaves the space, or its Área de Trabalho if minimised, and if it had
-    /// the keyboard focus, the window taking its place in its layout gets it, or else the
-    /// window right behind it. Its picture closes where it was.
+    /// the keyboard focus, or a Painel was to give it back to it, the window taking its place in
+    /// its layout gets it, or else the front one of its monitor, or else of the others. Its
+    /// picture closes where it was.
     pub(crate) fn unmap_window(&mut self, window: &WindowElement) {
         // before it leaves the space and the layout
         let successor = self.tile_taking_place_of(window);
+        let output = self.output_of(&self.root_of(window));
         self.window_closes(window);
         self.space.unmap_elem(window);
         self.forget_minimized(window);
         self.leave_layout(window);
         // the others of its layout take its room
         self.arrange_tiled();
+        let next = || successor.or_else(|| self.front_window_near(output.as_ref()));
         if self.focused_window().as_ref() == Some(window) {
-            let behind = || {
-                let windows = self.space.elements().filter(|w| !w.is_override_redirect());
-                front_in_sight(windows, |w| self.hidden_in_stack(w))
-            };
-            let next = successor.or_else(behind);
+            let next = next();
             self.focus_window(next, SERIAL_COUNTER.next_serial());
+        } else if self.focus_before_layer.as_ref() == Some(window) {
+            // it looks active meanwhile, as the one that closed did
+            self.focus_before_layer = next();
+            if let Some(next) = &self.focus_before_layer {
+                next.set_activated(true);
+                if let Some(toplevel) = next.toplevel().filter(|t| t.is_initial_configure_sent()) {
+                    toplevel.send_pending_configure();
+                }
+            }
         }
     }
 }

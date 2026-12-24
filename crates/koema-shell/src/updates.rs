@@ -295,7 +295,7 @@ pub fn size_text(bytes: u64) -> String {
         return format!("{bytes} B");
     }
     let number = if value < 10.0 {
-        format!("{value:.1}").replace('.', ",")
+        crate::usage::with_mark(&format!("{value:.1}"))
     } else {
         format!("{value:.0}")
     };

@@ -13,6 +13,10 @@
 //! a site can never pass: `--aplicativo <id>` and `--aur <name>` only open a page (`pagina_de_fora`),
 //! and `--escrever-indice` writes the Menu Iniciar's index and ends, with no window (`indice`).
 
+#[cfg(test)]
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 mod actions;
 mod app_page;
 mod appimages;

@@ -2,10 +2,12 @@
 //! programs Koema Comp starts, and a question asked through it. Its own test binary, because it
 //! changes the process environment.
 
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 use std::{
     io::{Read, Write},
     os::unix::{fs::PermissionsExt, net::UnixStream},
-    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -14,9 +16,7 @@ use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
 #[test]
 fn the_socket_is_the_users_own_and_its_path_is_in_the_environment_of_koema_comps_children() {
-    let runtime_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("query-runtime");
-    let _ = std::fs::remove_dir_all(&runtime_dir);
-    std::fs::create_dir_all(&runtime_dir).unwrap();
+    let runtime_dir = short_dir::folder("query-runtime");
 
     // the layout codes when the file names none: xkbcommon's own default is not known, and the
     // `us` Koema Comp falls back to is

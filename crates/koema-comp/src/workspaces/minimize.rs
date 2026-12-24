@@ -55,13 +55,7 @@ impl State {
         workspace.minimized_in_stack(window);
         self.minimized_order.push(window.clone());
         if focused {
-            let front = || {
-                let on_it = |w: &&WindowElement| {
-                    !w.is_override_redirect() && self.output_of(&self.root_of(w)).as_ref() == Some(&output)
-                };
-                front_in_sight(self.space.elements().filter(on_it), |w| self.hidden_in_stack(w))
-            };
-            let next = successor.or_else(front);
+            let next = successor.or_else(|| self.front_window_on(&output));
             self.focus_window(next, SERIAL_COUNTER.next_serial());
         }
         // the others of its layout take its room

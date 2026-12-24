@@ -4,6 +4,9 @@
 //! client: what asks for the lock here is counted, as the starting of the real lock screen is
 //! proved against `fake_lock` in the tests of `koema-lock`.
 
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 mod common;
 #[allow(dead_code)]
 #[path = "../../koema-shell/tests/private_bus/mod.rs"]
@@ -597,8 +600,7 @@ fn the_session_bus_going_away_does_not_end_koema_comp() {
 /// name again, and what the first bus's clients held is not held any more.
 #[test]
 fn a_session_bus_that_comes_back_gets_the_name_of_koema_comp_again() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screensaver-bus-back");
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = short_dir::folder("screensaver-bus-back");
     let mut s = Session::on(Bus::session(&dir));
     let app = s.app();
     s.inhibit(&app, "/ScreenSaver", "Firefox");

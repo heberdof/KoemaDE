@@ -4,6 +4,10 @@
 
 #![allow(irrefutable_let_patterns)]
 
+#[cfg(test)]
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 pub mod animation;
 pub mod arrangement;
 pub mod blur;

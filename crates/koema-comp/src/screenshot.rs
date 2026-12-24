@@ -664,7 +664,7 @@ mod tests {
 
     #[test]
     fn the_pictures_folder_is_the_one_user_dirs_names_else_imagens() {
-        let root = std::env::temp_dir().join(format!("koema-comp-userdirs-{}", std::process::id()));
+        let root = crate::short_dir::base().join(format!("koema-comp-userdirs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (home, config) = (root.join("home"), root.join("config"));
         std::fs::create_dir_all(&config).unwrap();

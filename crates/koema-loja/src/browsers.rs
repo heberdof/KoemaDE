@@ -129,7 +129,7 @@ mod tests {
 
     #[test]
     fn a_browser_is_found_by_its_menu_entry_only() {
-        let dir = std::env::temp_dir().join(format!("koema-loja-browsers-{}", std::process::id()));
+        let dir = crate::short_dir::base().join(format!("koema-loja-browsers-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("applications")).unwrap();
         std::fs::write(dir.join("applications/org.mozilla.firefox.desktop"), "").unwrap();
         let found = installed(&[dir.clone()]);

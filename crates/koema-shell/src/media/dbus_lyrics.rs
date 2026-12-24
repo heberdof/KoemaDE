@@ -26,6 +26,8 @@ pub struct Engine {
     cache: Vec<(String, Outcome)>,
     /// A song whose lookup failed, until the retry.
     failed: Option<String>,
+    /// The song waited on for its player to read it, and since when (`glib::monotonic_time`).
+    wait: Option<(String, i64)>,
     /// The clock that moves the sung line, running while the flag is set.
     tick: Option<std::rc::Rc<std::cell::Cell<bool>>>,
     watched: bool,
@@ -81,7 +83,9 @@ impl Source {
             (app, player.title.clone(), player.artists.join(", "), player.length_us as f64 / 1e6, player.as_text.clone())
         });
         let Some((app, title, artist, duration, announced)) = song.filter(|_| options.lyrics).filter(|s| !s.1.is_empty()) else {
-            self.0.lyrics.borrow_mut().state = None;
+            let mut engine = self.0.lyrics.borrow_mut();
+            (engine.state, engine.wait) = (None, None);
+            drop(engine);
             self.arm();
             return;
         };
@@ -95,6 +99,8 @@ impl Source {
         let options = self.0.options.borrow().clone();
         let key = format!("{title}\n{artist}");
         let announced = announced.and_then(|text| lyrics::parse(&text));
+        // another song: a wait begun for the one before is over
+        self.0.lyrics.borrow_mut().wait.take_if(|(waited, _)| *waited != key);
         let state = if !options.app_on(&app) {
             (LyricsState::AppOff, None, false)
         } else if let Some(lyrics) = announced {
@@ -112,6 +118,8 @@ impl Source {
             }
         } else if self.0.lyrics.borrow().failed.as_deref() == Some(key.as_str()) {
             (LyricsState::NoAccess, None, false)
+        } else if duration <= 0.0 && self.wait_for_the_player(&key) {
+            (LyricsState::Searching, None, false)
         } else {
             self.ask(key, Request { title, artist, duration });
             (LyricsState::Searching, None, false)
@@ -125,6 +133,24 @@ impl Source {
         engine.state = Some(state);
         drop(engine);
         self.arm();
+    }
+
+    /// Whether the song `key` is still waited on. A player that has not said the length has not
+    /// finished reading the file, and the words it may announce then come before the service's:
+    /// the wait ends when the length or the words arrive, or after [`super::net::Net::lyrics_wait`].
+    fn wait_for_the_player(&self, key: &str) -> bool {
+        let limit = self.0.net.lyrics_wait;
+        let now = glib::monotonic_time();
+        if let Some((_, since)) = self.0.lyrics.borrow().wait.as_ref() {
+            return now - since < limit.as_micros() as i64;
+        }
+        self.0.lyrics.borrow_mut().wait = Some((key.to_owned(), now));
+        let this = self.clone();
+        net::after(limit, move || {
+            this.sync_lyrics();
+            (this.0.changed)(&this);
+        });
+        true
     }
 
     /// The service is asked about `request`, one song at a time: when another is being asked, this

@@ -253,7 +253,7 @@ pub fn service_installed(files: &[&std::path::Path]) -> bool {
 mod tests {
     #[test]
     fn without_the_pam_service_file_the_lock_screen_does_not_lock() {
-        let dir = std::env::temp_dir().join(format!("koema-lock-pam-{}", std::process::id()));
+        let dir = crate::short_dir::base().join(format!("koema-lock-pam-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (first, second) = (dir.join("a"), dir.join("b"));

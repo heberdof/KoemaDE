@@ -66,7 +66,7 @@ mod tests {
 
     #[test]
     fn a_terminal_is_connected_to_the_journal_and_what_is_written_there_arrives() {
-        let dir = std::env::temp_dir().join(format!("koema-comp-journal-tty-{}", std::process::id()));
+        let dir = crate::short_dir::base().join(format!("koema-comp-journal-tty-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let socket = dir.join("stdout");
         let listener = UnixListener::bind(&socket).unwrap();
@@ -100,7 +100,7 @@ mod tests {
 
     #[test]
     fn a_descriptor_that_is_not_a_terminal_is_left_alone_and_a_missing_socket_is_no_error() {
-        let dir = std::env::temp_dir().join(format!("koema-comp-journal-{}", std::process::id()));
+        let dir = crate::short_dir::base().join(format!("koema-comp-journal-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let socket = dir.join("stdout");
         let listener = UnixListener::bind(&socket).unwrap();

@@ -72,6 +72,7 @@ struct Inner {
     /// What each sign of a captured screen does when a Widget comes or goes.
     signs: RefCell<Vec<Sign>>,
     cameras: camera::Cameras,
+    volumes: Volumes,
     /// What the sound server's watch on the mixer lives as long as.
     _anchor: gtk::Box,
 }
@@ -119,6 +120,7 @@ impl Privacies {
                         Privacies(inner).refresh();
                     }
                 }),
+                volumes: volumes.clone(),
                 _anchor: gtk::Box::new(gtk::Orientation::Horizontal, 0),
             }
         });
@@ -197,7 +199,8 @@ impl Privacies {
     }
 
     /// Lets go of what the Widgets and the Painéis that are gone had: the camera's source is read
-    /// only while a Widget or a Painel is alive to show it. Whether a Widget is alive.
+    /// only while a Widget or a Painel is alive to show it, and so is the sound server's word on a
+    /// PipeWire that hangs. Whether a Widget is alive.
     fn reap(&self) -> bool {
         let views = {
             let mut views = self.0.views.borrow_mut();
@@ -212,6 +215,8 @@ impl Privacies {
         if !views && !contents {
             self.0.cameras.stop();
         }
+        // locked, nobody can see the bar
+        self.0.volumes.prove((views || contents) && !self.locked());
         views
     }
 
@@ -295,6 +300,7 @@ impl Privacies {
             .push((button.downgrade(), monitor.clone()));
         // the camera is read from the first Widget on
         self.0.cameras.start();
+        self.reap();
         button
     }
 
@@ -336,5 +342,6 @@ impl Privacies {
         drop(contents);
         // the camera is read while a Painel shows it too
         self.0.cameras.start();
+        self.reap();
     }
 }

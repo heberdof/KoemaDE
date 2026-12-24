@@ -36,6 +36,8 @@ pub struct Net {
     pub lyrics_limit: Duration,
     /// How long after a failure the lyrics of a song are asked for again.
     pub lyrics_retry: Duration,
+    /// How long a song without a length is waited on before the first question.
+    pub lyrics_wait: Duration,
 }
 
 impl Net {
@@ -66,6 +68,7 @@ impl Net {
             cover_limit: COVER_LIMIT,
             lyrics_limit: LYRICS_LIMIT,
             lyrics_retry: super::lyrics::RETRY,
+            lyrics_wait: super::lyrics::WAIT,
         }
     }
 }

@@ -5,6 +5,9 @@
 //! nothing reaches this machine's flatpak or the internet.
 #![allow(dead_code)]
 
+#[path = "../../../koema-shell/tests/short_dir/mod.rs"]
+pub mod short_dir;
+
 #[path = "../../../koema-shell/tests/executable_file/mod.rs"]
 mod executable_file;
 
@@ -78,13 +81,13 @@ impl Env {
             fs::create_dir_all(&d).unwrap();
             d
         };
-        let (sys, gpg, run_dir) = (path("sys"), path("gpg"), path("run"));
+        let (sys, gpg, run_dir) = (path("sys"), short_dir::fresh("gpg"), short_dir::fresh("run"));
         let _ = (path("usr"), path("data"), path("cfg"), path("cache"), path("home"));
         for private in [&gpg, &run_dir] {
             run(Command::new("chmod").arg("700").arg(private));
         }
         let var_app = path("home/.var/app");
-        let bus = dir.join("bus");
+        let bus = short_dir::fresh("bus").join("bus");
         let s = |p: &Path| p.to_string_lossy().into_owned();
         let vars = vec![
             ("HOME".to_string(), s(&dir.join("home"))),
@@ -349,9 +352,11 @@ pub fn fake_helper(dir: &Path, name: &str, body: &str) -> PathBuf {
     path
 }
 
-/// Stops the key daemon a `GNUPGHOME` started (by its folder, never by name).
+/// Stops the key daemon a `GNUPGHOME` started (by its folder, never by name), and removes the folder that
+/// gpg made for its sockets in the user's own runtime one.
 pub fn stop_key_daemon(home: &Path) {
     let _ = Command::new("gpgconf").arg("--homedir").arg(home).args(["--kill", &format!("gpg-{}{}", "ag", "ent")]).status();
+    let _ = Command::new("gpgconf").arg("--homedir").arg(home).arg("--remove-socketdir").status();
 }
 
 /// A helper that is the real one under another process id the test knows: the script writes its own id

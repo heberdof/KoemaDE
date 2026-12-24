@@ -892,3 +892,60 @@ fn on_the_login_screen_only_the_four_options_of_the_shared_file_count_and_the_ad
         "the administrator's koema-comp.toml still counts"
     );
 }
+
+/// The reader has the keyboard away from a window that just opened as the session is locked: the
+/// keys from before the lock are the window's, those after it are not, though the lock screen
+/// has shown nothing yet.
+fn key_after_the_lock(monitors_off: bool) {
+    const BEFORE: u32 = 30;
+    const AFTER: u32 = 48;
+    let dir = dir(&format!("nudge-window-lock-{monitors_off}"));
+    let on = "[accessibility]\nscreen_reader = true\n";
+    std::fs::write(dir.join("appearance.toml"), on).unwrap();
+    let mut koema_comp = Headless::new();
+    koema_comp.state.screen_reader = Some(reader("sleep", &["30"]));
+    koema_comp.state.load_config(&dir);
+    koema_comp.state.poll_screen_reader(Instant::now());
+    let mut app = koema_comp.open_app(200, 100);
+    assert!(focus(&koema_comp));
+    koema_comp.state.poll_screen_reader(due());
+    assert!(!focus(&koema_comp), "away for the reader to hear of the window");
+    koema_comp.type_key(BEFORE);
+
+    if monitors_off {
+        koema_comp.state.power_off_monitors().unwrap();
+    }
+    let mut screen = koema_comp.ask_for_lock();
+    assert!(koema_comp.state.is_locked());
+    koema_comp.type_key(AFTER);
+    koema_comp
+        .state
+        .poll_screen_reader(due() + Duration::from_secs(60));
+    koema_comp.type_key(AFTER);
+    koema_comp.sync(&mut [&mut app]);
+    assert_eq!(app.client.events.keys, [BEFORE], "monitors off: {monitors_off}");
+    assert_eq!(koema_comp.state.focused_window(), None);
+
+    koema_comp.show_lock_surface(&mut screen);
+    render(
+        &mut koema_comp,
+        &mut koema_comp::render::BackgroundEffects::default(),
+        &mut software_renderer(),
+    );
+    screen.lock.unlock_and_destroy();
+    koema_comp.roundtrip(&mut screen.client);
+    koema_comp.sync(&mut [&mut app]);
+    assert_eq!(app.client.events.keyboard_focus.as_ref(), Some(&app.surface));
+    assert_eq!(app.client.events.keys, [BEFORE]);
+}
+
+#[test]
+fn a_key_after_the_lock_never_reaches_the_window_the_reader_took_the_keyboard_from() {
+    key_after_the_lock(false);
+}
+
+/// The lock is confirmed at once, with no frame to wait for, and that asks for a nudge itself.
+#[test]
+fn nor_does_it_as_the_lock_is_confirmed_with_the_monitors_off() {
+    key_after_the_lock(true);
+}

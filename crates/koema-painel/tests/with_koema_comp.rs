@@ -7,13 +7,13 @@
 //! points it at a folder of the test, never the user's `~/.config/koema/`. What the Painel
 //! shows is not seen here.
 
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 use std::{
     os::{
         fd::OwnedFd,
-        unix::{
-            fs::DirBuilderExt,
-            net::{UnixListener, UnixStream},
-        },
+        unix::net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
@@ -444,6 +444,8 @@ fn painel(
         socket
     });
     args.push(format!("XDG_RUNTIME_DIR={}", runtime_dir.display()));
+    // a picture loader killed midway leaves its file there
+    args.push(format!("TMPDIR={}", short_dir::base().display()));
     // an address that leads nowhere: never the user's session bus
     args.push(format!(
         "DBUS_SESSION_BUS_ADDRESS=unix:path={}",
@@ -622,9 +624,7 @@ fn painel_process(
 /// `name` none of the shell's tests uses: they share Cargo's test directory, and each run
 /// empties the folder of its name first.
 fn runtime_dir(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("runtime-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let dir = short_dir::folder(&format!("runtime-{name}"));
     dir
 }
 
@@ -9134,6 +9134,29 @@ impl KoemaComp {
 fn stream_number(sound: &private_sound::Sound) -> String {
     let listed = sound.pactl(&["list", "short", "sink-inputs"]);
     listed.split_whitespace().next().unwrap_or_default().to_owned()
+}
+
+/// The default output changes and the sound server hangs at once, for longer than libpulse waits for an
+/// answer (30 seconds). When it goes on, the page shows the new one with no other change on the server.
+#[test]
+fn after_a_long_hang_of_the_server_the_som_page_is_right_by_itself() {
+    let Some((mut koema_comp, mut painel, seen, sound, _)) = open_sound("som-trava", &["a", "b"], &["mic"])
+    else {
+        return;
+    };
+    sound.pactl(&["set-sink-volume", "a", "55%"]);
+    koema_comp.som(&mut painel, &seen);
+    let shows = |page: &seen::Screen, output: &str, volume: f64| {
+        page.find("combo box", output).is_some()
+            && page
+                .find("slider", &format!("Volume de {output}"))
+                .is_some_and(|slider| seen.value(slider) == volume)
+    };
+    koema_comp.until(&mut painel, &seen, "a the default", |page| shows(page, "a", 55.0));
+    sound.change_and_freeze(painel.child.id(), "b", "30%");
+    koema_comp.wait(&mut painel, Duration::from_secs(32));
+    sound.thaw_pulse();
+    koema_comp.until(&mut painel, &seen, "b the default", |page| shows(page, "b", 30.0));
 }
 
 /// The Som page lists the outputs and the microphones of a private sound

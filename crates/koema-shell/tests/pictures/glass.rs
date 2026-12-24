@@ -809,3 +809,84 @@ fn pictures_of_the_bar_with_the_desfoque_turned_down() {
         }
     }
 }
+
+/// The Ajustes rápidos under a GTK theme of the host that gives nothing, in the light Tema from the
+/// start and after a switch with the session open: `claro-desde-o-inicio`, `escuro`,
+/// `claro-depois-da-troca`.
+#[test]
+#[ignore]
+fn pictures_of_the_ajustes_rapidos_across_a_switch_of_tema() {
+    let Some(mut camera) = Camera::new() else { return };
+    let runtime_dir = runtime_dir("fotos-ajustes-troca");
+    pin(&runtime_dir, &[]);
+    island(
+        &runtime_dir,
+        "[[bar]]\nname = \"main\"\ncenter = [\"clock\", \"volume\", \"network\", \"bluetooth\", \"quick_settings\"]\n",
+    );
+    crate::empty_gtk_theme(&runtime_dir);
+    let config = runtime_dir.join("config/koema");
+    let sound = private_sound::Sound::start("runtime-fotos-ajustes-troca", &["saida"])
+        .expect("a private sound server");
+    sound.pactl(&["set-sink-volume", "saida", "35%"]);
+    let seen = Seen::start("fotos-ajustes-troca");
+    let mut koema_comp = KoemaComp::new();
+    koema_comp.add_monitor("1", SIZE);
+    let open = |k: &KoemaComp, s: &ShellSupervisor| k.panel_with_the_keyboard(s).is_some();
+    let switch = |koema_comp: &mut KoemaComp, scheme: &str| {
+        choose_scheme(&config, scheme);
+        std::fs::write(config.join("shell.toml"), with_scheme(scheme, "")).unwrap();
+        koema_comp.state.load_config(&config);
+    };
+    for (first, names) in [
+        ("light", vec![("light", "claro-desde-o-inicio")]),
+        (
+            "dark",
+            vec![("dark", "escuro"), ("light", "claro-depois-da-troca")],
+        ),
+    ] {
+        switch(&mut koema_comp, first);
+        let mut shell = real_shell(&runtime_dir, None, None, Some(&seen));
+        koema_comp.run_until(&mut shell, "the wallpaper", |k, s| k.wallpapers_over(s, &[SIZE]));
+        for (scheme, name) in names {
+            switch(&mut koema_comp, scheme);
+            koema_comp.idle(&mut shell);
+            std::thread::sleep(Duration::from_millis(1000));
+            koema_comp.idle(&mut shell);
+            let button = koema_comp.run_until(&mut shell, "the Ilha's button", |_, _| {
+                island_window(&seen.screen(), "main", "headless-1")
+                    .find("button", "Ajustes rápidos")
+                    .cloned()
+            });
+            seen.click(&button);
+            koema_comp.run_until(&mut shell, "the Painel", |k, s| k.panel_with_the_keyboard(s));
+            koema_comp.idle(&mut shell);
+            koema_comp.picture(&mut shell, &mut camera, name, open);
+            koema_comp.type_key(1); // Esc
+            koema_comp.run_until(&mut shell, "the Painel closed", |k, s| k.no_panel(s, None));
+            // the other Painéis with a slider or a switch, those the Ilha shows here
+            for other in ["Volume", "Rede", "Bluetooth"] {
+                let bar = island_window(&seen.screen(), "main", "headless-1");
+                let found = bar
+                    .all("button")
+                    .into_iter()
+                    .find(|node| node.name.starts_with(other))
+                    .cloned();
+                let Some(button) = found else {
+                    eprintln!("{name}: no {other} on the Ilha");
+                    continue;
+                };
+                seen.click(&button);
+                koema_comp.run_until(&mut shell, "its Painel", |k, s| k.panel_with_the_keyboard(s));
+                koema_comp.idle(&mut shell);
+                koema_comp.picture(
+                    &mut shell,
+                    &mut camera,
+                    &format!("{name}-{}", other.to_lowercase()),
+                    open,
+                );
+                koema_comp.type_key(1);
+                koema_comp.run_until(&mut shell, "that Painel closed", |k, s| k.no_panel(s, None));
+            }
+        }
+    }
+}

@@ -82,6 +82,11 @@ impl Volumes {
         contents.push((root.downgrade(), Rc::new(show)));
     }
 
+    /// Has the source tell of a PipeWire that hangs too, or no longer ([`Source::prove`]).
+    pub fn prove(&self, on: bool) {
+        self.source.prove(on);
+    }
+
     /// The volume key: 5% more or less, as a notch of the wheel; what the output is after it.
     pub fn key(&self, up: bool) -> osd::Indicator {
         let output = self.source.output();

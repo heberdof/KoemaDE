@@ -3,6 +3,9 @@
 //! the Pictures folder (here a folder of the test's own: never the real one) and on the
 //! clipboard, and the Koema Shell is told. Locked, nothing is taken.
 
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 mod common;
 
 use std::{
@@ -46,7 +49,7 @@ const GREEN_RGBA: [u8; 4] = [0, 200, 0, 255];
 
 /// A folder of the test's own for the pictures: nothing is written to the owner's.
 fn folder(name: &str) -> PathBuf {
-    let folder = std::env::temp_dir().join(format!("koema-comp-screenshots-{}-{name}", std::process::id()));
+    let folder = short_dir::base().join(format!("koema-comp-screenshots-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     folder
 }

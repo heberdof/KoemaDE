@@ -1107,3 +1107,25 @@ fn a_window_the_person_moved_stays_under_the_ilha_when_it_comes() {
 
     assert_eq!(koema_comp.geometry(&moved), rect(20, 10, 600, 400));
 }
+
+/// A window 1280 wide on 1920x1080, the monitor at 1280x720, and back.
+#[test]
+#[ignore]
+fn pictures_of_a_window_that_does_not_fit_a_smaller_resolution() {
+    let mut camera = Camera::new();
+    let mut koema_comp = Headless::new();
+    let output = koema_comp.output.clone();
+    koema_comp.state.resize_output(&output, (1920, 1080).into());
+    let mut shell = koema_comp.connect_shell();
+    reserve_the_bars(&mut koema_comp, &mut shell, 0, Edge::Bottom, 48);
+    let small = open_window(&mut koema_comp, 1, (520, 340));
+    koema_comp.place(&small, 1340, 620);
+    let big = open_window(&mut koema_comp, 0, (1280, 560));
+    koema_comp.place(&big, 320, 160);
+    camera.take(&mut koema_comp, &output, "1-em-1920x1080");
+    koema_comp.state.resize_output(&output, (1280, 720).into());
+    camera.take(&mut koema_comp, &output, "2-em-1280x720");
+    koema_comp.state.resize_output(&output, (1920, 1080).into());
+    camera.take(&mut koema_comp, &output, "3-de-volta-a-1920x1080");
+    drop((small, big));
+}

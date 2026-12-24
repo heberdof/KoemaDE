@@ -1,6 +1,9 @@
 //! `install` and `check` against a made-up root folder and made-up commands: the real `pacman`,
 //! `mkinitcpio` and `lsinitcpio` are never run.
 
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 use std::{
     cell::{Cell, RefCell},
     fs,
@@ -20,7 +23,7 @@ const RELEASE: &str = "7.3.6-arch1-2";
 
 /// A root with the kernel `linux` installed, and `boot/vmlinuz-linux` (it boots from this root, as an installed system).
 fn root(name: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("koema-hw-apply-{}-{name}", std::process::id()));
+    let root = short_dir::base().join(format!("koema-hw-apply-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     kernel(&root, RELEASE, "linux");
     fs::create_dir_all(root.join("boot")).unwrap();

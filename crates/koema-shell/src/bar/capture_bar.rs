@@ -283,9 +283,6 @@ fn build(koema_comp: &Rc<KoemaComp>, output: WlOutput, shows: u32) -> Option<Ope
     bar.append(&hint_here);
     window.set_child(Some(&bar));
 
-    window_target.update_property(&[gtk::accessible::Property::Description(&gettext(
-        "Gravar uma janela ainda não é possível.",
-    ))]);
     let choice = Rc::new(std::cell::Cell::new(Choice::START));
     // what the controls show of the choice
     let refresh = {
@@ -300,11 +297,13 @@ fn build(koema_comp: &Rc<KoemaComp>, output: WlOutput, shows: u32) -> Option<Ope
             screen.set_active(false);
             window_target.set_active(now.target == CaptureTarget::Window);
             window_target.set_sensitive(now.allows(CaptureTarget::Window));
-            window_target.set_tooltip_text(
-                (!now.allows(CaptureTarget::Window))
-                    .then(|| gettext("Gravar uma janela ainda não é possível."))
-                    .as_deref(),
-            );
+            let why = (!now.allows(CaptureTarget::Window))
+                .then(|| gettext("Gravar uma janela ainda não é possível."));
+            window_target.set_tooltip_text(why.as_deref());
+            match &why {
+                Some(why) => window_target.update_property(&[gtk::accessible::Property::Description(why)]),
+                None => window_target.reset_property(gtk::AccessibleProperty::Description),
+            }
             let video_on = now.kind == CaptureKind::Video;
             photo.set_active(!video_on);
             video.set_active(video_on);

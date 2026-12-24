@@ -184,7 +184,7 @@ fn the_icon_comes_from_the_theme_the_largest_valid_pixmap_or_a_generic_one() {
 
 #[test]
 fn an_icon_file_that_is_no_small_regular_file_is_not_read() {
-    let dir = std::env::temp_dir().join(format!("koema-tray-{}", std::process::id()));
+    let dir = crate::short_dir::base().join(format!("koema-tray-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("icone.png");
     std::fs::write(&file, b"png").unwrap();

@@ -23,6 +23,11 @@ pub const LONGEST: f64 = 20.0 * 60.0;
 const SLACK: f64 = 10.0;
 /// How long a song's lyrics are looked up again after the service could not be reached.
 pub const RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long a song whose player has not said its length is waited on before the service is asked:
+/// such a player has not finished reading the file, and may still announce the words it has.
+pub const WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// The most bytes of a word's time, `<` and `>` included.
+const LONGEST_TIME_TAG: usize = 16;
 /// How many songs the service's answers are kept for, in memory only.
 pub const KEPT: usize = 12;
 /// What the Painel de mídia says of where the lyrics come from.
@@ -78,7 +83,7 @@ pub fn parse_synced(text: &str) -> Option<Vec<Line>> {
             }
             rest = after;
         }
-        let words = clean(rest);
+        let words = clean(&without_word_times(rest));
         for at in times {
             if lines.len() >= MAX_LINES {
                 break;
@@ -90,11 +95,40 @@ pub fn parse_synced(text: &str) -> Option<Vec<Line>> {
     (!lines.is_empty()).then_some(lines)
 }
 
+/// `text` without the `<mm:ss.xx>` some files put before each word: only the line is followed.
+/// Anything else between `<` and `>` is the song's text.
+fn without_word_times(text: &str) -> String {
+    let mut kept = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('<') {
+        let (before, tag) = rest.split_at(at);
+        kept.push_str(before);
+        // closed within what a time can take, so that a line of `<` is not searched over and over
+        let end = tag.bytes().take(LONGEST_TIME_TAG).position(|byte| byte == b'>');
+        match end.filter(|&end| time(&tag[1..end]).is_some()) {
+            Some(end) => {
+                rest = &tag[end + 1..];
+                // the mark stood between two spaces: one is enough
+                if kept.is_empty() || kept.ends_with(' ') {
+                    rest = rest.trim_start_matches(' ');
+                }
+            }
+            None => {
+                kept.push('<');
+                rest = &tag[1..];
+            }
+        }
+    }
+    kept + rest
+}
+
 fn time(tag: &str) -> Option<f64> {
     let (minutes, seconds) = tag.split_once(':')?;
     if minutes.is_empty() || !minutes.chars().all(|c| c.is_ascii_digit()) || minutes.len() > 4 {
         return None;
     }
+    // some files put a colon before the hundredths: `[00:01:50]`
+    let seconds = seconds.replacen(':', ".", 1);
     if !seconds.chars().all(|c| c.is_ascii_digit() || c == '.') || seconds.is_empty() {
         return None;
     }

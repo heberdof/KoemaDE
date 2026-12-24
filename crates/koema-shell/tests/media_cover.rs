@@ -62,6 +62,8 @@ struct Setup {
     _bus: Bus,
     player: FakePlayer,
     source: Source,
+    /// How many times the source told.
+    told: std::rc::Rc<std::cell::Cell<usize>>,
 }
 
 fn setup(server: &Server, options: Options, url: &str, tweak: impl FnOnce(&mut Net)) -> Setup {
@@ -79,8 +81,10 @@ fn setup(server: &Server, options: Options, url: &str, tweak: impl FnOnce(&mut N
         None::<&gio::Cancellable>,
     )
     .unwrap();
-    let source = Source::start_with(&connection, net, options, |_| {});
-    Setup { _bus: bus, player, source }
+    let told = std::rc::Rc::new(std::cell::Cell::new(0));
+    let teller = told.clone();
+    let source = Source::start_with(&connection, net, options, move |_| teller.set(teller.get() + 1));
+    Setup { _bus: bus, player, source, told }
 }
 
 fn shown_title(source: &Source) -> bool {
@@ -220,8 +224,10 @@ fn with_the_switch_off_nothing_is_asked_whoever_looks_and_for_as_long() {
         until(context, "the cover once the switch is on", || fetched(&s.source));
         assert_eq!(server.count(), 1);
         // and turning it off again forgets the picture and asks no more
+        let before = s.told.get();
         s.source.set_options(Options { cover: false, ..Options::default() });
         assert!(!fetched(&s.source));
+        assert_eq!(s.told.get(), before + 1, "told at once");
         pump(context, Duration::from_millis(300));
         assert_eq!(server.count(), 1);
     });

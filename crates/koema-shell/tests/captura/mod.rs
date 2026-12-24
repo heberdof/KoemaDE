@@ -384,6 +384,9 @@ fn with_video_the_window_cannot_be_chosen_and_the_two_sound_switches_show() {
     let mut rig = Rig::new("captura-video", &[(1280, 720)]);
     let bar = rig.open_the_bar();
     assert!(is_on(&bar, "Janela"));
+    // what a screen reader adds to the button's name: the reason, only while it cannot be chosen
+    let said = |rig: &Rig, bar: &seen::Screen| rig.seen.description(bar.find("toggle button", "Janela").unwrap());
+    assert_eq!(said(&rig, &bar), "");
     rig.press("toggle button", "Janela");
     let bar = rig.bar_where("Janela down", |bar| {
         is_down(bar, "Janela") && !is_down(bar, "Área")
@@ -411,14 +414,17 @@ fn with_video_the_window_cannot_be_chosen_and_the_two_sound_switches_show() {
             && bar.find("toggle button", "60 quadros por segundo").is_some()
     );
 
+    assert_eq!(said(&rig, &bar), "Gravar uma janela ainda não é possível.");
+
     // back to Foto: the window can be chosen again, and the switches are gone
     rig.press("toggle button", "Foto");
-    rig.bar_where("Foto down, Janela usable and the switches gone", |bar| {
+    let bar = rig.bar_where("Foto down, Janela usable and the switches gone", |bar| {
         is_down(bar, "Foto")
             && is_on(bar, "Janela")
             && bar.find("toggle button", "Microfone").is_none()
             && bar.find("toggle button", "30 quadros por segundo").is_none()
     });
+    assert_eq!(said(&rig, &bar), "");
 }
 
 /// Foto and Tela inteira: the monitor is taken at once, the bar goes and the Shell says the

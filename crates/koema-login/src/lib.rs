@@ -3,6 +3,10 @@
 //! says, shows what PAM asks and says in the Koema's words, and starts the Koema's session when
 //! the login is done.
 
+#[cfg(test)]
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 pub mod greetd;
 pub mod pam;
 pub mod theme;

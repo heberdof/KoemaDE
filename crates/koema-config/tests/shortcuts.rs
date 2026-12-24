@@ -68,6 +68,7 @@ fn with_nothing_in_the_file_the_shortcuts_are_todays_with_mod_read_as_alt_or_sup
     }
     for (text, action) in [
         ("Super+Return", OpenTerminal),
+        ("Super+W", OpenBrowser),
         ("Alt+F4", CloseWindow),
         ("Super+Up", MaximizeWindow),
         ("Super+Ctrl+F4", RemoveWorkspace),
@@ -80,11 +81,7 @@ fn with_nothing_in_the_file_the_shortcuts_are_todays_with_mod_read_as_alt_or_sup
     assert_eq!(bound_to(&real, "Alt+Up"), None);
     assert!(real.shortcuts.super_tap);
     // the new actions have no keys until the file gives them some
-    for action in [
-        OpenBrowser,
-        SendWindowToNextWorkspace,
-        SendWindowToPreviousWorkspace,
-    ] {
+    for action in [SendWindowToNextWorkspace, SendWindowToPreviousWorkspace] {
         assert_eq!(window.shortcuts.keys(action), None);
         assert_eq!(real.shortcuts.keys(action), None);
     }
@@ -169,6 +166,23 @@ fn a_tiling_default_yields_to_the_users_keys_and_the_error_says_which() {
         Some(Bound::Action(Action::FocusDown)),
         "the other Tiling defaults stay"
     );
+}
+
+/// Whoever already gave the browser's keys to something of theirs keeps it.
+#[test]
+fn the_browsers_default_yields_to_the_users_keys() {
+    let loaded = read_in(
+        Modifier::Super,
+        "browser-yields",
+        "[[shortcuts.custom]]\nkeys = \"Mod+W\"\ncommand = [\"foot\"]\n",
+    );
+    let reasons: Vec<_> = loaded.errors.iter().map(|e| e.reason.as_str()).collect();
+    assert_eq!(
+        reasons,
+        ["open_browser: a combinação Mod+W é de custom no arquivo: fica sem atalho"]
+    );
+    assert_eq!(bound_to(&loaded.config, "Super+W"), Some(Bound::Custom(0)));
+    assert_eq!(loaded.config.shortcuts.keys(Action::OpenBrowser), None);
 }
 
 /// The Pilha's actions have their defaults in both modes, and
@@ -771,8 +785,14 @@ fn show_shortcuts_has_its_default_and_yields_to_the_users_keys() {
 fn keeping_on_top_has_its_default_and_yields_to_the_users_keys() {
     let window = read_in(Modifier::Alt, "kept-on-top-window", "").config;
     let real = read_in(Modifier::Super, "kept-on-top-real", "").config;
-    assert_eq!(bound_to(&window, "Alt+P"), Some(Bound::Action(Action::ToggleKeptOnTop)));
-    assert_eq!(bound_to(&real, "Super+P"), Some(Bound::Action(Action::ToggleKeptOnTop)));
+    assert_eq!(
+        bound_to(&window, "Alt+P"),
+        Some(Bound::Action(Action::ToggleKeptOnTop))
+    );
+    assert_eq!(
+        bound_to(&real, "Super+P"),
+        Some(Bound::Action(Action::ToggleKeptOnTop))
+    );
 
     let loaded = read_in(
         Modifier::Super,
@@ -780,7 +800,11 @@ fn keeping_on_top_has_its_default_and_yields_to_the_users_keys() {
         "[[shortcuts.custom]]\nkeys = \"Mod+P\"\ncommand = [\"foot\"]\n",
     );
     assert_eq!(
-        loaded.errors.iter().map(|e| e.reason.as_str()).collect::<Vec<_>>(),
+        loaded
+            .errors
+            .iter()
+            .map(|e| e.reason.as_str())
+            .collect::<Vec<_>>(),
         ["toggle_kept_on_top: a combinação Mod+P é de custom no arquivo: fica sem atalho"]
     );
 }

@@ -70,7 +70,7 @@ pub(crate) fn prepare(runtime_dir: &std::path::Path, records: &[Record], present
 
 /// The runtime folder of the test `name`, as it is (`runtime_dir` makes it again).
 fn folder(name: &str) -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("runtime-{name}"))
+    crate::short_dir::base().join(format!("runtime-{name}"))
 }
 
 fn asked(runtime: &str) -> Vec<String> {

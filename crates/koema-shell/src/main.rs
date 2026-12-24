@@ -3,6 +3,10 @@
 //! behind it, and the Ilha at the top edge, drawn by the Tema in force. The models are in the library (`lib.rs`); this is the
 //! GTK interface over them.
 
+#[cfg(test)]
+#[path = "../tests/short_dir/mod.rs"]
+mod short_dir;
+
 // gtk4-layer-shell has to be loaded before libwayland-client, or every bar, the Ilha and the
 // Avisos become plain windows ("Failed to initialize layer surface"; gtk4-layer-shell's
 // `linking.md`). A release build links libwayland-client directly (seen in the Arch package,
@@ -258,6 +262,11 @@ struct Theming {
 
 fn follow_themes(display: &gdk::Display) {
     koema_shell::accessibility::icons_follow_text(display);
+    // the Temas colour GTK's own theme, which gives the controls their shape: the one of the
+    // desktop around the window mode may give them none
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_theme_name(Some("Default"));
+    }
     let provider = gtk::CssProvider::new();
     gtk::style_context_add_provider_for_display(display, &provider, TEMA_PRIORITY);
     let mut themes = Themes::new(koema_config::dir());

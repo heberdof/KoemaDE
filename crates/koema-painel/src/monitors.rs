@@ -17,6 +17,7 @@ use koema_config::{
     koema_comp::{Arrangement, KoemaComp, Mode, Monitor, MonitorId, logical_size, turned},
     toml_edit::{ArrayOfTables, Item, Table},
 };
+use koema_shell::usage::with_mark;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -906,7 +907,7 @@ pub fn resolution_label((width, height): (i32, i32)) -> String {
 pub fn refresh_label(mhz: i32) -> String {
     let hz = format!("{:.3}", f64::from(mhz) / 1000.0);
     let hz = hz.trim_end_matches('0').trim_end_matches('.');
-    format!("{} Hz", hz.replace('.', ","))
+    format!("{} Hz", with_mark(hz))
 }
 
 /// The scales offered: automatic, then 1 to 3 by 0.25.
@@ -931,7 +932,7 @@ pub fn rotation_label(rotation: u16) -> String {
 pub fn scale_label(scale: Option<f64>) -> String {
     match scale {
         None => gettext("Automática"),
-        Some(scale) => format!("{}×", scale.to_string().replace('.', ",")),
+        Some(scale) => format!("{}×", with_mark(&scale.to_string())),
     }
 }
 

@@ -188,7 +188,7 @@ fn cancelling_in_the_middle_leaves_the_app_not_installed() {
 #[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_repository_signed_with_another_key_installs_nothing() {
     let env = Env::new("assinatura");
-    let other_home = env.dir.join("gpg-other");
+    let other_home = common::short_dir::fresh("gpg-other");
     fs::create_dir_all(&other_home).unwrap();
     std::process::Command::new("chmod").arg("700").arg(&other_home).status().unwrap();
     let other_key = env.make_key_in(&other_home);

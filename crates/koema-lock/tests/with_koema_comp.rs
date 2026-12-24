@@ -7,11 +7,11 @@
 //! environment is cleared before the few variables it needs are set. The real `koema-lock`
 //! binary is never run by a test.
 
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 use std::{
-    os::{
-        fd::OwnedFd,
-        unix::{fs::DirBuilderExt, net::UnixStream},
-    },
+    os::{fd::OwnedFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::Arc,
@@ -216,9 +216,7 @@ struct Session {
 }
 
 fn runtime_dir(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("runtime-lock-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let dir = short_dir::folder(&format!("runtime-lock-{name}"));
     dir
 }
 
@@ -314,6 +312,8 @@ impl Session {
         vec![
             ("GSK_RENDERER", "cairo".into()),
             ("XDG_RUNTIME_DIR", path(dir.clone())),
+            // a picture loader killed midway leaves its file there
+            ("TMPDIR", path(short_dir::base().to_owned())),
             ("XDG_DATA_DIRS", "/usr/share".into()),
             ("XDG_DATA_HOME", path(dir.join("data"))),
             ("XDG_CONFIG_HOME", path(dir.join("config"))),

@@ -4,6 +4,9 @@
 //! is tried here on a real scene: it must show in the very next frame drawn, and go away in the
 //! next one after it is gone. The video card's own path (`tty.rs`) does not run in tests.
 
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 mod common;
 
 use std::{
@@ -536,7 +539,7 @@ fn the_picture_asked_while_the_window_would_be_on_the_plane_is_the_games_and_not
     assert_eq!(screen.verdict(), Ok(()));
 
     let path = dir("picture").join("shot.ppm");
-    screen.koema_comp.state.picture_asked = Some(path.clone());
+    screen.koema_comp.state.picture_asked = Some((path.clone(), None));
     assert_eq!(screen.verdict(), Err(Veto::Captured), "the frame it is asked in");
     assert_eq!(ppm_at(&path, 640, 360), [20, 200, 40], "the game, not black");
     assert_eq!(ppm_at(&path, 3, 3), [20, 200, 40]);
@@ -695,7 +698,7 @@ fn the_thumbnail_the_shell_asks_for_is_the_games_and_that_frame_is_not_direct() 
 #[test]
 fn a_screenshot_is_the_games_and_the_frame_it_is_taken_in_is_not_direct() {
     let mut screen = Screen::new();
-    let folder = std::env::temp_dir().join(format!("koema-comp-direct-{}-print", std::process::id()));
+    let folder = short_dir::base().join(format!("koema-comp-direct-{}-print", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     screen.koema_comp.state.screenshots.folder = Some(folder.clone());
     let _game = game(&mut screen.koema_comp);

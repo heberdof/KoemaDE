@@ -2,6 +2,9 @@
 //! `Xwayland` first in the `PATH`. A test binary of its own: it changes `PATH` and a limit for the
 //! whole process, which no other test may see.
 
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 mod common;
 
 #[allow(dead_code)]
@@ -40,8 +43,15 @@ fn children() -> Vec<(i32, std::path::PathBuf)> {
 #[test]
 fn without_xwayland_or_with_one_that_ends_at_once_koema_comp_goes_on_with_wayland_only() {
     assert_xwayland_installed();
-    let dir = std::env::temp_dir().join(format!("koema-comp-x11-missing-{}", std::process::id()));
+    let dir = short_dir::base().join(format!("koema-comp-x11-missing-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
+    // what removes that folder at the end
+    let own = children();
+    let children = || {
+        let mut now = children();
+        now.retain(|child| !own.contains(child));
+        now
+    };
     let mark = dir.join("ran");
     executable_file::write_executable(
         dir.join("Xwayland"),

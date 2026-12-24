@@ -1209,7 +1209,7 @@ mod tests {
     #[test]
     fn a_download_is_saved_from_another_disk_too() {
         use std::os::unix::fs::MetadataExt;
-        let here = std::env::temp_dir().join(format!("koema-loja-mover-{}", std::process::id()));
+        let here = crate::short_dir::base().join(format!("koema-loja-mover-{}", std::process::id()));
         std::fs::create_dir_all(&here).unwrap();
         let from = Path::new("/dev/shm").join(format!("koema-loja-mover-{}", std::process::id()));
         std::fs::write(&from, b"bytes").unwrap();

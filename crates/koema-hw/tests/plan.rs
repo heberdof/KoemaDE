@@ -1,5 +1,8 @@
 //! The plan for trees of devices written as `/sys` has them, and the program over one of them.
 
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 #[path = "../../koema-shell/tests/executable_file/mod.rs"]
 mod executable_file;
 
@@ -19,7 +22,7 @@ fn claimed(modalias: &str) -> bool {
 }
 
 fn root(name: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("koema-hw-{}-{name}", std::process::id()));
+    let root = short_dir::base().join(format!("koema-hw-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("bus/pci/devices")).unwrap();
     root

@@ -7,6 +7,8 @@
 //! address of its own (`private_sound`), never the user's sound.
 //! The shell's own stderr shows up in the output.
 
+mod short_dir;
+
 // the Painel's reader of the accessibility tree, by path, with this crate's private_bus inside it
 #[allow(dead_code)]
 #[path = "../../koema-painel/tests/seen/mod.rs"]
@@ -656,6 +658,8 @@ fn started_as_the_shell(
         args.push(format!("PATH={}:{path}", runtime_dir.join("bin").display()));
     }
     args.push(format!("XDG_RUNTIME_DIR={}", runtime_dir.display()));
+    // a picture loader killed midway leaves its file there
+    args.push(format!("TMPDIR={}", short_dir::base().display()));
     // Koema Comp's canal de consultas, as far as the Ilha asks it (which key `Mod` is): the session
     // is Koema's own, `Mod` is Super, and the Tiling's shortcut reads "Super+T" as it does there
     args.push(format!("KOEMA_COMP_SOCKET={}", session_socket(runtime_dir).display()));
@@ -766,9 +770,7 @@ fn with_the_alternador(runtime_dir: &std::path::Path) {
 }
 
 fn runtime_dir(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("runtime-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let dir = short_dir::folder(&format!("runtime-{name}"));
     // no Ilha unless a test puts one in: the areas and surfaces the tests from before it count
     island(&dir, "bar = []\n");
     dir
@@ -7492,6 +7494,49 @@ fn a_click_on_the_ilhas_volume_opens_its_painel_one_at_a_time_and_esc_and_a_seco
     });
 }
 
+/// The default output changes and the sound server hangs at once, for longer than libpulse waits for an
+/// answer (30 seconds). When it goes on, the Ilha and the Painel do volume show the new one, with no other
+/// change on the server.
+#[test]
+fn after_a_long_hang_of_the_server_the_ilha_and_the_painel_do_volume_are_right_by_themselves() {
+    let runtime_dir = runtime_dir("volume-trava");
+    let Some(sound) = private_sound::Sound::start("runtime-volume-trava", &["a", "b"]) else {
+        return;
+    };
+    pin(&runtime_dir, &[]);
+    island(&runtime_dir, "[[bar]]\nname = \"main\"\nright = [\"volume\"]\n");
+    let seen = Seen::start("shell-volume-trava");
+    let mut koema_comp = KoemaComp::new();
+    koema_comp.add_monitor("1", (1280, 720));
+    sound.pactl(&["set-sink-volume", "a", "60%"]);
+    let mut shell = real_shell(&runtime_dir, None, None, Some(&seen));
+    let widget = |volume: &str| {
+        island_window(&seen.screen(), "main", "headless-1")
+            .find("button", "Volume")
+            .filter(|button| seen.description(button) == volume)
+            .cloned()
+    };
+    let button = koema_comp.run_until(&mut shell, "a on the Ilha", |_, _| widget("Volume: 60%"));
+    seen.click(&button);
+    let slider = |output: &str| {
+        let painel = seen.screen().window("Volume do monitor headless-1");
+        painel.find("slider", output).map(|slider| seen.value(slider))
+    };
+    koema_comp.run_until(&mut shell, "a on the Painel", |_, _| {
+        (slider("Volume de a") == Some(60.0)).then_some(())
+    });
+    sound.change_and_freeze(shell.pid().expect("the shell runs"), "b", "30%");
+    let since = Instant::now();
+    koema_comp.run_until(&mut shell, "libpulse gives up", |_, _| {
+        (since.elapsed() > Duration::from_secs(32)).then_some(())
+    });
+    sound.thaw_pulse();
+    koema_comp.run_until(&mut shell, "b on the Ilha", |_, _| widget("Volume: 30%"));
+    koema_comp.run_until(&mut shell, "b on the Painel", |_, _| {
+        (slider("Volume de b") == Some(30.0)).then_some(())
+    });
+}
+
 /// The Painel do volume against a private sound server with two outputs, two microphones and
 /// three programs playing: it lists them, follows what changes outside (a program that starts or
 /// ends, a volume) at once, and what is done in it reaches the server: the mute button, a slider
@@ -11802,4 +11847,47 @@ fn the_volume_keys_move_the_device_a_player_holds_and_go_back_to_the_system_when
     press_until(&mut koema_comp, &mut shell, KEY_VOLUME_UP, || {
         indicator().says("Nenhuma saída de som")
     });
+}
+
+/// A GTK theme with nothing in it, chosen as the host's desktop chooses its own: what a theme
+/// that has no light version gives.
+fn empty_gtk_theme(runtime_dir: &std::path::Path) {
+    let theme = runtime_dir.join("data/themes/Vazio/gtk-4.0");
+    std::fs::create_dir_all(&theme).unwrap();
+    std::fs::write(theme.join("gtk.css"), "").unwrap();
+    let gtk = runtime_dir.join("config/gtk-4.0");
+    std::fs::create_dir_all(&gtk).unwrap();
+    std::fs::write(gtk.join("settings.ini"), "[Settings]\ngtk-theme-name=Vazio\n").unwrap();
+}
+
+/// The Temas of Koema colour the controls of GTK's own theme, which gives them their shape: the
+/// Shell keeps that theme whatever the desktop around it has chosen.
+#[test]
+fn the_controls_keep_their_size_under_a_gtk_theme_that_gives_them_none() {
+    let runtime_dir = runtime_dir("tema-gtk-vazio");
+    pin(&runtime_dir, &[]);
+    island(
+        &runtime_dir,
+        "[[bar]]\nname = \"main\"\ncenter = [\"quick_settings\"]\n",
+    );
+    empty_gtk_theme(&runtime_dir);
+    let sound =
+        private_sound::Sound::start("runtime-tema-gtk-vazio", &["saida"]).expect("a private sound server");
+    sound.pactl(&["set-sink-volume", "saida", "35%"]);
+    let seen = Seen::start("tema-gtk-vazio");
+    let mut koema_comp = KoemaComp::new();
+    koema_comp.add_monitor("1", (1280, 720));
+    let mut shell = real_shell(&runtime_dir, None, None, Some(&seen));
+    let button = koema_comp.run_until(&mut shell, "the Ilha's button", |_, _| {
+        island_window(&seen.screen(), "main", "headless-1")
+            .find("button", "Ajustes rápidos")
+            .cloned()
+    });
+    seen.click(&button);
+    koema_comp.run_until(&mut shell, "the Painel", |k, s| k.panel_with_the_keyboard(s));
+    // the volume's control keeps its size even when nothing of it is drawn: only a picture shows it
+    let switch = koema_comp.run_until(&mut shell, "a switch", |_, _| {
+        seen.place(seen.screen().all("switch").first()?)
+    });
+    assert!(switch.2 >= 44 && switch.3 >= 24, "a switch: {switch:?}");
 }

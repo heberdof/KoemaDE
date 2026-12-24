@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn what_is_older_than_thirty_days_leaves_the_cache() {
-        let dir = glib::mkdtemp("/tmp/koema-loja-prune-XXXXXX").unwrap();
+        let dir = glib::mkdtemp(crate::short_dir::base().join("prune-XXXXXX")).unwrap();
         let day = Duration::from_secs(24 * 3600);
         for (name, age) in [("new", day), ("edge", 29 * day), ("old", 31 * day)] {
             let file = std::fs::File::create(dir.join(name)).unwrap();

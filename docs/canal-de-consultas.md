@@ -178,12 +178,20 @@ Cada janela do usuário, na tela, numa Área de Trabalho escondida ou minimizada
 
 ### `picture`: desligada no padrão
 
-Grava o próximo quadro desenhado (o do primeiro monitor a desenhar) como imagem PPM no arquivo do `path`. A resposta vem logo; o arquivo aparece quando o quadro é desenhado, e um segundo pedido antes disso troca o caminho.
+Grava o próximo quadro desenhado como imagem PPM no arquivo do `path`: o do monitor de nome `output` (o `connector` da consulta `outputs`) ou, sem `output`, o do primeiro monitor a desenhar. A resposta vem logo; o arquivo aparece quando o quadro é desenhado, e um segundo pedido antes disso troca o caminho.
 
 ```
 → {"query":"picture","path":"/tmp/tela.ppm"}
 ← {"version":1,"ok":null}
+→ {"query":"picture","path":"/tmp/tela.ppm","output":"DP-1"}
+← {"version":1,"ok":{"output":"DP-1"}}
+→ {"query":"picture","path":"/tmp/tela.ppm","output":"DP-9"}
+← {"version":1,"error":"the \"output\" \"DP-9\" is not a monitor that is on with a picture of its own"}
 ```
+
+Se o monitor pedido não existe, está desligado ou espelha outro, a resposta é o erro e nada é gravado: a imagem de um espelho é a do monitor que ele repete. Se o monitor pedido sai ou passa a espelhar antes de desenhar o quadro, o pedido é esquecido. Com `output`, a resposta repete o nome do monitor; um Koema Comp antigo, que não conhece o `output`, responde `null` e grava o primeiro a desenhar.
+
+Enquanto o usuário está em outro TTY, nada é desenhado, e a resposta é `Koema Comp is away from its TTY and draws nothing`.
 
 É a única consulta que lê o que a tela mostra, e qualquer programa do usuário que abra o socket poderia pedi-la, sem aviso e sem o sinal de captura da Barra de Tarefas. Os protocolos de captura do Wayland, ao contrário, só chegam ao portal, e só depois de o usuário escolher o que compartilhar. Por isso ela vem desligada, e uma sessão iniciada sem a opção `--screen-pictures-for-all-apps` na linha de comando do Koema Comp responde
 

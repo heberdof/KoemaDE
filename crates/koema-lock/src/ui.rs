@@ -442,7 +442,7 @@ mod tests {
 
     #[test]
     fn a_photo_that_is_not_there_or_not_a_picture_is_the_default_avatar() {
-        let dir = std::env::temp_dir().join(format!("koema-lock-photo-{}", std::process::id()));
+        let dir = crate::short_dir::base().join(format!("koema-lock-photo-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let text = dir.join("not-a-picture");
         std::fs::write(&text, "no").unwrap();

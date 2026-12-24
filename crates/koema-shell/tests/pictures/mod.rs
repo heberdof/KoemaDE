@@ -1040,7 +1040,7 @@ fn pictures_of_the_calendar_painel_with_the_historico_in_both_temas() {
     let probe = bus.connect();
     let seen = Seen::start("fotos-historico");
     // the calendar of the other pictures, on the same Monday, in Portuguese
-    let data = std::env::temp_dir().join(format!("koema-fotos-historico-{}", std::process::id()));
+    let data = crate::short_dir::base().join(format!("koema-fotos-historico-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&data);
     std::fs::create_dir_all(data.join("koema")).unwrap();
     std::fs::write(data.join("koema/calendar.ics"), calendar::calendar()).unwrap();

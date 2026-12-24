@@ -7,7 +7,7 @@
 //! the same way by their Área de Trabalho, shown or hidden.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -22,7 +22,7 @@ use koema_config::koema_comp::{MonitorId, TilingLayout};
 use crate::{
     arrangement::monitor_id,
     focus::KeyboardFocusTarget,
-    state::{State, inside, rescaled, whole_inside},
+    state::{State, brought_into_view, inside, rescaled, whole_inside},
     tiling::{Area, front_in_sight},
     window::WindowElement,
 };
@@ -110,9 +110,9 @@ pub struct Workspace {
     pub(crate) minimized: Vec<(WindowElement, Point<i32, Logical>)>,
     /// What "mostrar a área de trabalho" minimised here, to bring back when it is asked again.
     pub(crate) shown_desktop: Option<ShownDesktop>,
-    /// The monitor it was on when that monitor went away: it goes back there when the
-    /// monitor comes back.
-    home: Option<Home>,
+    /// The monitors it was on when they went away, its own first and then those it was a guest
+    /// on: it goes back to whichever comes back, and from there still to those before it.
+    homes: Vec<Home>,
 }
 
 #[derive(Debug)]
@@ -120,8 +120,6 @@ struct Home {
     monitor: MonitorId,
     /// It was the one that monitor showed.
     shown: bool,
-    /// How big that monitor was.
-    size: Size<i32, Logical>,
     /// Where its floating windows were on that monitor.
     places: Vec<HomePlace>,
 }
@@ -132,7 +130,10 @@ struct Home {
 #[derive(Debug)]
 struct HomePlace {
     window: WindowElement,
+    /// Where the user had it there, and how big the monitor was then: a smaller size of it may
+    /// have brought the window inside before it went.
     place: Point<i32, Logical>,
+    size: Size<i32, Logical>,
     /// Where Koema Comp put it on the monitor it went to: elsewhere now, the user moved it.
     put: Point<i32, Logical>,
 }
@@ -184,14 +185,93 @@ fn fitted(
     }
 }
 
+/// The window's [`BroughtIn`], until the user moves it.
+#[derive(Default)]
+struct UserPlace(RefCell<Option<BroughtIn>>);
+
+impl UserPlace {
+    fn of(window: &WindowElement) -> &RefCell<Option<BroughtIn>> {
+        &window.user_data().get_or_insert(Self::default).0
+    }
+}
+
+/// A window that a smaller size of its monitor brought inside.
+#[derive(Clone)]
+struct BroughtIn {
+    /// Where the user had it, relative to the monitor, which one and how big it was.
+    place: Point<i32, Logical>,
+    on: (MonitorId, Size<i32, Logical>),
+    /// Where Koema Comp put it: elsewhere now, the user moved it.
+    put: Point<i32, Logical>,
+}
+
+impl BroughtIn {
+    /// Its monitor, now of size `to`, is not as big as when the user put it there.
+    fn is_smaller(&self, to: Size<i32, Logical>) -> bool {
+        to.w < self.on.1.w || to.h < self.on.1.h
+    }
+}
+
+/// Where a floating `window` of `size` at `location`, relative to its monitor, goes as that one changes
+/// from what it was, `from`, to size `to`, with `area` of it usable: the nearest place where it
+/// is whole, or its top left corner in sight, on a smaller one; and where the user had it once
+/// the monitor is as big as then.
+pub(crate) fn on_resized(
+    window: &WindowElement,
+    location: Point<i32, Logical>,
+    size: Size<i32, Logical>,
+    from: &(MonitorId, Size<i32, Logical>),
+    to: Size<i32, Logical>,
+    area: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    let kept = UserPlace::of(window);
+    let had = kept
+        .take()
+        .filter(|had| had.put == location && had.on.0 == from.0);
+    let had = had.unwrap_or_else(|| BroughtIn {
+        place: location,
+        on: from.clone(),
+        put: location,
+    });
+    let smaller = had.is_smaller(to);
+    let put = fitted(had.place, size, area, smaller);
+    // one that fits now may still have to make room for a bar that opens after
+    if smaller || put != had.place {
+        kept.replace(Some(BroughtIn { put, ..had }));
+    }
+    put
+}
+
+/// Koema Comp, not the user, moved `window` from `from` to `to` on `monitor`: what is kept of where
+/// it put it there follows.
+fn follow_move(
+    window: &WindowElement,
+    monitor: &MonitorId,
+    from: Point<i32, Logical>,
+    to: Point<i32, Logical>,
+) {
+    // back on its own monitor, it still makes room for the bars that open after
+    let came = &CameHome::of(window).0;
+    if let Some(back) = came.get().filter(|back| back.place == from) {
+        came.set(Some(BackAt { place: to, ..back }));
+    }
+    let brought = UserPlace::of(window);
+    if let Some(had) = brought.borrow_mut().as_mut()
+        && had.put == from
+        && had.on.0 == *monitor
+    {
+        had.put = to;
+    }
+}
+
 /// It is where the user put it, and not over its monitor nor in a layout.
-fn floats(window: &WindowElement) -> bool {
+pub(crate) fn floats(window: &WindowElement) -> bool {
     !window.is_maximized() && !window.is_fullscreen() && !window.is_tiled()
 }
 
 impl Workspace {
     fn is_from(&self, monitor: &MonitorId) -> bool {
-        self.home.as_ref().is_some_and(|home| &home.monitor == monitor)
+        self.homes.iter().any(|home| &home.monitor == monitor)
     }
 
     /// Moves its hidden and minimised windows from a monitor of size `from` to one of size
@@ -203,53 +283,106 @@ impl Workspace {
             *location = rescaled(window, *location, from, to);
             // a window wider than the new monitor keeps its centre but not its title bar there
             *location = inside(*location, window.geometry().size, area);
-            if let Some(home) = &mut self.home {
+            for home in &mut self.homes {
                 home.follow(window, before, *location);
             }
         }
     }
 
-    /// Its monitor went away: its windows' places there are kept, unless it came from another
-    /// one, to which it still goes back.
+    /// Its monitor changed from what it was, `from`, to size `to`: its hidden and minimised
+    /// windows that float go where [`on_resized`] says.
+    fn resized(
+        &mut self,
+        from: &(MonitorId, Size<i32, Logical>),
+        to: Size<i32, Logical>,
+        area: Rectangle<i32, Logical>,
+    ) {
+        let kept = self.hidden.iter_mut().chain(&mut self.minimized);
+        for (window, location) in kept.filter(|(w, _)| floats(w)) {
+            let before = *location;
+            *location = on_resized(window, before, window.geometry().size, from, to, area);
+            follow_move(window, &from.0, before, *location);
+            for home in &mut self.homes {
+                home.follow(window, before, *location);
+            }
+        }
+    }
+
+    /// Its monitor went away: its windows' places there are kept, for when it is back. One it
+    /// came from before still has it back too.
     fn leaves(&mut self, monitor: &MonitorId, size: Size<i32, Logical>, shown: bool) {
         // on the other monitor, the same place is not where it was put as its own came back
         for (window, _) in self.hidden.iter().chain(&self.minimized) {
             CameHome::of(window).0.set(None);
         }
-        if self.home.is_some() {
+        if self.is_from(monitor) {
             return;
         }
         let kept = self.hidden.iter().chain(&self.minimized);
-        let places = kept
-            .filter(|(w, _)| floats(w))
-            .map(|(window, location)| HomePlace {
+        let places = kept.filter(|(w, _)| floats(w)).map(|(window, location)| {
+            let kept = UserPlace::of(window).borrow();
+            let had = (kept.as_ref()).filter(|had| had.put == *location && had.on.0 == *monitor);
+            let (place, size) = had.map_or((*location, size), |had| (had.place, had.on.1));
+            HomePlace {
                 window: window.clone(),
-                place: *location,
+                place,
+                size,
                 put: *location,
-            });
-        self.home = Some(Home {
+            }
+        });
+        let home = Home {
             monitor: monitor.clone(),
             shown,
-            size,
             places: places.collect(),
-        });
+        };
+        self.homes.push(home);
     }
 
-    /// Moves its windows from a monitor of size `from` to its own, back now with size `to`: each
+    /// Moves its windows from a monitor of size `from` to one of size `to` that came in place of
+    /// theirs, whose bars open after this.
+    fn arrives(&mut self, from: Size<i32, Logical>, to: Size<i32, Logical>) {
+        self.rescale(from, to, Rectangle::from_size(to));
+        for (window, location) in self.hidden.iter().chain(&self.minimized) {
+            let place = *location;
+            CameHome::of(window).0.set(Some(BackAt { place, whole: None }));
+        }
+    }
+
+    /// Moves its windows from a monitor of size `from` to `monitor`, back now with size `to`: each
     /// to the place it had there, or the nearest one that fits. One the user moved meanwhile, or
     /// opened, goes as [`rescale`](Self::rescale) takes it.
-    fn comes_home(&mut self, from: Size<i32, Logical>, to: Size<i32, Logical>) {
+    fn comes_home(&mut self, monitor: &MonitorId, from: Size<i32, Logical>, to: Size<i32, Logical>) {
         self.rescale(from, to, Rectangle::from_size(to));
-        let Some(home) = self.home.take() else {
+        let Some(at) = self.homes.iter().position(|home| &home.monitor == monitor) else {
+            return;
+        };
+        // it was a guest on those after it
+        self.homes.truncate(at + 1);
+        let Some(home) = self.homes.pop() else {
             return;
         };
         let kept = self.hidden.iter_mut().chain(&mut self.minimized);
         for (window, location) in kept.filter(|(w, _)| floats(w)) {
             let place = (home.places.iter()).find(|kept| kept.window == *window && kept.put == *location);
-            let (place, size) = place.map_or((*location, from), |kept| (kept.place, home.size));
-            let whole = size != to;
-            let size = window.geometry().size;
-            *location = fitted(place, size, Rectangle::from_size(to), whole);
+            let (before, size) = (*location, window.geometry().size);
+            let area = Rectangle::from_size(to);
+            // what is kept is of the monitor it leaves
+            UserPlace::of(window).take();
+            *location = match place {
+                Some(kept) => {
+                    let on = (monitor.clone(), kept.size);
+                    on_resized(window, kept.place, size, &on, to, area)
+                }
+                // moved meanwhile: that is its place now
+                None => fitted(before, size, area, from != to),
+            };
+            let whole = match place {
+                Some(_) => (UserPlace::of(window).borrow().as_ref()).is_some_and(|had| had.is_smaller(to)),
+                None => from != to,
+            };
+            for older in &mut self.homes {
+                older.follow(window, before, *location);
+            }
             CameHome::of(window).0.set(Some(BackAt {
                 place: *location,
                 whole: whole.then_some(size),
@@ -441,6 +574,7 @@ impl State {
             return;
         };
         let origin = self.space.output_geometry(&to.0).unwrap().loc;
+        let area = self.usable_on(&to.0);
         let shown = self.is_shown(to);
         let source = &mut self.workspaces.get_mut(&from.0).unwrap().list[from.1];
         let minimized = source.minimized.iter().any(|(w, _)| w == window);
@@ -465,6 +599,9 @@ impl State {
         };
         for (member, mut location) in moved {
             location = rescaled(&member, location, before, after);
+            if from.0 != to.0 && floats(&member) {
+                location = brought_into_view(&member, location, area);
+            }
             let target = &mut self.workspaces.get_mut(&to.0).unwrap().list[to.1];
             if minimized {
                 target.minimized.push((member.clone(), location));
@@ -682,9 +819,11 @@ impl State {
             return;
         }
         let shown = |w: &Workspace, own: bool| {
-            w.home
-                .as_ref()
-                .is_some_and(|home| home.shown && (!own || home.monitor == monitor))
+            let home = match own {
+                true => w.homes.iter().find(|home| home.monitor == monitor),
+                false => w.homes.last(),
+            };
+            home.is_some_and(|home| home.shown)
         };
         let visible = coming
             .iter()
@@ -696,10 +835,9 @@ impl State {
             .into_iter()
             .map(|(mut workspace, from)| {
                 if workspace.is_from(&monitor) {
-                    workspace.comes_home(from, size);
+                    workspace.comes_home(&monitor, from, size);
                 } else {
-                    // its bars open after this
-                    workspace.rescale(from, size, Rectangle::from_size(size));
+                    workspace.arrives(from, size);
                 }
                 workspace
             })
@@ -718,10 +856,50 @@ impl State {
         from: Point<i32, Logical>,
         to: Point<i32, Logical>,
     ) {
-        if let Some(workspaces) = self.workspaces.get_mut(output)
-            && let Some(home) = &mut workspaces.list[workspaces.visible].home
-        {
-            home.follow(window, from, to);
+        follow_move(window, &monitor_id(output), from, to);
+        if let Some(workspaces) = self.workspaces.get_mut(output) {
+            for home in &mut workspaces.list[workspaces.visible].homes {
+                home.follow(window, from, to);
+            }
+        }
+    }
+
+    /// The monitor that brought `window` inside, if that put it at `location`, where it is.
+    pub(crate) fn brought_inside_on(
+        &self,
+        window: &WindowElement,
+        location: Point<i32, Logical>,
+    ) -> Option<Output> {
+        let kept = window.user_data().get::<UserPlace>()?.0.borrow();
+        let had = kept.as_ref()?;
+        let put_there = |output: &&Output| {
+            let monitor = self.space.output_geometry(output);
+            monitor.is_some_and(|monitor| monitor.loc + had.put == location) && monitor_id(output) == had.on.0
+        };
+        self.space.outputs().find(put_there).cloned()
+    }
+
+    /// `output` changed from what it was, `from`: its floating windows, shown or not, go where
+    /// [`on_resized`] says. `shown` is where those in sight were, relative to it.
+    pub(crate) fn follow_size(
+        &mut self,
+        output: &Output,
+        from: Size<i32, Logical>,
+        shown: &[(WindowElement, Point<i32, Logical>)],
+    ) {
+        let monitor = self.space.output_geometry(output).unwrap();
+        let (from, area) = ((monitor_id(output), from), self.usable_on(output));
+        for (window, was) in shown.iter().filter(|(w, _)| floats(w)) {
+            let to = on_resized(window, *was, window.geometry().size, &from, monitor.size, area);
+            if to != *was {
+                self.relocate_window(window, monitor.loc + to);
+                self.moved_with_monitor(window, output, *was, to);
+            }
+        }
+        if let Some(workspaces) = self.workspaces.get_mut(output) {
+            for workspace in &mut workspaces.list {
+                workspace.resized(&from, monitor.size, area);
+            }
         }
     }
 
@@ -748,11 +926,8 @@ impl State {
             let size = window.geometry().size;
             let at = fitted(location, size, self.usable_area(&output), whole == Some(size));
             if at != location {
-                CameHome::of(&window).0.set(Some(BackAt {
-                    place: at - origin,
-                    whole,
-                }));
                 self.relocate_window(&window, at);
+                self.moved_with_monitor(&window, &output, place, at - origin);
             }
         }
     }
@@ -800,9 +975,12 @@ impl State {
     }
 
     /// Takes the windows of `output`'s visible Área de Trabalho out of the space into it,
-    /// unfocused. `output` must still be in the space.
+    /// unfocused. Its active one is the one in use, or its front one while that is on another
+    /// monitor; with none in use, as after a click on the empty desktop, it has none. `output`
+    /// must still be in the space.
     pub(crate) fn hide_workspace(&mut self, output: &Output) {
-        let focused = self.focused_window();
+        let in_use = self.window_in_use();
+        let front = self.front_window_on(output);
         // deactivated while still in the space, so they are told
         self.focus_window(None, SERIAL_COUNTER.next_serial());
         let origin = self.space.output_geometry(output).unwrap().loc;
@@ -817,7 +995,8 @@ impl State {
         }
         let workspaces = self.workspaces.get_mut(output).unwrap();
         let workspace = &mut workspaces.list[workspaces.visible];
-        workspace.active = focused.filter(|f| windows.iter().any(|(w, _)| w == f));
+        let here = |window: &WindowElement| windows.iter().any(|(w, _)| w == window);
+        workspace.active = in_use.and_then(|w| if here(&w) { Some(w) } else { front });
         workspace.hidden = windows;
     }
 

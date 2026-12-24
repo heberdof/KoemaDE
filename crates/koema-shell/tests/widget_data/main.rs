@@ -4,6 +4,9 @@
 //!
 //! One module per widget, next to this file, all in this one test binary.
 
+#[path = "../short_dir/mod.rs"]
+mod short_dir;
+
 #[path = "../first_in_path/mod.rs"]
 mod first_in_path;
 

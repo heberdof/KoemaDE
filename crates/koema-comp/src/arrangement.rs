@@ -180,11 +180,6 @@ impl State {
         self.arrangement_in_force().ok()??.monitor(&monitor_id(output))
     }
 
-    /// The file turns `output`'s monitor off: it is there only until the glue takes it out.
-    pub(crate) fn turned_off(&self, output: &Output) -> bool {
-        !self.window_mode && self.arranged(output).is_some_and(|monitor| !monitor.enabled)
-    }
-
     /// The monitor `output` shows the picture of, if the file's arrangement for the set plugged
     /// in now says it mirrors one. Never in the window mode, whose monitors are slices of a
     /// window. The source may not be lit yet; see [`mirror_source`](Self::mirror_source).
@@ -347,7 +342,7 @@ impl State {
 
     /// Lays the monitors out and scales them as the file and the set plugged in now say.
     pub(crate) fn apply_arrangement(&mut self) {
-        let focused = self.active_window();
+        let in_use = self.in_use();
         let mirrors_changed = self.sync_mirrors();
         let owners = self.window_owners();
         self.arrange_outputs(owners);
@@ -356,7 +351,7 @@ impl State {
         // the layouts' rectangles are in the space, where the monitors moved
         self.arrange_tiled();
         if mirrors_changed {
-            self.settle_focus_and_pointer(focused);
+            self.settle_focus_and_pointer(in_use);
         }
         self.arrangement_changed = true;
     }

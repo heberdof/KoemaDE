@@ -3,6 +3,8 @@
 //! here reads `DBUS_*_BUS_ADDRESS`: no PackageKit and no notification service of the machine that
 //! runs the tests is ever asked, and nothing is ever updated.
 
+mod short_dir;
+
 #[allow(dead_code)]
 mod private_bus;
 #[allow(dead_code)]
@@ -224,7 +226,7 @@ fn without_packagekit_there_is_nothing() {
 #[test]
 fn with_the_key_off_in_shell_toml_packagekit_is_never_asked() {
     in_own_context(|context| {
-        let dir = std::env::temp_dir().join(format!("koema-aviso-chave-{}", std::process::id()));
+        let dir = short_dir::base().join(format!("koema-aviso-chave-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let system = Bus::start("updates-notice-system-off");
         let pk = Packagekit::start(&system.address, two());
@@ -318,7 +320,7 @@ fn the_click_on_the_notice_opens_the_painel_on_the_page() {
 #[test]
 fn what_was_told_of_is_not_told_again_after_a_new_login() {
     in_own_context(|context| {
-        let dir = std::env::temp_dir().join(format!("koema-aviso-memoria-{}", std::process::id()));
+        let dir = short_dir::base().join(format!("koema-aviso-memoria-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let memory = dir.join("koema/atualizacoes-avisadas");
         let system = Bus::start("updates-notice-system-memory");

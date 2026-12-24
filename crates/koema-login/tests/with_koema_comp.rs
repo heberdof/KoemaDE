@@ -6,15 +6,15 @@
 //! logind is a fake on the test's own system bus. The Painel's `seen` and the shell's private
 //! buses are the ones those tests use.
 
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 use std::{
     collections::{HashMap, VecDeque},
     io::Write as _,
     os::{
         fd::OwnedFd,
-        unix::{
-            fs::DirBuilderExt,
-            net::{UnixListener, UnixStream},
-        },
+        unix::net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
@@ -436,9 +436,7 @@ struct Session {
 
 /// `name` that no other test uses: each run empties the folder of its name first.
 fn runtime_dir(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("runtime-login-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let dir = short_dir::folder(&format!("runtime-login-{name}"));
     dir
 }
 
@@ -620,6 +618,8 @@ fn start_login(koema_comp: &mut KoemaComp, runtime_dir: &Path, greetd: &Path, se
     args.push("WAYLAND_SOCKET=0".to_owned());
     args.push("GSK_RENDERER=cairo".to_owned());
     args.push(format!("XDG_RUNTIME_DIR={}", runtime_dir.display()));
+    // a picture loader killed midway leaves its file there
+    args.push(format!("TMPDIR={}", short_dir::base().display()));
     args.push(format!("GREETD_SOCK={}", greetd.display()));
     // never the user's session bus, nor the machine's system bus: the test's own, which has the
     // fake logind

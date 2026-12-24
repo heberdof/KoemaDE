@@ -1,6 +1,8 @@
 //! The Aviso of a print job that ended: what the watch tells of, against a fake CUPS on
 //! a private socket, and the Aviso itself on a private session bus. Never the machine's CUPS.
 
+mod short_dir;
+
 #[allow(dead_code)]
 mod private_bus;
 #[allow(dead_code)]
@@ -29,9 +31,7 @@ fn setup(
     std::sync::Arc<std::sync::Mutex<private_cups::World>>,
     PathBuf,
 ) {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = short_dir::folder(name);
     let socket = dir.join("cups.sock");
     let world = private_cups::start(&socket);
     (Watch::new(Client::new(&socket, "ana")), world, socket)

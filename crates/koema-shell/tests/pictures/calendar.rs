@@ -522,7 +522,7 @@ fn pictures_of_the_painel_do_calendario() {
     // `escuro-plumagem-clara` and the like: one Tema over one Plumagem alone
     let only_tema = std::env::var("KOEMA_TEMA").ok();
     // a folder of its own for the files of the pictures, with no home in the paths the pictures show
-    let files = std::env::temp_dir().join(format!("koema-fotos-calendario-{}", std::process::id()));
+    let files = crate::short_dir::base().join(format!("koema-fotos-calendario-{}", std::process::id()));
     for scene in SCENES.iter().filter(|scene| {
         only.as_deref()
             .is_none_or(|only| only.split(',').any(|name| name == scene.name))
@@ -771,7 +771,7 @@ fn pictures_of_the_painel_do_calendario() {
 fn pictures_of_the_calendar_widget_and_the_clock_tooltip() {
     let Some(mut camera) = Camera::new() else { return };
     let wallpapers = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("wallpapers");
-    let files = std::env::temp_dir().join(format!("koema-fotos-calendario-dica-{}", std::process::id()));
+    let files = crate::short_dir::base().join(format!("koema-fotos-calendario-dica-{}", std::process::id()));
     for (case, file) in [
         ("com-evento", calendar as fn() -> String),
         ("sem-evento", nothing),
@@ -882,7 +882,7 @@ fn pictures_of_the_calendar_widget_and_the_clock_tooltip() {
 fn pictures_of_the_reminder_that_stays_until_it_is_dismissed() {
     let Some(mut camera) = Camera::new() else { return };
     let wallpapers = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("wallpapers");
-    let files = std::env::temp_dir().join(format!("koema-fotos-lembrete-fica-{}", std::process::id()));
+    let files = crate::short_dir::base().join(format!("koema-fotos-lembrete-fica-{}", std::process::id()));
     let runtime_dir = runtime_dir("fotos-calendario-lembrete-fica");
     pin(&runtime_dir, &[]);
     island(
@@ -1003,7 +1003,7 @@ fn pictures_of_the_reminder_that_stays_until_it_is_dismissed() {
 fn pictures_of_the_reminder_aviso() {
     let Some(mut camera) = Camera::new() else { return };
     let wallpapers = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("wallpapers");
-    let files = std::env::temp_dir().join(format!("koema-fotos-lembrete-{}", std::process::id()));
+    let files = crate::short_dir::base().join(format!("koema-fotos-lembrete-{}", std::process::id()));
     let runtime_dir = runtime_dir("fotos-calendario-lembrete");
     pin(&runtime_dir, &[]);
     island(

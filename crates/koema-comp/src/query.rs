@@ -112,14 +112,9 @@ pub fn answer_from(state: &mut State, request: &[u8], painel: bool) -> Vec<u8> {
             Some("picture") if !state.screen_pictures_for_all_apps => {
                 json!({"version": VERSION, "error": PICTURE_OFF})
             }
-            // the next frame drawn, of the first monitor to draw one, saved at "path" as a PPM
-            Some("picture") => match request.get("path").and_then(Value::as_str) {
-                Some(path) => {
-                    state.picture_asked = Some(path.into());
-                    state.redraw_queued = true;
-                    json!({"version": VERSION, "ok": Value::Null})
-                }
-                None => json!({"version": VERSION, "error": "the picture query has no \"path\""}),
+            Some("picture") => match ask_picture(state, &request) {
+                Ok(ok) => json!({"version": VERSION, "ok": ok}),
+                Err(error) => json!({"version": VERSION, "error": error}),
             },
             Some(query) => match ask(state, query) {
                 Some(ok) => json!({"version": VERSION, "ok": ok}),
@@ -644,6 +639,32 @@ fn ask(state: &mut State, query: &str) -> Option<Value> {
         }),
         _ => return None,
     })
+}
+
+/// The next frame drawn, of the monitor named in "output" or else of the first one to draw, will be
+/// saved at "path" as a PPM. The reply names the monitor asked for, which one that does not know
+/// "output" would not.
+fn ask_picture(state: &mut State, request: &Value) -> Result<Value, String> {
+    if state.away {
+        return Err("Koema Comp is away from its TTY and draws nothing".into());
+    }
+    let path = (request.get("path").and_then(Value::as_str)).ok_or("the picture query has no \"path\"")?;
+    let output = match request.get("output") {
+        None => None,
+        Some(name) => {
+            // a mirror only repeats its source's picture
+            let mut lit = state.space.outputs();
+            let output = lit.find(|output| name.as_str() == Some(&output.name()));
+            Some(output.ok_or_else(|| {
+                format!("the \"output\" {name} is not a monitor that is on with a picture of its own")
+            })?)
+        }
+    };
+    let name = output.map(|output| output.name());
+    let reply = name.as_ref().map(|name| json!({"output": name}));
+    state.picture_asked = Some((path.into(), name));
+    state.redraw_queued = true;
+    Ok(reply.into())
 }
 
 /// Every monitor plugged in, on or off, with the modes it offers and where it is.

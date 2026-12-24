@@ -5,8 +5,11 @@
 //! configuration, caches and data are the test's: nothing of this machine's (its catalogue, its
 //! pacman, its PackageKit, its home) is read, and nothing is installed.
 
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 use std::{
-    os::{fd::OwnedFd, unix::{fs::DirBuilderExt, net::UnixStream}},
+    os::{fd::OwnedFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
@@ -448,9 +451,7 @@ pub struct World {
 }
 
 fn runtime_dir(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("runtime-loja-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let dir = short_dir::folder(&format!("runtime-loja-{name}"));
     dir
 }
 
@@ -619,6 +620,8 @@ fn start_loja(koema_comp: &mut KoemaComp, runtime_dir: &Path, catalog: &Path, ca
     for (name, value) in [
         ("WAYLAND_SOCKET", "0".to_owned()),
         ("XDG_RUNTIME_DIR", runtime_dir.display().to_string()),
+        // a picture loader killed midway leaves its file there
+        ("TMPDIR", short_dir::base().display().to_string()),
         // an address that leads nowhere: never the user's session bus
         ("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}", runtime_dir.join("no-bus").display())),
         // nor the machine's system bus: this folder's, which the test starts

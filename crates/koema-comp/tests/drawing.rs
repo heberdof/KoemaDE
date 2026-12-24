@@ -1,6 +1,9 @@
 //! "Koema Comp sem tela" with "imagem renderizada": the compositor's own element list drawn by
 //! Mesa's software EGL device, like tests/blur.rs; redraw only on change and frame callbacks.
 
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 mod common;
 
 use std::{
@@ -1555,7 +1558,7 @@ fn the_picture_query_saves_the_next_frame_drawn() {
     // `--screen-pictures-for-all-apps`
     koema_comp.state.screen_pictures_for_all_apps = true;
     let _app = koema_comp.open_app(300, 200);
-    let path = std::env::temp_dir().join(format!("koema-comp-picture-{}.ppm", std::process::id()));
+    let path = short_dir::base().join(format!("koema-comp-picture-{}.ppm", std::process::id()));
     let request = serde_json::json!({"query": "picture", "path": path}).to_string();
     let reply = koema_comp::query::answer(&mut koema_comp.state, request.as_bytes());
     assert!(String::from_utf8_lossy(&reply).contains("\"ok\""));
@@ -1575,6 +1578,76 @@ fn the_picture_query_saves_the_next_frame_drawn() {
     assert!(saved[header.len()..] == rgb[..], "the same pixels as the frame");
 }
 
+/// With a monitor asked for, its next frame is the one saved, whichever draws first.
+#[test]
+fn the_picture_query_saves_the_monitor_asked_for() {
+    let mut koema_comp = Headless::new();
+    koema_comp.state.screen_pictures_for_all_apps = true;
+    let first = koema_comp.output.clone();
+    let second = koema_comp.add_output((1920, 1080));
+    let path = short_dir::base().join(format!("koema-comp-picture-of-{}.ppm", std::process::id()));
+    let ask = |koema_comp: &mut Headless, output: serde_json::Value| -> serde_json::Value {
+        let request = serde_json::json!({"query": "picture", "path": path, "output": output}).to_string();
+        let reply = koema_comp::query::answer(&mut koema_comp.state, request.as_bytes());
+        serde_json::from_slice(&reply).unwrap()
+    };
+    let mut renderer = software_renderer();
+    let mut effects = [BackgroundEffects::default(), BackgroundEffects::default()];
+    let mut draw = |koema_comp: &mut Headless, output: &Output| {
+        let effects = &mut effects[usize::from(*output == second)];
+        render_output(koema_comp, output, effects, &mut renderer);
+    };
+    for (asked, other, size) in [(&first, &second, "1280 720"), (&second, &first, "1920 1080")] {
+        let reply = ask(&mut koema_comp, asked.name().into());
+        assert_eq!(
+            reply["ok"],
+            serde_json::json!({"output": asked.name()}),
+            "{reply}"
+        );
+        assert!(
+            koema_comp.state.redraw_queued_on(asked),
+            "it draws though nothing changed"
+        );
+        draw(&mut koema_comp, other);
+        assert!(!path.exists(), "not the other's");
+        draw(&mut koema_comp, asked);
+        let saved = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(saved.starts_with(format!("P6\n{size}\n255\n").as_bytes()));
+    }
+
+    for wrong in ["nenhum".into(), serde_json::json!(1)] {
+        let reply = ask(&mut koema_comp, wrong);
+        assert!(reply["error"].as_str().unwrap().contains("output"), "{reply}");
+        draw(&mut koema_comp, &first);
+        draw(&mut koema_comp, &second);
+        assert!(!path.exists(), "nothing is saved");
+    }
+
+    // one that goes before its frame takes the request with it, and is off to the next
+    let name = second.name();
+    ask(&mut koema_comp, name.clone().into());
+    koema_comp.state.remove_output(&second);
+    assert!(koema_comp.state.picture_asked.is_none());
+    let reply = ask(&mut koema_comp, name.into());
+    assert!(reply["error"].as_str().unwrap().contains("output"), "{reply}");
+}
+
+/// Away from its TTY Koema Comp draws nothing: a picture would come late, once it is back.
+#[test]
+fn the_picture_query_is_refused_while_koema_comp_is_away_from_its_tty() {
+    let mut koema_comp = Headless::new();
+    koema_comp.state.screen_pictures_for_all_apps = true;
+    let request = br#"{"query":"picture","path":"/nenhuma/foto.ppm"}"#;
+    for away in [true, false] {
+        koema_comp.state.away = away;
+        let reply = koema_comp::query::answer(&mut koema_comp.state, request);
+        let reply: serde_json::Value = serde_json::from_slice(&reply).unwrap();
+        assert_eq!(reply.get("error").is_some(), away, "{reply}");
+        assert_eq!(koema_comp.state.picture_asked.is_none(), away);
+    }
+}
+
 /// Any program of the user can open the socket, so a session started without
 /// `--screen-pictures-for-all-apps` (every installed one) refuses the `picture` query, says how
 /// to turn it on, and writes nothing.
@@ -1582,7 +1655,7 @@ fn the_picture_query_saves_the_next_frame_drawn() {
 fn the_picture_query_is_refused_unless_koema_comp_was_started_with_its_option() {
     let mut koema_comp = Headless::new();
     let _app = koema_comp.open_app(300, 200);
-    let path = std::env::temp_dir().join(format!("koema-comp-picture-off-{}.ppm", std::process::id()));
+    let path = short_dir::base().join(format!("koema-comp-picture-off-{}.ppm", std::process::id()));
     let request = serde_json::json!({"query": "picture", "path": path}).to_string();
     let reply = koema_comp::query::answer(&mut koema_comp.state, request.as_bytes());
     let reply: serde_json::Value = serde_json::from_slice(&reply).unwrap();

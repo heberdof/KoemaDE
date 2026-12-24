@@ -2,6 +2,10 @@
 //! device with no driver, with what each one needs. `koema-hw instalar` installs it; `koema-hw
 //! conferir` checks that the next boot has it.
 
+#[cfg(test)]
+#[path = "../../koema-shell/tests/short_dir/mod.rs"]
+mod short_dir;
+
 use std::{
     path::Path,
     process::{Command, ExitCode, Stdio},
@@ -194,7 +198,7 @@ mod tests {
     /// A program that is only in the `PATH` is not started, one of `/usr/bin` is.
     #[test]
     fn what_runs_as_root_is_never_looked_for_in_the_path() {
-        let dir = std::env::temp_dir().join(format!("koema-hw-path-{}", std::process::id()));
+        let dir = crate::short_dir::base().join(format!("koema-hw-path-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         super::executable_file::write_executable(dir.join("koema-hw-fake"), "#!/bin/sh\necho ran\n");
         // SAFETY: the only test of this program; no other thread reads the environment

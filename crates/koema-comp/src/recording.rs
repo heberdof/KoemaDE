@@ -1008,7 +1008,7 @@ mod tests {
 
     #[test]
     fn a_leftover_of_a_dead_koema_comp_is_finished_into_an_mp4_and_a_fresh_one_is_left_alone() {
-        let root = std::env::temp_dir().join(format!("koema-comp-leftover-{}", std::process::id()));
+        let root = crate::short_dir::base().join(format!("koema-comp-leftover-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let folder = root.join("Gravações de tela");
         std::fs::create_dir_all(&folder).unwrap();
@@ -1035,7 +1035,7 @@ mod tests {
 
     #[test]
     fn the_videos_folder_is_the_one_user_dirs_names_else_videos() {
-        let root = std::env::temp_dir().join(format!("koema-comp-videos-{}", std::process::id()));
+        let root = crate::short_dir::base().join(format!("koema-comp-videos-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (home, config) = (root.join("home"), root.join("config"));
         std::fs::create_dir_all(&config).unwrap();

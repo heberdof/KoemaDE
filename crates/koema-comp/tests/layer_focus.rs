@@ -800,3 +800,56 @@ fn a_monitor_plugged_or_unplugged_while_a_panel_is_open_leaves_the_keyboard_to_i
     assert_eq!(app.client.events.keyboard_focus.as_ref(), Some(&app.surface));
     assert_eq!(app.client.events.keys, vec![KEY_B]);
 }
+
+/// Locks the session and unlocks it with `behind` done meanwhile; the monitors are off, so that no
+/// frame is waited for.
+fn locked_while(koema_comp: &mut Headless, shell: &mut TestClient, behind: impl Fn()) {
+    koema_comp.state.power_off_monitors().unwrap();
+    let mut screen = koema_comp.lock_session();
+    behind();
+    koema_comp.roundtrip(shell);
+    screen.lock.unlock_and_destroy();
+    koema_comp.roundtrip(&mut screen.client);
+    koema_comp.roundtrip(shell);
+}
+
+/// The bar itself asks for no keyboard.
+#[test]
+fn a_menu_of_the_bar_still_open_has_the_keyboard_again_at_the_unlock() {
+    let mut koema_comp = Headless::new();
+    let (mut app, mut shell, seat, bar, serial) = bar_and_window_under_its_menu(&mut koema_comp);
+    let menu = open_menu(
+        &mut koema_comp,
+        &mut shell,
+        &bar,
+        &seat,
+        serial,
+        BUTTON,
+        MENU_SIZE,
+    );
+    locked_while(&mut koema_comp, &mut shell, || ());
+    assert_eq!(shell.events.popups_done, 0, "still open");
+    assert_eq!(shell.events.keyboard_focus.as_ref(), Some(&menu.surface));
+
+    menu.destroy();
+    koema_comp.roundtrip(&mut shell);
+    koema_comp.sync(&mut [&mut app]);
+    assert_eq!(app.client.events.keyboard_focus.as_ref(), Some(&app.surface));
+}
+
+#[test]
+fn a_panel_gone_behind_the_lock_with_its_surface_kept_leaves_the_keyboard_to_the_window() {
+    let mut koema_comp = Headless::new();
+    let mut app = koema_comp.open_app(400, 300);
+    let (mut shell, _seat) = connect_shell(&mut koema_comp);
+    let panel = open_panel(
+        &mut koema_comp,
+        &mut shell,
+        Layer::Top,
+        KeyboardInteractivity::OnDemand,
+    );
+    assert_eq!(shell.events.keyboard_focus.as_ref(), Some(&panel.surface));
+    locked_while(&mut koema_comp, &mut shell, || panel.layer.destroy());
+    koema_comp.sync(&mut [&mut app]);
+    assert_eq!(app.client.events.keyboard_focus.as_ref(), Some(&app.surface));
+}
