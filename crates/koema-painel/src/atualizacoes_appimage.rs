@@ -7,6 +7,7 @@
 //! old file, the new one is used from the next opening), keeps the old file until the new one has
 //! opened once, and says the forges' limits in its own words ("tente de novo às 15:40").
 
+use koema_shell::accessibility::icon_follows_text;
 use std::{cell::{Cell, RefCell}, rc::Rc};
 
 use gettextrs::{gettext, ngettext};
@@ -244,7 +245,7 @@ impl AppImages {
                 let line = service::item(Some("application-x-executable-symbolic"), &row.name, &row.origin);
                 if let (Some(image), Some(file)) = (&line.icon, &row.icon) {
                     image.set_from_file(Some(file));
-                    image.set_pixel_size(28);
+                    icon_follows_text(image, "pixel-size", 28);
                 }
                 let mut notes = vec![(details, false)];
                 if row.running {

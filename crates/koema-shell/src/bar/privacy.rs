@@ -6,8 +6,9 @@
 //! is not shown twice: see [`Privacies::covers`].
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::{Rc, Weak},
+    time::Duration,
 };
 
 use gtk4::{self as gtk, gdk, glib, prelude::*};
@@ -28,6 +29,23 @@ use crate::{
 mod camera;
 mod content;
 
+/// Calls `end` after `time`, counted in fifths: time in which the Shell itself does not run (a machine
+/// that has too much to do, a Shell that is held) counts for one of them at most, since what is waited
+/// for could not be heard then.
+fn countdown(time: Duration, end: impl FnOnce() + 'static) -> glib::SourceId {
+    let (mut left, mut end) = (5, Some(end));
+    glib::timeout_add_local(time / left, move || {
+        left -= 1;
+        if left > 0 {
+            return glib::ControlFlow::Continue;
+        }
+        if let Some(end) = end.take() {
+            end();
+        }
+        glib::ControlFlow::Break
+    })
+}
+
 /// What shows `Uses` on a Painel, until the Painel goes.
 type Content = Rc<dyn Fn(&Uses)>;
 
@@ -38,8 +56,14 @@ struct Inner {
     koema_comp: Option<Rc<KoemaComp>>,
     /// What the sound server says is recording; `None` while it cannot be read.
     microphone: RefCell<Option<Vec<privacy::Who>>>,
+    /// Whether that is certain: no sound server answered for [`camera::PATIENCE`].
+    microphone_lost: Cell<bool>,
+    /// The end of that time, while it is waited for.
+    silence: RefCell<Option<glib::SourceId>>,
     /// What PipeWire's graph says uses a camera; `None` while it cannot be read.
     camera: RefCell<Option<Vec<privacy::Who>>>,
+    /// Why that is `None`, once it is certain that the camera cannot be seen.
+    camera_lost: Cell<Option<privacy::Lost>>,
     /// All of it as of the last change.
     uses: RefCell<Uses>,
     /// The Widgets on the Ilha, each with the monitor of its bar.
@@ -80,13 +104,17 @@ impl Privacies {
             Inner {
                 koema_comp: koema_comp.clone(),
                 microphone: RefCell::default(),
+                microphone_lost: Cell::default(),
+                silence: RefCell::default(),
                 camera: RefCell::default(),
+                camera_lost: Cell::default(),
                 uses: RefCell::default(),
                 views: RefCell::default(),
                 contents: RefCell::default(),
                 signs: RefCell::default(),
-                cameras: camera::Cameras::new(move |programs| {
+                cameras: camera::Cameras::new(move |programs, lost| {
                     if let Some(inner) = on_camera.upgrade() {
+                        inner.camera_lost.set(lost);
                         *inner.camera.borrow_mut() = programs;
                         Privacies(inner).refresh();
                     }
@@ -98,21 +126,69 @@ impl Privacies {
         let weak = Rc::downgrade(&privacies.0);
         volumes.follow_mixer(&privacies.0._anchor, move |mixer| {
             if let Some(inner) = weak.upgrade() {
+                let privacies = Privacies(inner);
                 // a server that does not answer says nothing of who records
-                let seen = mixer.server == Some(true);
-                *inner.microphone.borrow_mut() = seen.then(|| privacy::microphone(&mixer.recorders));
-                Privacies(inner).refresh();
+                match mixer.server {
+                    // it was waited for already
+                    _ if mixer.silent => privacies.lose_microphone(),
+                    Some(true) => privacies.heard(privacy::microphone(&mixer.recorders)),
+                    _ => privacies.silence(),
+                }
             }
         });
         if let Some(koema_comp) = &koema_comp {
             let weak = Rc::downgrade(&privacies.0);
             koema_comp.on_dispatch(move |changed| {
                 if let (true, Some(inner)) = (changed, weak.upgrade()) {
-                    Privacies(inner).refresh();
+                    let privacies = Privacies(inner);
+                    privacies.0.cameras.lock(privacies.locked());
+                    privacies.refresh();
                 }
             });
         }
         privacies
+    }
+
+    /// The sound server answers: `programs` use the microphone.
+    fn heard(&self, programs: Vec<privacy::Who>) {
+        self.end_silence();
+        self.0.microphone_lost.set(false);
+        *self.0.microphone.borrow_mut() = Some(programs);
+        self.refresh();
+    }
+
+    /// The sound server does not answer: what was last known stands for as long as the camera's does,
+    /// since a server that comes back soon (or the start of a session) is no news.
+    fn silence(&self) {
+        if self.0.microphone_lost.get() || self.0.silence.borrow().is_some() {
+            return;
+        }
+        let weak = Rc::downgrade(&self.0);
+        let end = countdown(camera::PATIENCE, move || {
+            if let Some(inner) = weak.upgrade() {
+                inner.silence.take();
+                Privacies(inner).lose_microphone();
+            }
+        });
+        *self.0.silence.borrow_mut() = Some(end);
+    }
+
+    fn end_silence(&self) {
+        if let Some(silence) = self.0.silence.take() {
+            silence.remove();
+        }
+    }
+
+    /// It is certain that the microphone cannot be seen.
+    fn lose_microphone(&self) {
+        self.end_silence();
+        self.0.microphone_lost.set(true);
+        *self.0.microphone.borrow_mut() = None;
+        self.refresh();
+    }
+
+    fn locked(&self) -> bool {
+        (self.0.koema_comp.as_ref()).is_some_and(|koema_comp| koema_comp.received.borrow().session_locked)
     }
 
     /// Everything the three sources tell, as it is now.
@@ -147,6 +223,8 @@ impl Privacies {
             camera: self.0.camera.borrow().clone(),
             // Koema Comp says it when it is there to say it
             screen: (self.0.koema_comp.as_ref()).map(|koema_comp| koema_comp.received.borrow().sharing),
+            camera_lost: self.0.camera_lost.get(),
+            microphone_lost: self.0.microphone_lost.get(),
         };
         let before = self.0.uses.replace(now.clone());
         if now == before {
@@ -172,17 +250,15 @@ impl Privacies {
         // focus, which the screen reader does not hear of from the toolkit; without the Widget the
         // person asked for no such word. Locked, the one at the lock screen may be anybody, and the
         // room hears the reader: nothing is said.
-        let locked = (self.0.koema_comp.as_ref())
-            .is_some_and(|koema_comp| koema_comp.received.borrow().session_locked);
         let began = now.started(&before);
-        if on_screen && !began.is_empty() && !locked {
+        if on_screen && !began.is_empty() && !self.locked() {
             accessibility::say(&began);
         }
         self.notify_signs();
     }
 
-    /// A new Widget for the Ilha's bar on `monitor`: it shows what is in use, and is gone from the
-    /// Ilha while nothing is. A click opens the Painel below it.
+    /// A new Widget for the Ilha's bar on `monitor`: it shows what is in use, or cannot be
+    /// seen, and is gone from the Ilha while there is neither. A click opens the Painel below it.
     pub fn view(&self, monitor: &gdk::Monitor, panels: &Panels) -> gtk::Button {
         let button = view::island_privacy(&self.uses());
         let (privacies, panels) = (self.clone(), panels.clone());

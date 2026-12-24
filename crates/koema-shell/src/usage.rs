@@ -22,7 +22,7 @@ pub const INTERVAL: Duration = Duration::from_secs(2);
 pub const MIN_INTERVAL: Duration = Duration::from_millis(50);
 
 /// The sampling interval for what the environment says in milliseconds (`KOEMA_USAGE_INTERVAL_MS`,
-/// which only a test or whoever starts the Shell sets): [`INTERVAL`] when it says nothing or not a
+/// read only in the tests' build): [`INTERVAL`] when it says nothing or not a
 /// number, and never under [`MIN_INTERVAL`].
 pub fn interval_from(milliseconds: Option<&str>) -> Duration {
     milliseconds

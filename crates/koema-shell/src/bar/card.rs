@@ -9,9 +9,6 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 /// How long the card stays after the change: the fade in and out are in this.
 const STAYS: Duration = Duration::from_millis(1300);
-/// The milliseconds a test gives the card to hold it on the screen longer than it stays: what it
-/// reads from the screen is then still there when a loaded machine reads it, late.
-const STAYS_ENV: &str = "KOEMA_TILING_CARD_MS";
 /// How long it takes to go: the Regra de movimento's normal time.
 const FADE: Duration = koema_config::movement::NORMAL;
 /// Between the card and the monitor's bottom edge, as the indicator of the keys has it.
@@ -38,11 +35,11 @@ pub struct Card {
     shown: Rc<RefCell<Shown>>,
 }
 
-/// [`STAYS`], or what [`STAYS_ENV`] says.
+/// [`STAYS`], or the milliseconds a test gives the card to hold it on the screen longer than it
+/// stays: what it reads from the screen is then still there when a loaded machine reads it, late.
 fn stays() -> Duration {
-    let wanted = std::env::var(STAYS_ENV)
-        .ok()
-        .and_then(|millis| millis.parse().ok());
+    let wanted = koema_shell::test_var!("KOEMA_TILING_CARD_MS")
+        .and_then(|millis| millis.to_str()?.parse().ok());
     wanted.map_or(STAYS, Duration::from_millis)
 }
 

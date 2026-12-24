@@ -44,7 +44,7 @@ mod screensaver;
 pub mod recording;
 pub mod screenshot;
 pub mod shell;
-mod shortcuts;
+pub mod shortcuts;
 pub mod spawn;
 mod state;
 mod switcher;

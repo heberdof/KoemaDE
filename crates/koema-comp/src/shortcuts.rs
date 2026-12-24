@@ -2,12 +2,15 @@
 //! default unless the file says otherwise, and the user's own), matched before a key reaches the
 //! focused app.
 
-use std::{ffi::OsString, process::Command};
+use std::{ffi::OsString, path::PathBuf, process::Command};
 
 use gettextrs::gettext;
 use gio::prelude::*;
 pub use koema_config::shortcuts::Modifier;
-use koema_config::shortcuts::{Action, Bound, Keys};
+use koema_config::{
+    own_program::own_program,
+    shortcuts::{Action, Bound, Keys},
+};
 use smithay::{
     backend::input::{InputTime, KeyState},
     input::keyboard::{FilterResult, Keycode, Keysym, KeysymHandle, ModifiersState},
@@ -406,16 +409,10 @@ impl State {
         spawn_app(first, "TerminalEmulator");
     }
 
-    /// Opens the Painel on the list of shortcuts: the one beside Koema Comp's executable, as
-    /// [`crate::shell::runs_painel`] knows it, else the `koema-painel` of the `PATH`.
+    /// Opens the Painel on the list of shortcuts.
     fn show_shortcuts(&self) {
-        let beside = (std::env::current_exe().ok())
-            .map(|exe| exe.with_file_name("koema-painel"))
-            .filter(|painel| painel.is_file());
-        let program = beside.map_or("koema-painel".into(), |painel| {
-            painel.to_string_lossy().into_owned()
-        });
-        spawn(&program, vec!["--pagina".into(), "shortcuts".into()]);
+        let (painel, arguments) = shortcuts_list();
+        spawn(&painel.to_string_lossy(), arguments);
     }
 
     /// Starts the browser of the file, or else the system's browser for web pages.
@@ -462,6 +459,14 @@ fn spawn_app(app: Option<gio::AppInfo>, name: &str) {
             gettext("Koema Comp: o comando do aplicativo {app} não pôde ser lido").replace("{app}", name)
         ),
     }
+}
+
+/// The Painel on the list of shortcuts, as [`own_program`] finds it.
+pub fn shortcuts_list() -> (PathBuf, Vec<OsString>) {
+    (
+        own_program("koema-painel"),
+        vec!["--pagina".into(), "shortcuts".into()],
+    )
 }
 
 /// Starts `program` with `args`, and reaps it when it ends.

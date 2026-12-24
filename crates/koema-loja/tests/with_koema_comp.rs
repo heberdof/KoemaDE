@@ -648,7 +648,8 @@ fn start_loja(koema_comp: &mut KoemaComp, runtime_dir: &Path, catalog: &Path, ca
         ("KOEMA_LOJA_AUR_AJUDANTE", runtime_dir.join("bin/aur-ajudante").display().to_string()),
         ("KOEMA_LOJA_AUR_PACMAN", runtime_dir.join("bin/aur-pacman").display().to_string()),
         ("KOEMA_LOJA_MODULOS", runtime_dir.join("modules").display().to_string()),
-        // the stub of the Painel comes first: no test starts the machine's
+        // the stubs of the Painel and of what opens an AppImage: no test starts the machine's
+        ("KOEMA_PROGRAMS", runtime_dir.join("bin").display().to_string()),
         ("PATH", format!("{}:{}", runtime_dir.join("bin").display(), std::env::var("PATH").unwrap_or_default())),
     ] {
         args.push(format!("{name}={value}"));

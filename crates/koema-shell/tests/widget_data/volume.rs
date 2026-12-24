@@ -290,6 +290,7 @@ fn listed(name: &str, description: &str, default: bool) -> koema_shell::volume::
 fn the_painel_shows_the_servers_default_output_and_input_as_the_one_in_use() {
     let mixer = Mixer {
         server: Some(true),
+        silent: false,
         outputs: vec![listed("a", "Alto-falantes", false), listed("b", "Fones", true)],
         inputs: vec![listed("m", "Microfone interno", true)],
         apps: vec![],

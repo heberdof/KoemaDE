@@ -2,6 +2,8 @@
 //! the way back, and the launcher. The "apps" are harmless scripts the test writes.
 
 mod common;
+#[path = "../../koema-shell/tests/executable_file/mod.rs"]
+mod executable_file;
 // a made-up AccountsService on the test's own bus: the launcher is told which one to ask
 #[allow(dead_code)]
 #[path = "../../koema-shell/tests/private_bus/mod.rs"]
@@ -20,6 +22,13 @@ use koema_appimage::{Error, Forge, Origin, launch, propose_origin};
 use serde_json::json;
 
 fn quiet(_: u64, _: Option<u64>) {}
+
+/// The program at `path` again, as a file this process never had open for writing, so that it can
+/// be run at once: see [`executable_file`].
+fn rewrite(path: &std::path::Path, content: &[u8]) {
+    fs::remove_file(path).unwrap();
+    executable_file::write_executable(path, content);
+}
 
 fn why(e: &Error) -> String {
     format!("{e:?}")
@@ -549,6 +558,8 @@ fn with_previous(name: &str, v2_body: &str) -> (World, String) {
         .update_with(&w.store, &id, &quiet, &w.cancel, &reader(None), None)
         .unwrap();
     assert!(w.store.record(&id).unwrap().previous.is_some());
+    // the update wrote it in this process, and the caller runs it
+    rewrite(&w.store.folder(&id).join("app.AppImage"), &app("v2", v2_body));
     (w, id)
 }
 
@@ -557,7 +568,7 @@ fn the_launcher_runs_the_app_with_its_arguments_when_there_is_no_previous() {
     let (w, id, _) = setup("launch-plain");
     let out = w.dir.join("args");
     let script = app("v1", &format!("echo \"$@\" > '{}'", out.display()));
-    fs::write(w.store.folder(&id).join("app.AppImage"), &script).unwrap();
+    rewrite(&w.store.folder(&id).join("app.AppImage"), &script);
     let status = Command::new(env!("CARGO_BIN_EXE_koema-appimage-abrir"))
         .env_clear()
         .env("XDG_DATA_HOME", w.dir.join("data"))
@@ -780,7 +791,7 @@ fn the_launcher_refuses_an_installed_app_to_an_account_with_a_parental_control()
     let (w, id, _) = setup("launch-parental");
     let marker = w.dir.join("started");
     let script = app("v1", &format!("echo started > '{}'", marker.display()));
-    fs::write(w.store.folder(&id).join("app.AppImage"), &script).unwrap();
+    rewrite(&w.store.folder(&id).join("app.AppImage"), &script);
     let uid = fs::metadata("/proc/self").unwrap().uid();
     let bus = private_bus::Bus::start("launch-parental");
     let icons = w.dir.join("icons");

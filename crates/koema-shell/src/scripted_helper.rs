@@ -1,4 +1,5 @@
-//! A stand-in for polkit's helper, chosen only by `KOEMA_POLKIT_HELPER=<file>`, which the tests
+//! A stand-in for polkit's helper, compiled only in the tests' build (`test-server`) and chosen only
+//! by `KOEMA_POLKIT_HELPER=<file>`, which the tests
 //! of the password window set so that none of them reaches this machine's PAM (a wrong password
 //! typed there would count toward `pam_faillock` on a real account).
 //!

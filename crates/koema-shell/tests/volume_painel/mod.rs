@@ -107,28 +107,45 @@ impl Session {
     /// The Painel's size at every turn of Koema Comp from `act` on, until it has stood still for a
     /// whole second: each size it had, with how long after `act` began it first had it. The second
     /// is long for a transition of 167 ms on purpose: a shell that stalls on a loaded machine
-    /// would have to stall that long to end this in the middle of one.
-    fn sizes_after(&mut self, act: impl FnOnce(&Seen, &private_sound::Sound)) -> Vec<(Duration, (i32, i32))> {
+    /// would have to stall that long to end this in the middle of one. `act` (a click through the
+    /// accessibility tree) is run in a thread of its own while Koema Comp keeps turning: made by
+    /// the thread that runs Koema Comp it would wait for a shell that waits for Koema Comp, and
+    /// the transition would be over before the first turn after it.
+    fn sizes_after(
+        &mut self,
+        act: impl FnOnce(&Seen, &private_sound::Sound) + Send,
+    ) -> Vec<(Duration, (i32, i32))> {
         let rest = Duration::from_secs(1);
         let mut seen = vec![(Duration::ZERO, self.size())];
         let started = Instant::now();
         let mut changed = started;
-        act(&self.seen, &self.sound);
-        loop {
-            self.koema_comp.turn(&mut self.shell);
-            if let Some(panel) = self.koema_comp.panels(&self.shell).pop() {
-                let size = (panel.geometry.size.w, panel.geometry.size.h);
-                if seen.last().map(|(_, last)| *last) != Some(size) {
-                    seen.push((started.elapsed(), size));
-                    changed = Instant::now();
+        let Self {
+            shell,
+            koema_comp,
+            seen: tree,
+            sound,
+            ..
+        } = self;
+        thread::scope(|scope| {
+            let acting = scope.spawn(|| act(tree, sound));
+            loop {
+                koema_comp.turn(shell);
+                if let Some(panel) = koema_comp.panels(shell).pop() {
+                    let size = (panel.geometry.size.w, panel.geometry.size.h);
+                    if seen.last().map(|(_, last)| *last) != Some(size) {
+                        seen.push((started.elapsed(), size));
+                        changed = Instant::now();
+                    }
                 }
+                if acting.is_finished() && seen.len() > 1 && changed.elapsed() > rest {
+                    break;
+                }
+                assert!(started.elapsed() < TIMEOUT, "the Painel never changed: {seen:?}");
+                thread::sleep(Duration::from_millis(5)); // pacing only
             }
-            if seen.len() > 1 && changed.elapsed() > rest {
-                return seen;
-            }
-            assert!(started.elapsed() < TIMEOUT, "the Painel never changed: {seen:?}");
-            thread::sleep(Duration::from_millis(5)); // pacing only
-        }
+            acting.join().unwrap();
+        });
+        seen
     }
 }
 

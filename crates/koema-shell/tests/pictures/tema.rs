@@ -12,6 +12,7 @@ use std::{
 };
 
 use super::*;
+use super::die_with_parent::SpawnTied as _;
 use koema_config::koema_comp::Level;
 
 /// Big enough for the Painel (1120 x 700) and two windows beside it.
@@ -93,7 +94,7 @@ fn painel_on(
         .arg(page)
         .arg(runtime_dir.join("painel.log"))
         .stdin(Stdio::from(OwnedFd::from(client_end)))
-        .spawn()
+        .spawn_tied()
         .unwrap();
     Painel(child)
 }

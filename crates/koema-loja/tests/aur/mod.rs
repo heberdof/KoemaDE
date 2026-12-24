@@ -106,8 +106,7 @@ fn pacman_of_the_tests() -> String {
     static PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     PATH.get_or_init(|| {
         let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("pacman-dos-testes-{}", std::process::id()));
-        std::fs::write(&path, "#!/bin/sh\ncase \"$3\" in bash|coreutils|libaurfoo|htop|git) exit 0;; esac\nexit 1\n").unwrap();
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        crate::executable_file::write_executable(&path, "#!/bin/sh\ncase \"$3\" in bash|coreutils|libaurfoo|htop|git) exit 0;; esac\nexit 1\n");
         path.display().to_string()
     })
     .clone()
@@ -123,7 +122,6 @@ pub fn pacman_dir(name: &str) -> std::path::PathBuf {
 }
 
 pub fn pacman_env(name: &str, list: &[private_packagekit::Package], provides: &[(&str, &[&str])]) -> Vec<(&'static str, String)> {
-    use std::os::unix::fs::PermissionsExt;
     let dir = pacman_dir(name);
     let stage = dir.join("stage");
     let _ = std::fs::remove_dir_all(&dir);
@@ -152,8 +150,7 @@ pub fn pacman_env(name: &str, list: &[private_packagekit::Package], provides: &[
     assert!(packed.success());
     let script = "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$@\" >> \"$d/log\"\ncase \"$1\" in\n-T) shift; [ \"$1\" = -- ] && shift; rc=0\n  for a in \"$@\"; do n=${a%%[<>=]*}; grep -qx -- \"$n\" \"$d/installed\" || { echo \"$a\"; rc=127; }; done; exit $rc;;\n-Sp) for a in \"$@\"; do :; done; n=${a%%[<>=]*}\n  p=$(grep \"^$n \" \"$d/picks\" | cut -d' ' -f2); [ -n \"$p\" ] && { echo \"$p\"; exit 0; }\n  grep -qx -- \"$n\" \"$d/names\" && { echo \"$n\"; exit 0; }; exit 1;;\n--repo-list) echo extra; exit 0;;\nesac\nexit 1\n";
     for program in ["pacman", "pacman-conf"] {
-        std::fs::write(dir.join(program), script).unwrap();
-        std::fs::set_permissions(dir.join(program), std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::executable_file::write_executable(dir.join(program), script);
     }
     vec![("KOEMA_LOJA_PACMAN_DIR", dir.display().to_string()), ("KOEMA_LOJA_PACMAN_SYNC", dir.join("sync").display().to_string())]
 }
@@ -609,10 +606,13 @@ fn a_recipe_that_needs_the_internet_to_build_has_it_only_after_a_yes() {
 #[test]
 #[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn cancelar_works_in_each_step_and_nothing_stays_behind() {
+    // a sleep nobody else on the machine has: it marks the processes of this run's builds
+    let nap = format!("300.{}", std::process::id());
+    let (prepare, build) = (format!("prepare() {{ sleep {nap}; }}"), format!("build() {{ sleep {nap}; }}"));
     // (what the recipe does, what the line says while it does it)
     let cases = [
-        ("prepare", "prepare() { sleep 300; }", "Baixando e preparando os arquivos"),
-        ("build", "build() { sleep 300; }", "Montando toyaur neste computador"),
+        ("prepare", prepare.as_str(), "Baixando e preparando os arquivos"),
+        ("build", build.as_str(), "Montando toyaur neste computador"),
         ("install", "", "Esperando a senha de administrador"),
         // the password was given and the files are being checked: no signal of ours reaches root's process
         ("checking", "", "Esperando a senha de administrador"),
@@ -650,9 +650,10 @@ fn cancelar_works_in_each_step_and_nothing_stays_behind() {
         // the password window was asked for in the last two steps only, and pacman never ran
         assert_eq!(helper_calls(&world).len(), usize::from(asks), "{step}");
         assert!(!running(&world), "{step}");
-        // no process of the build is left running
+        // no process of the build is left running; all of /proc, since one that stays has lost its parent
+        let cmdline = format!("sleep\0{nap}\0").into_bytes();
         assert!(!std::fs::read_dir("/proc").unwrap().flatten().any(|e| std::fs::read(e.path().join("cmdline"))
-            .is_ok_and(|c| String::from_utf8_lossy(&c).contains("sleep\0300"))), "{step}: a build process is still running");
+            .is_ok_and(|c| c == cmdline)), "{step}: a build process is still running");
     }
 }
 

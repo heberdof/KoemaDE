@@ -5,7 +5,7 @@
 //! in the service, nothing is written to `~/.config/koema/` (ADR 0008).
 //!
 //! `KOEMA_PASSWD` is the test seam of the password: the program the page runs instead of
-//! `/usr/bin/passwd`. The tests always set it to a fake. The automatic login has two more:
+//! `/usr/bin/passwd`, read only in the tests' build. The tests always set it to a fake. The automatic login has two more:
 //! `KOEMA_GREETD_CONFIG`, the file read instead of `/etc/greetd/koemaos.toml`, and
 //! `KOEMA_AUTOLOGIN_HELPER`, the program run (with `on <user>` or `off`, no `pkexec`) instead of
 //! `pkexec /usr/lib/koema/koema-painel-autologin`. The tests always set both.
@@ -31,17 +31,18 @@ pub fn page() -> Page {
     }
 }
 
-/// The program that changes the password: `/usr/bin/passwd`, or the one `KOEMA_PASSWD` names.
+/// The program that changes the password: `/usr/bin/passwd`, or the one `KOEMA_PASSWD` names in the tests' build.
 pub fn passwd_program() -> OsString {
-    std::env::var_os("KOEMA_PASSWD").unwrap_or_else(|| koema_shell::accounts::passwd::PASSWD.into())
+    koema_shell::test_var!("KOEMA_PASSWD").unwrap_or_else(|| koema_shell::accounts::passwd::PASSWD.into())
 }
 
 /// The root helper `pkexec` runs for the automatic login (package `koema-painel`).
 pub const AUTOLOGIN_HELPER: &str = "/usr/lib/koema/koema-painel-autologin";
 
-/// greetd's file for the KoemaOS: `/etc/greetd/koemaos.toml`, or the one `KOEMA_GREETD_CONFIG` names.
+/// greetd's file for the KoemaOS: `/etc/greetd/koemaos.toml`, or the one `KOEMA_GREETD_CONFIG` names
+/// in the tests' build.
 pub fn greetd_file() -> PathBuf {
-    std::env::var_os("KOEMA_GREETD_CONFIG").map_or_else(|| koema_autologin::GREETD_FILE.into(), PathBuf::from)
+    koema_shell::test_var!("KOEMA_GREETD_CONFIG").map_or_else(|| koema_autologin::GREETD_FILE.into(), PathBuf::from)
 }
 
 /// What the automatic login is now.
@@ -68,14 +69,14 @@ pub fn autologin_command(action: &koema_autologin::Action) -> Command {
         koema_autologin::Action::On(user) => vec!["on", user],
         koema_autologin::Action::Off => vec!["off"],
     };
-    match std::env::var_os("KOEMA_AUTOLOGIN_HELPER") {
+    match koema_shell::test_var!("KOEMA_AUTOLOGIN_HELPER") {
         Some(helper) => {
             let mut command = Command::new(helper);
             command.args(words);
             command
         }
         None => {
-            let mut command = Command::new("pkexec");
+            let mut command = Command::new(koema_shell::polkit::PKEXEC);
             command.arg(AUTOLOGIN_HELPER).args(words);
             command
         }

@@ -152,10 +152,25 @@ fn scoped(limits: &Limits) -> Result<Command, Error> {
     Ok(c)
 }
 
-/// The kills for lack of memory the kernel has counted (its own and those of any cgroup).
-fn oom_kills() -> u64 {
-    let vmstat = fs::read_to_string("/proc/vmstat").unwrap_or_default();
-    vmstat.lines().find_map(|l| l.strip_prefix("oom_kill ")?.trim().parse().ok()).unwrap_or(0)
+/// The `memory.events` of the scope `pid` was moved into. `None` while it is still in this
+/// process's own group, and where there is no cgroup v2.
+fn scope_events(pid: u32) -> Option<PathBuf> {
+    // the tests' build lets a test give the count
+    #[cfg(feature = "test-server")]
+    if let Some(path) = std::env::var_os("KOEMA_OOM_EVENTS") {
+        return Some(path.into());
+    }
+    let group = |who: &str| {
+        let text = fs::read_to_string(format!("/proc/{who}/cgroup")).ok()?;
+        text.lines().find_map(|l| l.strip_prefix("0::/").map(str::to_owned))
+    };
+    let theirs = group(&pid.to_string())?;
+    (group("self")? != theirs).then(|| Path::new("/sys/fs/cgroup").join(theirs).join("memory.events"))
+}
+
+/// The kills for lack of memory counted in that group, and in none other of the machine.
+fn oom_kills(events: &Path) -> Option<u64> {
+    fs::read_to_string(events).ok()?.lines().find_map(|l| l.strip_prefix("oom_kill ")?.trim().parse().ok())
 }
 
 fn command(job: &Job, limits: &Limits) -> Result<Command, Error> {
@@ -251,7 +266,6 @@ pub(crate) fn run(
     if !probe.is_ok_and(|s| s.success()) {
         return Err(Error::NoMemoryLimit);
     }
-    let killed_before = oom_kills();
     let mut cmd = command(job, limits)?;
     cmd.stdin(Stdio::null())
         .stdout(Stdio::from(writer.try_clone().map_err(|e| Error::io(gettextrs::gettext("preparar a saída da montagem"), e))?))
@@ -295,7 +309,11 @@ pub(crate) fn run(
     let start = Instant::now();
     let mut last_disk = Instant::now();
     let mut stop = None;
+    // the scope's counter goes away with its last process: it is read while the job runs
+    let (mut events, mut killed) = (None, 0);
     let status = loop {
+        events = events.or_else(|| scope_events(child.id()));
+        killed = events.as_deref().and_then(oom_kills).unwrap_or(killed);
         while let Ok(line) = lines.try_recv() {
             on_line(&line);
         }
@@ -335,8 +353,9 @@ pub(crate) fn run(
     }
     let tail: Vec<u8> = tail.lock().unwrap().iter().copied().collect();
     let status = status.ok_or(Error::NoTool("bwrap"))?;
-    // a kill that was not ours, or one the kernel counted while the step failed
-    if !status.success() && (status.signal() == Some(9) || oom_kills() > killed_before) {
+    // a kill that was not ours (the kernel takes the whole scope at once, `OOMPolicy=kill`), or one
+    // counted in the scope while the step failed. Where there is no counter, only the former.
+    if !status.success() && (status.signal() == Some(9) || killed > 0) {
         return Err(Error::OutOfMemory);
     }
     Ok(Outcome { code: status.code(), signal: status.signal(), tail: visible_bytes(&tail) })

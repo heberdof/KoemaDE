@@ -1,7 +1,7 @@
 // Portions derived from Smithay's smallvil example (MIT, Copyright (c) 2017 Victor Berger and Victoria Brekenfeld); see LICENSES/MIT-smithay.txt
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     ffi::OsString,
     sync::{Arc, atomic::AtomicBool},
@@ -61,15 +61,16 @@ use smithay::{
     xwayland::X11Wm,
 };
 
-use koema_config::koema_comp::KoemaComp;
+use koema_config::koema_comp::{KoemaComp, MonitorId};
 
 use crate::{
     animation::Clock,
+    arrangement::monitor_id,
     cursor::Cursor,
     focus::KeyboardFocusTarget,
-    frame,
+    frame::{self, pending_title_bar_height},
     handlers::{compositor, xdg_shell},
-    tiling::front_in_sight,
+    tiling::{Area, front_in_sight},
     window::WindowElement,
     workspaces::{Workspace, Workspaces},
     xwayland::XWaylandProcess,
@@ -98,11 +99,17 @@ pub type EarlyImport = Box<dyn FnMut(&WlSurface)>;
 /// Where a window was, relative to its monitor's origin, and how big its content was before it
 /// was maximised or put in tela cheia: what it goes back to when it is neither any more.
 #[derive(Default)]
-struct FloatingGeometry(RefCell<Option<Rectangle<i32, Logical>>>);
+struct FloatingGeometry(RefCell<Option<Floated>>);
+
+pub(crate) struct Floated {
+    geometry: Rectangle<i32, Logical>,
+    /// The monitor it was on and how big that was; `None` with no monitor.
+    on: Option<(MonitorId, Size<i32, Logical>)>,
+}
 
 /// Where `window` was on its monitor and its content size before it was maximised, put in tela
-/// cheia or taken by a layout, to go back to; kept no longer.
-pub(crate) fn floating_geometry(window: &WindowElement) -> Option<Rectangle<i32, Logical>> {
+/// cheia or taken by a layout; kept no longer. See [`State::floating_place`].
+pub(crate) fn take_floating_geometry(window: &WindowElement) -> Option<Floated> {
     let saved = window.user_data().get::<FloatingGeometry>()?;
     saved.0.take()
 }
@@ -418,6 +425,32 @@ pub(crate) fn whole_inside(
         fit(location.y, area.loc.y, area.size.h, size.h),
     ));
     inside(whole, size, area)
+}
+
+/// Where [`rescaled`] put a window, before it was rounded to whole pixels.
+#[derive(Default)]
+struct ExactPlace(Cell<Option<Point<f64, Logical>>>);
+
+/// `location` of `window`, relative to a monitor of size `from`, on one of size `to`: its centre
+/// at the same relative place. A window still where this put it goes on from the exact place, not
+/// from the pixel it was rounded to, so that going to another monitor and back moves it nowhere.
+pub(crate) fn rescaled(
+    window: &WindowElement,
+    location: Point<i32, Logical>,
+    from: Size<i32, Logical>,
+    to: Size<i32, Logical>,
+) -> Point<i32, Logical> {
+    let kept = &window.user_data().get_or_insert(ExactPlace::default).0;
+    // one the user put on that same pixel since is less than a pixel off
+    let exact = kept.get().filter(|exact| exact.to_i32_round() == location);
+    let half = window.geometry().size.to_f64().downscale(2.0).to_point();
+    let centre = exact.unwrap_or(location.to_f64()) + half;
+    let there = Point::from((
+        centre.x * f64::from(to.w) / f64::from(from.w.max(1)),
+        centre.y * f64::from(to.h) / f64::from(from.h.max(1)),
+    ));
+    kept.set(Some(there - half));
+    (there - half).to_i32_round()
 }
 
 /// How much of a window, across and down, a monitor's edge leaves in sight at least.
@@ -877,8 +910,13 @@ impl State {
     /// coordinates: where maximised windows go.
     pub fn usable_area(&self, output: &Output) -> Rectangle<i32, Logical> {
         let geometry = self.space.output_geometry(output).unwrap();
-        let zone = layer_map_for_output(output).non_exclusive_zone();
+        let zone = self.usable_on(output);
         Rectangle::new(geometry.loc + zone.loc, zone.size)
+    }
+
+    /// The [`usable_area`](Self::usable_area) of `output`, relative to it.
+    pub(crate) fn usable_on(&self, output: &Output) -> Rectangle<i32, Logical> {
+        layer_map_for_output(output).non_exclusive_zone()
     }
 
     /// Offers apps linux-dmabuf with the formats `renderer` can import, as a mode's glue does
@@ -943,6 +981,7 @@ impl State {
         output.change_current_state(Some(mode), Some(transform), None, None);
         output.set_preferred(mode);
         let focused = self.active_window();
+        let had_monitor = self.space.outputs().next().is_some();
         // out of the layout until the file says it is not a mirror
         self.mirrors.push(output.clone());
         self.sync_mirrors();
@@ -951,6 +990,8 @@ impl State {
         self.check_arrangement();
         // the layouts' rectangles are in the space, where the monitors moved
         self.arrange_tiled();
+        // with no monitor no window had it: the one its Área de Trabalho gave it to keeps it
+        let focused = focused.or_else(|| self.active_window().filter(|_| !had_monitor));
         self.settle_focus_and_pointer(focused);
         output
     }
@@ -1127,13 +1168,15 @@ impl State {
 
     /// Lays the monitors out where the file's arrangement for the set plugged in now puts them,
     /// or else side by side in the order of their names, so that one plugged in again comes
-    /// back to its place. The windows of a monitor that moves move along with it (`owners`,
-    /// from [`window_owners`](Self::window_owners)).
+    /// back to its place. One the file gives no place goes right of those before it, and one it
+    /// turns off right of all, until the glue takes it out: over another, the windows of one
+    /// would count as the other's. The windows of a monitor that moves move along with it
+    /// (`owners`, from [`window_owners`](Self::window_owners)).
     // shortcut: plain string order ("DP-10" before "DP-2", "eDP-1" after "HDMI-A-1") for a set the
     // file does not know; the Painel de Configurações writes an arrangement for it
     pub(crate) fn arrange_outputs(&mut self, owners: Vec<(WindowElement, Output, Point<i32, Logical>)>) {
         let mut outputs: Vec<Output> = self.space.outputs().cloned().collect();
-        outputs.sort_by_key(|output| output.name());
+        outputs.sort_by_key(|output| (self.turned_off(output), output.name()));
         let mut x = 0;
         for output in outputs {
             let location = self.configured_location(&output).unwrap_or_else(|| (x, 0).into());
@@ -1141,7 +1184,7 @@ impl State {
                 output.change_current_state(None, None, None, Some(location));
             }
             self.space.map_output(&output, location);
-            x += self.space.output_geometry(&output).unwrap().size.w;
+            x = x.max(location.x + self.space.output_geometry(&output).unwrap().size.w);
         }
         for (window, output, origin) in owners {
             if let (Some(geometry), Some(location)) = (
@@ -1283,13 +1326,8 @@ impl State {
         let Some(geometry) = self.space.element_geometry(window) else {
             return;
         };
-        let relative = geometry.loc + geometry.size.downscale(2) - from.loc;
-        let centre = to.loc
-            + Point::from((
-                relative.x * to.size.w / from.size.w,
-                relative.y * to.size.h / from.size.h,
-            ));
-        self.move_centre_to(window, centre);
+        let there = rescaled(window, geometry.loc - from.loc, from.size, to.size);
+        self.relocate_window(window, to.loc + there);
     }
 
     /// Moves a floating `window` the least that puts it inside the usable area of its monitor,
@@ -1368,22 +1406,30 @@ impl State {
             return;
         };
         let owners = self.window_owners();
-        let on_it: Vec<WindowElement> = owners
+        let on_it: Vec<(WindowElement, Point<i32, Logical>)> = owners
             .iter()
             .filter(|(_, owner, _)| owner == output)
-            .map(|(window, ..)| window.clone())
+            .filter_map(|(window, ..)| {
+                let location = self.space.element_location(window)?;
+                Some((window.clone(), location - before.loc))
+            })
             .collect();
         change(output);
         self.arrange_outputs(owners);
         let after = self.space.output_geometry(output).unwrap();
-        for window in on_it {
-            if self.output_of(&window).as_ref() != Some(output) {
-                self.carry(&window, before, after);
+        for (window, _) in &on_it {
+            if self.output_of(window).as_ref() != Some(output) {
+                self.carry(window, before, after);
             }
         }
         layer_map_for_output(output).arrange();
         self.fit_maximized_windows();
         self.keep_windows_in_view(output);
+        for (window, was) in on_it {
+            if let Some(location) = self.space.element_location(&window) {
+                self.moved_with_monitor(&window, output, was, location - after.loc);
+            }
+        }
     }
 
     /// Puts every maximised window over the usable area of its monitor again, and every
@@ -1391,6 +1437,7 @@ impl State {
     /// away, or the monitor is resized.
     pub fn fit_maximized_windows(&mut self) {
         self.reopen_under_strips();
+        self.make_room_for_bars();
         // first, so one maximised or in tela cheia from a Pilha has lost its tab bar
         self.arrange_tiled();
         let fitted: Vec<WindowElement> = self
@@ -1460,13 +1507,11 @@ impl State {
         if window.is_maximized() || window.is_fullscreen() || window.is_tiled() {
             return;
         }
-        let location = match self.space.element_location(window) {
+        let (location, output) = match self.space.element_location(window) {
             Some(location) => {
-                let origin = self
-                    .output_of(window)
-                    .and_then(|output| self.space.output_geometry(&output))
-                    .map_or_else(Point::default, |geometry| geometry.loc);
-                location - origin
+                let output = self.output_of(window);
+                let geometry = output.as_ref().and_then(|o| self.space.output_geometry(o));
+                (location - geometry.unwrap_or_default().loc, output)
             }
             // a minimised one, or one hidden with its Área de Trabalho, is kept at its place on
             // its monitor
@@ -1477,16 +1522,63 @@ impl State {
                 let Some((_, location)) = kept.find(|(w, _)| w == window) else {
                     return;
                 };
-                *location
+                (*location, self.kept_in(window).map(|((output, _), _)| output))
             }
         };
+        let on = output.and_then(|output| self.monitor_and_size(&output));
         // an X11 app is held to the size last asked of it, which it may not have drawn yet
         let size = window.x11_surface().map_or_else(
             || window.0.geometry().size,
             |surface| surface.last_configure().size,
         );
         let saved = window.user_data().get_or_insert(FloatingGeometry::default);
-        *saved.0.borrow_mut() = Some(Rectangle::new(location, size));
+        *saved.0.borrow_mut() = Some(Floated {
+            geometry: Rectangle::new(location, size),
+            on,
+        });
+    }
+
+    fn monitor_and_size(&self, output: &Output) -> Option<(MonitorId, Size<i32, Logical>)> {
+        Some((monitor_id(output), self.space.output_geometry(output)?.size))
+    }
+
+    /// Where `window` goes to float again on `output`, relative to it, and its content size:
+    /// what [`remember_floating_geometry`](Self::remember_floating_geometry) kept, which is kept
+    /// no longer. That place was on another monitor, or on this one with another size: then the
+    /// nearest one where it is whole in the usable area.
+    fn floating_place(&self, window: &WindowElement, output: &Output) -> Option<Rectangle<i32, Logical>> {
+        let Floated { mut geometry, on } = take_floating_geometry(window)?;
+        if on != self.monitor_and_size(output) {
+            // the frame it is about to get
+            let bar = match window.toplevel() {
+                Some(toplevel) => pending_title_bar_height(toplevel),
+                None => window.title_bar_height(),
+            };
+            let size = geometry.size + Size::from((0, bar));
+            geometry.loc = whole_inside(geometry.loc, size, self.usable_on(output));
+        }
+        Some(geometry)
+    }
+
+    /// `window`, kept off screen in `output`'s Área de Trabalho at `index`, floats again: it is
+    /// asked its size now, and is in its place when it comes back to the screen.
+    pub(crate) fn restore_kept(&mut self, window: &WindowElement, (output, index): &Area) {
+        if self
+            .kept_in(window)
+            .is_none_or(|(area, _)| area != (output.clone(), *index))
+        {
+            return;
+        }
+        let Some(place) = self.floating_place(window, output) else {
+            return;
+        };
+        let origin = self.space.output_geometry(output).unwrap().loc;
+        window.request_size(origin + place.loc, Some(place.size));
+        let workspace = &mut self.workspaces.get_mut(output).unwrap().list[*index];
+        let mut kept = workspace.hidden.iter_mut().chain(&mut workspace.minimized);
+        if let Some((_, location)) = kept.find(|(w, _)| w == window) {
+            *location = place.loc;
+        }
     }
 
     /// `window` left the maximised or fullscreen state, or a layout: still maximised it fills
@@ -1498,7 +1590,10 @@ impl State {
             self.fit_maximized_windows();
             return;
         }
-        let saved = floating_geometry(window);
+        let saved = match &output {
+            Some(output) => self.floating_place(window, output),
+            None => take_floating_geometry(window).map(|floated| floated.geometry),
+        };
         let origin = output.and_then(|output| self.space.output_geometry(&output));
         if let (Some(saved), Some(origin)) = (saved, origin) {
             self.relocate_window(window, origin.loc + saved.loc);

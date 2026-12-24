@@ -687,9 +687,17 @@ fn the_right_password_starts_the_koema_session_and_the_screen_ends_at_once() {
     s.never_said("certa123");
     s.key(ENTER);
     s.greetd("start_session", |greetd| greetd.started());
+    // the one beside the login screen, else the installed one: never the first `koema-comp` of the `PATH`
+    let login = std::path::Path::new(env!("CARGO_BIN_EXE_koema-login"));
+    let session = Some(login.with_file_name("koema-comp"))
+        .filter(|beside| beside.is_file())
+        .unwrap_or_else(|| "/usr/bin/koema-comp".into());
     assert_eq!(
         s.greetd.started(),
-        Some((vec!["koema-comp".to_owned(), "--real-session".to_owned()], vec![]))
+        Some((
+            vec![format!("'{}'", session.display()), "--real-session".to_owned()],
+            vec![]
+        ))
     );
     assert_eq!(s.greetd.answers(), [Some("certa123".to_owned())]);
     s.ends_well();

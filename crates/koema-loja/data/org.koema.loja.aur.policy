@@ -7,7 +7,7 @@
      root here is a package nobody at the KoemaOS or the Arch Linux has looked at. -->
 <policyconfig>
   <vendor>Koema Project</vendor>
-  <vendor_url>https://github.com/koemaos/KoemaDE</vendor_url>
+  <vendor_url>https://github.com/heberdof/KoemaDE</vendor_url>
   <action id="org.koema.loja.aur">
     <description>Install a package built from the AUR</description>
     <description xml:lang="pt_BR">Instalar um pacote montado a partir do AUR</description>

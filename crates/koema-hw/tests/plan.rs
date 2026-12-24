@@ -1,5 +1,8 @@
 //! The plan for trees of devices written as `/sys` has them, and the program over one of them.
 
+#[path = "../../koema-shell/tests/executable_file/mod.rs"]
+mod executable_file;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -267,21 +270,26 @@ fn an_old_nvidia_card_and_a_broadcom_wifi() {
 
 fn koema_hw(sys: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let ids = sys.join("ids");
-    // the machine's kernel and `modprobe` are left out of the test: a `modprobe` that knows no
-    // module, and a list of modules that exists for the running kernel (a container has none)
+    // the machine's kernel is left out of the test: a list of modules that exists for the running
+    // kernel (a container has none), and `modprobe` told, by its own variable, to look in a root with
+    // no modules, where it knows none. A `modprobe` that knows them all, first in the `PATH`, is never
+    // the one that runs
     let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap();
     files(
         &sys.join("modules").join(release.trim()),
         &[("modules.alias", "")],
     );
     let bin = sys.join("bin");
-    files(&bin, &[("modprobe", "#!/bin/sh\nexit 1\n")]);
-    let modprobe = bin.join("modprobe");
-    fs::set_permissions(&modprobe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    executable_file::write_executable(bin.join("modprobe"), "#!/bin/sh\nexit 0\n");
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
     let output = Command::new(env!("CARGO_BIN_EXE_koema-hw"))
         .args(args)
         .env("PATH", path)
+        .env(
+            "MODPROBE_OPTIONS",
+            format!("--dirname={}", sys.join("no-modules").display()),
+        )
         .env("KOEMA_HW_MODULES", sys.join("modules"))
         .env("KOEMA_HW_SYS", sys)
         .env("KOEMA_HW_IDS", &ids)

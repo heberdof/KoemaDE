@@ -9,7 +9,8 @@
 //! bus. Those variables, and the build that reads them (`test-server`), are the only way in.
 use super::*;
 
-use std::os::unix::fs::PermissionsExt;
+#[path = "../../../koema-shell/tests/executable_file/mod.rs"]
+mod executable_file;
 
 use serde_json::{Value, json};
 
@@ -71,8 +72,7 @@ esac
             dir = dir.display()
         );
         let helper = runtime_dir.join("flatpak-ajudante");
-        std::fs::write(&helper, script).unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        executable_file::write_executable(&helper, script);
         Self { dir }
     }
 

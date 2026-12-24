@@ -77,8 +77,12 @@ pub fn open_app_saying(id: &str, failed: impl Fn(String) + 'static) {
     if !desktop::valid_id(id) {
         return;
     }
-    let started = gio::AppInfo::create_from_commandline(format!("koema-appimage-abrir {id}"), None, gio::AppInfoCreateFlags::NONE)
-        .and_then(|info| crate::opening::launch(&info, failed));
+    let started = gio::AppInfo::create_from_commandline(
+        koema_shell::own_program::command("koema-appimage-abrir", id),
+        None,
+        gio::AppInfoCreateFlags::NONE,
+    )
+    .and_then(|info| crate::opening::launch(&info, failed));
     if let Err(error) = started {
         eprintln!("koema-loja: {} {error}", gettext("não abriu o aplicativo:"));
     }

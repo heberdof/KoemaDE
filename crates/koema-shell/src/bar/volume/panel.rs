@@ -3,6 +3,7 @@
 //! the sound server's, as [`koema_shell::volume::pulse::Source::mixer`] has it, and follows it
 //! until the Painel closes.
 
+use koema_shell::accessibility::icon_follows_text;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -187,7 +188,10 @@ fn footer(panels: &Panels) -> gtk::Button {
     button.add_css_class("volume-footer");
     let panels = panels.clone();
     button.connect_clicked(move |_| {
-        let command = format!("koema-painel --pagina {}", koema_shell::volume::PAGE);
+        let command = koema_shell::own_program::command(
+            "koema-painel",
+            &format!("--pagina {}", koema_shell::volume::PAGE),
+        );
         let launched = koema_shell::accounts::parental::launch_command(&command);
         if let Err(error) = launched {
             eprintln!("{} {error}", gettext("Koema Shell: volume:"));
@@ -710,7 +714,7 @@ impl Apps {
             control.slider.add_controller(scrolls(&self.scroll));
             let icon = gtk::Image::new();
             app_icon(&icon, &app.icon);
-            icon.set_pixel_size(24);
+            icon_follows_text(&icon, "pixel-size", 24);
             icon_column(&icon);
             let head = line();
             head.append(&icon);

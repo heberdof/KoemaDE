@@ -26,12 +26,13 @@ use koema_painel::{
     query,
 };
 use koema_shell::{
+    accessibility::icon_follows_text,
     keyboard_layout,
     layout_picker::{self, Look},
     media, theme, volume, window_title, zones,
 };
 
-use super::{Painel, clear, clock_text};
+use super::{Painel, clear, clock_text, preview_css};
 use crate::layout;
 
 mod chip;
@@ -598,9 +599,10 @@ fn wear_the_outline(line: &layout::Line) {
     layout_picker::show_icon(&outline, None, &[]);
     outline.add_css_class("card-icon");
     outline.set_margin_top(2);
-    outline.set_margin_bottom(2);
     outline.set_margin_start(2);
-    outline.set_margin_end(2);
+    // what is left of the line's icon, at any size of the text
+    icon_follows_text(&outline, "margin-bottom", 2);
+    icon_follows_text(&outline, "margin-end", 2);
     line_main.insert_child_after(&outline, Some(image));
     line_main.remove(image);
 }
@@ -1174,7 +1176,7 @@ impl Preview {
         // a Tema in error: the shell keeps the one in force, the preview the one it shows
         if let Some(tema) = &model.tema {
             self.provider
-                .load_from_string(&theme::scoped(&tema.css, &format!(".{}", self.scope)));
+                .load_from_string(&preview_css(&tema.css, &self.scope));
         }
         clear(&self.bars);
         let count = model.island.bars.len();

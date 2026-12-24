@@ -9,6 +9,7 @@ use gettextrs::gettext;
 use gtk4::{self as gtk, gdk, gio, glib, pango, prelude::*};
 use koema_config::{Model, media::Options};
 use koema_shell::{
+    accessibility::icon_follows_text,
     error_strip::Source as Reporter,
     media::{Button, Shown, dbus::Source, net::Net},
     volume::FALLBACK_ICON,
@@ -257,7 +258,7 @@ impl Cover {
             .find(|name| theme.has_icon(name))
             .unwrap_or(FALLBACK_ICON);
         none.set_icon_name(Some(note));
-        none.set_pixel_size(32);
+        icon_follows_text(&none, "pixel-size", 32);
         none.add_css_class("media-cover-none");
         none.set_halign(gtk::Align::Center);
         none.set_valign(gtk::Align::Center);

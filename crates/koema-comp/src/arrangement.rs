@@ -180,6 +180,11 @@ impl State {
         self.arrangement_in_force().ok()??.monitor(&monitor_id(output))
     }
 
+    /// The file turns `output`'s monitor off: it is there only until the glue takes it out.
+    pub(crate) fn turned_off(&self, output: &Output) -> bool {
+        !self.window_mode && self.arranged(output).is_some_and(|monitor| !monitor.enabled)
+    }
+
     /// The monitor `output` shows the picture of, if the file's arrangement for the set plugged
     /// in now says it mirrors one. Never in the window mode, whose monitors are slices of a
     /// window. The source may not be lit yet; see [`mirror_source`](Self::mirror_source).
@@ -279,7 +284,8 @@ impl State {
 
     /// Where the file puts `output` in the space, if it has an arrangement in force for the
     /// monitors plugged in now: the whole arrangement moved so that its leftmost and topmost
-    /// monitors on are at 0. Never in the window mode, whose monitors are slices of a window.
+    /// monitors on are at 0. Never in the window mode, whose monitors are slices of a window, nor
+    /// for one the file turns off: its place there may be another's.
     pub(crate) fn configured_location(&self, output: &Output) -> Option<Point<i32, Logical>> {
         if self.window_mode {
             return None;
@@ -290,7 +296,7 @@ impl State {
         let top = on.map(|monitor| monitor.y).min()?;
         let monitor = arrangement.monitor(&monitor_id(output))?;
         // one that mirrors a monitor not lit is a monitor of its own with no place in the file
-        if monitor.mirror.is_some() {
+        if !monitor.enabled || monitor.mirror.is_some() {
             return None;
         }
         Some((monitor.x - left, monitor.y - top).into())

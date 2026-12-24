@@ -19,6 +19,7 @@ use gettextrs::gettext;
 use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use koema_shell::{
+    accessibility::icon_follows_text,
     notifications::{Image, MAX_PIXELS, Notification, REMINDER, Urgency, dbus::Service},
     panel as model,
     usage::view::{Icon, sized_glyph},
@@ -715,10 +716,9 @@ fn picture(notification: &Notification) -> Option<gtk::Widget> {
         let glyph = sized_glyph(Icon::Calendar, REMINDER_PICTURE);
         // in the room of the other pictures, with the glyph in the middle of it
         let margin = (PICTURE - REMINDER_PICTURE) / 2;
-        glyph.set_margin_start(margin);
-        glyph.set_margin_end(margin);
-        glyph.set_margin_top(margin);
-        glyph.set_margin_bottom(margin);
+        for side in ["margin-start", "margin-end", "margin-top", "margin-bottom"] {
+            icon_follows_text(&glyph, side, margin);
+        }
         return Some(glyph.upcast());
     }
     let image = match notification.image.as_ref()? {
@@ -743,6 +743,6 @@ fn picture(notification: &Notification) -> Option<gtk::Widget> {
         }
         Image::Named(name) => gtk::Image::from_icon_name(name),
     };
-    image.set_pixel_size(PICTURE);
+    icon_follows_text(&image, "pixel-size", PICTURE);
     Some(image.upcast())
 }

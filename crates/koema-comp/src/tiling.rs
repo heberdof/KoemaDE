@@ -31,7 +31,7 @@ use crate::{
     focus::KeyboardFocusTarget,
     frame::{TITLE_BAR_HEIGHT, pending_title_bar_height},
     grabs::MoveSurfaceGrab,
-    state::{State, floating_geometry},
+    state::{State, take_floating_geometry},
     window::WindowElement,
     workspaces::{Resized, WindowMode, Workspace},
 };
@@ -425,7 +425,6 @@ impl State {
                 if waited {
                     self.end_layout_wait();
                 }
-                let origin = self.space.output_geometry(&output).unwrap().loc;
                 for window in tiled {
                     if !window.alive() {
                         continue;
@@ -438,13 +437,8 @@ impl State {
                     }
                     // one off screen comes back later where it floated, at that size; hidden
                     // with its Área and maximised, it keeps that for when it is unmaximised
-                    let workspace = &mut self.workspaces.get_mut(&output).unwrap().list[index];
-                    let hidden = workspace.hidden.iter_mut();
-                    let hidden = hidden.filter(|(w, _)| !(w.is_maximized() || w.is_fullscreen()));
-                    let kept = hidden.chain(&mut workspace.minimized).find(|(w, _)| *w == window);
-                    if let (Some((_, location)), Some(saved)) = (kept, floating_geometry(&window)) {
-                        *location = saved.loc;
-                        window.request_size(origin + saved.loc, Some(saved.size));
+                    if self.is_minimized(&window) || !(window.is_maximized() || window.is_fullscreen()) {
+                        self.restore_kept(&window, area);
                     }
                 }
             }
@@ -671,7 +665,7 @@ impl State {
                 window.set_maximized_state(false);
                 // it floated nowhere yet: out of the layout it stays where its piece was, as one
                 // opened in the layout of the Área shown
-                floating_geometry(window);
+                take_floating_geometry(window);
             }
         }
         // a Wayland one took the focus before it could be matched; deactivated while in the space
@@ -807,7 +801,14 @@ impl State {
             if let Some(tile) = window.user_data().get::<Tile>() {
                 tile.to_centre.set(true);
             }
+            let (output, from) = (self.output_of(&window), self.space.element_location(&window));
             self.centre_opened(&window);
+            // the strip of a monitor its own Área is only a guest on: it still goes back to its place
+            if let (Some(output), Some(from), Some(to)) = (output, from, self.space.element_location(&window))
+            {
+                let origin = self.space.output_geometry(&output).unwrap().loc;
+                self.moved_with_monitor(&window, &output, from - origin, to - origin);
+            }
         }
     }
 
@@ -979,15 +980,11 @@ impl State {
                 }
             } else if let Some(at) = workspace.hidden.iter().position(|(w, _)| *w == window) {
                 // back where it floated, at that size, in front of the layout
-                let (_, mut location) = workspace.hidden.remove(at);
-                let origin = self.space.output_geometry(&output).unwrap().loc;
-                if let Some(saved) = floating_geometry(&window)
-                    && !(window.is_maximized() || window.is_fullscreen())
-                {
-                    location = saved.loc;
-                    window.request_size(origin + saved.loc, Some(saved.size));
+                let kept = workspace.hidden.remove(at);
+                workspace.hidden.push(kept);
+                if !(window.is_maximized() || window.is_fullscreen()) {
+                    self.restore_kept(&window, &area);
                 }
-                workspace.hidden.push((window.clone(), location));
             }
         } else {
             if !shown {
@@ -1947,20 +1944,14 @@ impl State {
         } else if was_tiled {
             window.set_tile(false, None);
             window.set_tiled_state(None);
-            let origin = self.space.output_geometry(output).unwrap().loc;
-            let workspace = &mut self.workspaces.get_mut(output).unwrap().list[index];
-            let mut kept = workspace.hidden.iter_mut().chain(&mut workspace.minimized);
-            match kept.find(|(w, _)| w == window) {
+            let workspace = &self.workspaces[output].list[index];
+            let mut kept = workspace.hidden.iter().chain(&workspace.minimized);
+            if !kept.any(|(w, _)| w == window) {
+                self.restore(window, Some(output.clone()));
+            } else if !(window.is_maximized() || window.is_fullscreen()) {
                 // one off screen comes back later where it floated, at that size; maximised it
                 // keeps that for when it is unmaximised
-                Some(_) if window.is_maximized() || window.is_fullscreen() => {}
-                Some((_, location)) => {
-                    if let Some(saved) = floating_geometry(window) {
-                        *location = saved.loc;
-                        window.request_size(origin + saved.loc, Some(saved.size));
-                    }
-                }
-                None => self.restore(window, Some(output.clone())),
+                self.restore_kept(window, &(output.clone(), index));
             }
         }
     }

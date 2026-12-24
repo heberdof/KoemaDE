@@ -6,6 +6,7 @@
 //! The pictures are Koema Comp's (`koema_shell_v1.capture_toplevel`); none is asked for while no
 //! preview is shown. A window Koema Comp cannot picture shows the app's icon instead.
 
+use koema_shell::accessibility::icon_follows_text;
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gettextrs::gettext;
@@ -383,7 +384,7 @@ impl Preview {
             Some(icon) => gtk::Image::from_gicon(icon),
             None => gtk::Image::from_icon_name(super::apps::GENERIC_ICON),
         };
-        image.set_pixel_size(48);
+        icon_follows_text(&image, "pixel-size", 48);
         let picture = gtk::Picture::builder()
             .can_shrink(false)
             .halign(gtk::Align::Center)

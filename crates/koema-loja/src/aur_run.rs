@@ -317,12 +317,12 @@ async fn install(job: &Job, handle: &Handle, built: &Built, names: &[String]) ->
 }
 
 /// What runs as root: `pkexec` with the helper (`koema-aur-instalar`), or the program a test names.
-fn helper_argv() -> Vec<String> {
+pub fn helper_argv() -> Vec<String> {
     #[cfg(feature = "test-server")]
     if let Ok(program) = std::env::var("KOEMA_LOJA_AUR_AJUDANTE") {
         return vec![program];
     }
-    vec!["pkexec".to_owned(), "/usr/lib/koema/koema-aur-instalar".to_owned()]
+    vec![koema_shell::polkit::PKEXEC.to_owned(), "/usr/lib/koema/koema-aur-instalar".to_owned()]
 }
 
 /// The helper, with the password asked by the session's window; its lines come to the log. Cancelar

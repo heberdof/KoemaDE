@@ -26,9 +26,9 @@ pub fn page() -> Page {
     }
 }
 
-/// CUPS' socket: `KOEMA_CUPS_SOCKET` names another (the tests' own), else the system's.
+/// CUPS' socket: `KOEMA_CUPS_SOCKET` names another in the tests' build, else the system's.
 pub fn socket() -> PathBuf {
-    std::env::var_os("KOEMA_CUPS_SOCKET")
+    koema_shell::test_var!("KOEMA_CUPS_SOCKET")
         .unwrap_or_else(|| koema_shell::printers::SOCKET.into())
         .into()
 }

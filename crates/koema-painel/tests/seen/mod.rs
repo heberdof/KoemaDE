@@ -19,6 +19,10 @@ use glib::variant::{ObjectPath, ToVariant};
 #[path = "../../../koema-shell/tests/private_bus/mod.rs"]
 pub mod private_bus;
 
+#[path = "../../../koema-shell/tests/die_with_parent/mod.rs"]
+mod die_with_parent;
+use die_with_parent::SpawnTied as _;
+
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 // AT-SPI's state bits
 const CHECKED: u32 = 4;
@@ -148,7 +152,7 @@ impl Seen {
             )
             .env("AT_SPI_BUS_ADDRESS", &bus.address)
             .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
-            .spawn()
+            .spawn_tied()
             .unwrap();
         let conn = bus.connect();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -221,16 +225,27 @@ impl Seen {
             .and_then(|reply| reply.child_value(0).as_variant())
             .and_then(|name| name.str().map(str::to_owned))
             .unwrap_or_default();
+        // the call that gave up is the last: the three that follow would each wait their 5 s too
+        // (a read that gives up costs one wait, not four), and half a tree is never given
+        if self.stalled.load(Ordering::Relaxed) {
+            return;
+        }
         let role = self
             .call(dest, path, ACCESSIBLE, "GetRoleName", None)
             .and_then(|reply| reply.get::<(String,)>())
             .map(|(role,)| role)
             .unwrap_or_default();
+        if self.stalled.load(Ordering::Relaxed) {
+            return;
+        }
         let state = self
             .call(dest, path, ACCESSIBLE, "GetState", None)
             .and_then(|reply| reply.get::<(Vec<u32>,)>())
             .map(|(state,)| state)
             .unwrap_or_default();
+        if self.stalled.load(Ordering::Relaxed) {
+            return;
+        }
         let has = |bit: u32| state.first().is_some_and(|low| low >> bit & 1 == 1);
         nodes.push(Node {
             depth,
@@ -252,6 +267,9 @@ impl Seen {
             .and_then(|reply| reply.get::<(Vec<(String, ObjectPath)>,)>())
             .map(|(children,)| children)
             .unwrap_or_default();
+        if self.stalled.load(Ordering::Relaxed) {
+            return;
+        }
         for (dest, path) in children {
             self.walk(&dest, path.as_str(), depth + 1, nodes);
         }

@@ -50,8 +50,8 @@ pub struct Brightnesses {
 
 impl Brightnesses {
     /// The backlights of `dir`, changed through logind on `system_bus`, and the monitors that
-    /// `ddcutil`, the program at `program`, reaches over the cable.
-    pub fn start(system_bus: Option<&gio::DBusConnection>, dir: PathBuf, program: PathBuf) -> Self {
+    /// `ddcutil`, the program [`ddc::program`] says, reaches over the cable.
+    pub fn start(system_bus: Option<&gio::DBusConnection>, dir: PathBuf) -> Self {
         let rows = Rows::default();
         let on_rows = rows.clone();
         let source = Source::start(system_bus, dir, move |source| {
@@ -59,7 +59,7 @@ impl Brightnesses {
         });
         let monitor_rows = MonitorRows::default();
         let on_rows = monitor_rows.clone();
-        let monitors = ddc::Source::start(program, PATIENCE, move |monitors| {
+        let monitors = ddc::Source::start(ddc::program().into(), PATIENCE, move |monitors| {
             on_rows.borrow_mut().retain(|show| show(monitors));
         });
         Self {
@@ -350,4 +350,16 @@ fn monitor_row(label: &str, named: bool) -> (gtk::Box, gtk::Scale, gtk::Label, R
     row.append(&name);
     row.append(&line);
     (row, slider, text, Rc::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Here, where the program is handed over, and not only in [`ddc::program`]. Nothing is run.
+    #[test]
+    fn the_ddcutil_of_the_widget_is_the_systems() {
+        let brightnesses = Brightnesses::start(None, "/nonexistent/backlight".into());
+        assert_eq!(brightnesses.monitors.program(), "/usr/bin/ddcutil");
+    }
 }

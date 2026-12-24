@@ -41,6 +41,19 @@
 //! [`timedate`] is the Data e hora page's, with [`timedate::dbus`] against a fake `timedated` in
 //! `tests/timedate_dbus.rs`.
 
+/// What the variable `$name` holds in the tests' build (the `test-server` feature of the crate that
+/// uses this); always `None` in every other build, which has not even the name in it.
+#[macro_export]
+macro_rules! test_var {
+    ($name:literal) => {{
+        #[cfg(feature = "test-server")]
+        let value = std::env::var_os($name);
+        #[cfg(not(feature = "test-server"))]
+        let value = None::<std::ffi::OsString>;
+        value
+    }};
+}
+
 pub mod accessibility;
 pub mod accounts;
 pub mod apps;
@@ -62,6 +75,7 @@ pub mod media;
 pub mod network;
 pub mod notifications;
 pub mod osd;
+pub mod own_program;
 pub mod panel;
 pub mod pinned;
 pub mod polkit;

@@ -815,8 +815,9 @@ fn an_area_not_shown_lights_its_number_while_a_window_of_it_asks_and_only_on_its
     let deadline = Instant::now() + TIMEOUT;
     let (x, y, w, h) = loop {
         koema_comp.turn(&mut shell);
+        // the button is made anew: wait for it to be laid out
         let placed = bar().find("button", "Primeiro").and_then(|b| seen.place(b));
-        if let Some(place) = placed.filter(|_| app() == ASKING) {
+        if let Some(place) = placed.filter(|&(_, _, w, _)| w > 0 && app() == ASKING) {
             break place;
         }
         assert!(Instant::now() < deadline, "the app's icon on the bar");
@@ -1001,6 +1002,147 @@ fn the_bar_at_the_large_text(live: bool) {
             "{name}: the clock's target fits the bar: {clock_height}"
         );
     }
+}
+
+/// The bar with one app in front whose icon fills its box in a colour of its own, so that the rows
+/// the icon takes can be counted.
+struct FullIcon {
+    config: std::path::PathBuf,
+    size: (i32, i32),
+    screen: camera::Screen,
+    _window: TestWindow,
+    shell: ShellSupervisor,
+    koema_comp: KoemaComp,
+    _seen: Seen,
+}
+
+impl FullIcon {
+    fn start(name: &str) -> Self {
+        let runtime_dir = runtime_dir(name);
+        let icon = runtime_dir.join("cheio.svg");
+        let square = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#ff00ff"/></svg>"##;
+        std::fs::write(&icon, square).unwrap();
+        install_app(&runtime_dir, "Cheio", "Cheio");
+        let entry = runtime_dir.join("data/applications/org.koemaos.Cheio.desktop");
+        let text = std::fs::read_to_string(&entry).unwrap();
+        let text: Vec<&str> = text.lines().filter(|line| !line.starts_with("Icon=")).collect();
+        std::fs::write(&entry, format!("{}\nIcon={}\n", text.join("\n"), icon.display())).unwrap();
+        pin(&runtime_dir, &["org.koemaos.Cheio.desktop"]);
+        let seen = Seen::start(&format!("shell-{name}"));
+        let mut koema_comp = KoemaComp::new();
+        let size = (1280, 720);
+        let output = koema_comp.add_monitor("1", size);
+        let mut shell = real_shell(&runtime_dir, None, None, Some(&seen));
+        koema_comp.run_until(&mut shell, "the bar", |k, s| k.bars_with_blur(s, 3));
+        let window = TestWindow::open(&mut koema_comp, &mut shell, "org.koemaos.Cheio", "a");
+        Self {
+            config: runtime_dir.join("config/koema"),
+            size,
+            screen: camera::Screen::new(&output),
+            _window: window,
+            shell,
+            koema_comp,
+            _seen: seen,
+        }
+    }
+
+    /// The rows of the bar the icon takes and the first one of the Marcador, with the bar `name`, of
+    /// `height` px, the text at `text` and `tema`, a line of `shell.toml`.
+    fn rows(&mut self, (name, height): (&str, i32), text: &str, tema: &str) -> (Vec<i32>, i32) {
+        let look = format!("[accessibility]\ntext_scale = {text}\n");
+        std::fs::write(self.config.join("appearance.toml"), look).unwrap();
+        let bar = format!("{tema}\ntaskbar_size = \"{name}\"\nworkspace_switcher = false\n");
+        std::fs::write(self.config.join("shell.toml"), bar).unwrap();
+        self.koema_comp.state.load_config(&self.config);
+        self.koema_comp
+            .run_until(&mut self.shell, &format!("the {name} bar"), |k, s| {
+                (k.bars(s).pop()??.geometry.size.h == height).then_some(())
+            });
+        // past the transition of the mark and the Tema's changes
+        let until = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < until {
+            self.koema_comp.turn(&mut self.shell);
+            self.screen.frame(&mut self.koema_comp.state, false);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let rgba = self.screen.frame(&mut self.koema_comp.state, true);
+        let size = self.size;
+        let rows = |colour: [u8; 3], least: i32| -> Vec<i32> {
+            (0..height)
+                .filter(|row| pixels_of(&rgba, size.0, size.1 - height + row, (0, size.0), colour) >= least)
+                .collect()
+        };
+        // the line round the target of the app in front is not the mark's colour
+        let (icon, mark) = (rows([255, 0, 255], 6), rows(ACCENT, 10));
+        // the lowest rows of that colour: the symbol of the Menu has some of it too
+        let top = (0..height)
+            .rev()
+            .skip_while(|row| !mark.contains(row))
+            .take_while(|row| mark.contains(row));
+        (icon, top.last().unwrap())
+    }
+}
+
+/// The icons of the Barra grow with the text, to the sizes of the table in the Koema Escuro, and one
+/// that fills its box, the worst there is, never goes under the Marcador of its app: at the most it
+/// grows to, its last row is the one above the mark. The icon of a real app has a margin of its own,
+/// which is what shows between the two.
+#[test]
+fn the_icons_of_the_bar_grow_with_the_text_and_never_go_under_their_marcador() {
+    let mut bar = FullIcon::start("marcador-livre");
+    let (mut sizes, mut under) = (Vec::new(), Vec::new());
+    for text in ["1.0", "1.25", "1.5"] {
+        for (name, height) in [("small", 44), ("medium", 52), ("large", 64)] {
+            let (icon, mark) = bar.rows((name, height), text, "");
+            let free = mark - icon.last().unwrap() - 1;
+            eprintln!(
+                "FREE {name} {text}: icon of {}, mark from {mark}, {free} free",
+                icon.len()
+            );
+            sizes.push(icon.len());
+            if free < 0 {
+                under.push(format!("{name} at {text}: {}", -free));
+            }
+        }
+    }
+    assert!(
+        under.is_empty(),
+        "the icon is under the Marcador, by so many rows: {under:?}"
+    );
+    assert_eq!(
+        sizes,
+        [24, 28, 36, 28, 32, 44, 28, 32, 44],
+        "the icons of the small, medium and large bar, at each size of the text"
+    );
+}
+
+/// A Tema of the user's with a limit under the size of its own icons: the larger text leaves them as
+/// they are, never smaller. With a limit that is not a length GTK drops the size the Tema gives the
+/// icon, which has then the window's, 16 px grown with the text: the manual says so.
+#[test]
+fn a_tema_whose_limit_is_too_low_does_not_make_the_icons_smaller() {
+    let mut bar = FullIcon::start("limite-baixo");
+    let css = include_str!("../../themes/koema-escuro.css");
+    let limit = "--icon-limit: calc(var(--taskbar-target) - 4 * var(--taskbar-marker));";
+    assert!(css.contains(limit));
+    let themes = bar.config.join("themes");
+    std::fs::create_dir_all(&themes).unwrap();
+    let mut sizes = Vec::new();
+    for (file, value) in [("baixo.css", "10px"), ("palavra.css", "pequeno")] {
+        std::fs::write(
+            themes.join(file),
+            css.replace(limit, &format!("--icon-limit: {value};")),
+        )
+        .unwrap();
+        let (icon, _) = bar.rows(("medium", 52), "1.5", &format!("theme = \"{file}\""));
+        eprintln!("LIMIT {value}: icon of {}", icon.len());
+        sizes.push(icon.len());
+    }
+    assert_eq!(
+        sizes,
+        [28, 20],
+        "the medium bar's icon with a limit of 10 px, and with a word for a limit"
+    );
 }
 
 /// A shell that starts with apps already open shows their Marcadores ready: the marks are there at

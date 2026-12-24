@@ -221,7 +221,8 @@ impl XWayland {
         let (displayfd_recv, displayfd_send) =
             rustix::pipe::pipe_with(rustix::pipe::PipeFlags::NONBLOCK | rustix::pipe::PipeFlags::CLOEXEC)?;
 
-        let mut command = Command::new("Xwayland");
+        // never the first of the `PATH`: it gets the X11 sockets, and what is typed in every X11 app
+        let mut command = Command::new("/usr/bin/Xwayland");
 
         command
             .stdout(stdout)

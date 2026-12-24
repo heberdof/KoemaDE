@@ -4,6 +4,7 @@
 //! by [`View::show`] at each change and each half minute (the age of the forecast) until the Painel
 //! closes; nothing here keeps a forecast.
 
+use koema_shell::accessibility::icon_follows_text;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -234,7 +235,7 @@ impl View {
         let big = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         let now_icon = gtk::Image::new();
         now_icon.add_css_class("weather-now-icon");
-        now_icon.set_pixel_size(48);
+        icon_follows_text(&now_icon, "pixel-size", 48);
         now_icon.set_valign(gtk::Align::Center);
         let sky = gtk::Box::new(gtk::Orientation::Vertical, 0);
         sky.set_hexpand(true);
@@ -780,7 +781,7 @@ fn hour_column(hour: &Hour, texts: [String; 4], first: bool) -> gtk::Box {
     time.add_css_class("weather-hour-time");
     let icon = gtk::Image::from_icon_name(hour.icon());
     icon.add_css_class("weather-hour-icon");
-    icon.set_pixel_size(24);
+    icon_follows_text(&icon, "pixel-size", 24);
     icon.set_tooltip_text(Some(&condition));
     icon.update_property(&[gtk::accessible::Property::Label(&condition)]);
     let temperature = gtk::Label::new(Some(&temperature));

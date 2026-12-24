@@ -13,6 +13,15 @@ use koema_hw::Names;
 const TEXT_DOMAIN: &str = "koema-hw";
 const LOCALE_DIR: &str = "/usr/share/locale";
 
+/// The system's own `program` (pacman, mkinitcpio, modprobe...), started by its full path: this runs as
+/// root, and the `PATH` may be the one of who called it.
+fn system(program: &str) -> Command {
+    let mut command = Command::new(Path::new("/usr/bin").join(program));
+    // these are scripts too, which look for their own tools by name
+    command.env("PATH", "/usr/bin");
+    command
+}
+
 /// Whether a module of the running kernel matches `modalias` (kmod's `modprobe`). Without
 /// `modprobe`, or without the modules of the running kernel, nothing can be said, and the device
 /// counts as served.
@@ -29,7 +38,7 @@ fn claimed(modalias: &str) -> bool {
     {
         return true;
     }
-    let status = Command::new("modprobe")
+    let status = system("modprobe")
         .args(["--resolve-alias", "--quiet", "--", modalias])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -42,7 +51,7 @@ struct Real;
 
 impl koema_hw::apply::System for Real {
     fn query(&self, program: &str, args: &[&str]) -> (bool, String) {
-        match Command::new(program)
+        match system(program)
             .args(args)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -57,7 +66,7 @@ impl koema_hw::apply::System for Real {
     }
 
     fn run(&self, program: &str, args: &[&str]) -> bool {
-        Command::new(program)
+        system(program)
             .args(args)
             .status()
             .is_ok_and(|status| status.success())
@@ -171,5 +180,43 @@ fn main() -> ExitCode {
             }
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+#[path = "../../koema-shell/tests/executable_file/mod.rs"]
+mod executable_file;
+
+#[cfg(test)]
+mod tests {
+    use koema_hw::apply::System;
+
+    /// A program that is only in the `PATH` is not started, one of `/usr/bin` is.
+    #[test]
+    fn what_runs_as_root_is_never_looked_for_in_the_path() {
+        let dir = std::env::temp_dir().join(format!("koema-hw-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        super::executable_file::write_executable(dir.join("koema-hw-fake"), "#!/bin/sh\necho ran\n");
+        // SAFETY: the only test of this program; no other thread reads the environment
+        unsafe { std::env::set_var("PATH", &dir) };
+        // the trap works: by its bare name it would run
+        assert!(
+            std::process::Command::new("koema-hw-fake")
+                .output()
+                .is_ok_and(|o| o.stdout == b"ran\n")
+        );
+        assert_eq!(super::Real.query("koema-hw-fake", &[]), (false, String::new()));
+        assert!(!super::Real.run("koema-hw-fake", &[]));
+        // nor is what the program itself starts
+        let told = super::Real.query("sh", &["-c", "echo $PATH; koema-hw-fake"]);
+        assert_eq!(told, (false, "/usr/bin\n".to_owned()));
+        assert!(super::Real.query("true", &[]).0 && super::Real.run("true", &[]));
+        for tool in ["pacman", "mkinitcpio", "lsinitcpio", "grub-editenv", "modprobe"] {
+            assert_eq!(
+                super::system(tool).get_program(),
+                format!("/usr/bin/{tool}").as_str()
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

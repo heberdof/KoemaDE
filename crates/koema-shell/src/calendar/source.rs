@@ -23,10 +23,6 @@ use crate::{
     events::{system::Calendar, time::Date},
 };
 
-/// The environment variable that moves the calendar's clock for a test or a photograph: an
-/// ISO 8601 time, which the clock then reads as "now" and goes on from.
-pub const NOW_VARIABLE: &str = "KOEMA_CALENDAR_NOW";
-
 /// The time the calendar is read at.
 #[derive(Clone)]
 pub struct Now {
@@ -69,10 +65,11 @@ impl Now {
         }
     }
 
-    /// [`Now::shifted_to`] the time `NOW_VARIABLE` names, or the system's clock when there is none.
+    /// [`Now::shifted_to`] the ISO 8601 time `KOEMA_CALENDAR_NOW` names (only in the tests' build), or
+    /// the system's clock when there is none.
     pub fn from_environment() -> Now {
-        std::env::var(NOW_VARIABLE)
-            .ok()
+        crate::test_var!("KOEMA_CALENDAR_NOW")
+            .and_then(|text| text.into_string().ok())
             .and_then(|text| DateTime::from_iso8601(&text, Some(&TimeZone::local())).ok())
             .map_or_else(Now::system, |at| Now::shifted_to(&at))
     }

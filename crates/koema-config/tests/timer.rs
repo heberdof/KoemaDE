@@ -129,7 +129,8 @@ fn a_file_that_is_not_toml_changes_nothing_and_is_never_written_over() {
     assert_eq!(load(&dir, &in_force).config, in_force);
     // and saving refuses, with the same kind of error, leaving the file as the person wrote it
     let refused = save_pomodoro(&file, &in_force).unwrap_err();
-    assert_eq!(refused.file, file);
+    // a save names the file it would have written: where a link points, resolved
+    assert_eq!(refused.file, std::fs::canonicalize(&file).unwrap());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
 }
 

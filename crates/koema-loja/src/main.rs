@@ -1,7 +1,7 @@
 //! The Loja do KoemaOS: the GTK interface over the models in the library. A plain GTK app of a
 //! single instance, `org.koema.Loja`.
 //!
-//! What a test points it at (nothing else is an option of the program): `KOEMA_LOJA_CATALOGO`, the
+//! What a test points it at, only in the tests' build (nothing is an option of the program): `KOEMA_LOJA_CATALOGO`, the
 //! folder of the AppStream catalogue (`/usr/share/swcatalog` without it), `KOEMA_LOJA_PACMAN_CONF`
 //! (`/etc/pacman.conf`), `KOEMA_LOJA_MODULOS` (`/usr/lib/modules`, where the kernels are) and
 //! `KOEMA_LOJA_APLICATIVOS` (the folder whose `applications/` has the browsers' menu entries; this
@@ -46,7 +46,6 @@ use koema_loja::queue::{Queue, State};
 const TEXT_DOMAIN: &str = "koema-loja";
 // shortcut: fixed system locale dir; take it from the install prefix once packaging exists
 const LOCALE_DIR: &str = "/usr/share/locale";
-const SYSTEM_CATALOG: &str = "/usr/share/swcatalog";
 
 fn main() -> glib::ExitCode {
     // SAFETY: first thing in `main`, before any thread exists.
@@ -88,11 +87,10 @@ fn main() -> glib::ExitCode {
     app.connect_activate(move |app| match app.active_window() {
         Some(window) => window.present(),
         None => {
-            let env_path = |name: &str, default: &str| std::env::var_os(name).map(PathBuf::from).unwrap_or_else(|| default.into());
             let paths = loja::Paths {
-                catalog: env_path("KOEMA_LOJA_CATALOGO", SYSTEM_CATALOG),
-                pacman_conf: env_path("KOEMA_LOJA_PACMAN_CONF", "/etc/pacman.conf"),
-                modules: env_path("KOEMA_LOJA_MODULOS", "/usr/lib/modules"),
+                catalog: koema_shell::loja_index::catalogue_dir(),
+                pacman_conf: koema_shell::test_var!("KOEMA_LOJA_PACMAN_CONF").map_or_else(|| "/etc/pacman.conf".into(), PathBuf::from),
+                modules: koema_shell::test_var!("KOEMA_LOJA_MODULOS").map_or_else(|| "/usr/lib/modules".into(), PathBuf::from),
             };
             // the system's services are read from its bus; a machine without one has none. One client for
             // the whole application, as one Fila: it knows which transactions are its own

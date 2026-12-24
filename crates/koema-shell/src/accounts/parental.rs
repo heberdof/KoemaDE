@@ -788,7 +788,14 @@ fn ask_ages() {
         if current().may_install() {
             return;
         }
-        let wrote = gio::spawn_blocking(|| index::write_again(&index::path(), &index::catalogue_dir(), "koema-loja")).await;
+        let wrote = gio::spawn_blocking(|| {
+            index::write_again(
+                &index::path(),
+                &index::catalogue_dir(),
+                &crate::own_program::own_program("koema-loja"),
+            )
+        })
+        .await;
         if wrote.is_ok_and(|wrote| wrote) {
             if let Ok(Some((records, ages))) = gio::spawn_blocking(read).await {
                 set_ages(&records, &ages);

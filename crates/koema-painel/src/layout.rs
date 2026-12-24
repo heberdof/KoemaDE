@@ -9,6 +9,7 @@
 //! Spaces are the identity's, multiples of 4: 24 between sections, 8 between a title and its
 //! card, 32 around the page (`painel.css` has the other measures).
 
+use koema_shell::accessibility::icon_follows_text;
 use std::cell::Cell;
 
 use gtk4::{self as gtk, gio, glib, graphene, gsk, prelude::*, subclass::prelude::*};
@@ -255,7 +256,7 @@ pub fn line(icon: Option<&str>, name: &str, description: &str) -> Line {
     main.add_css_class("setting-main");
     let icon = icon.map(|icon| {
         let image = self::icon(icon);
-        image.set_pixel_size(20);
+        icon_follows_text(&image, "pixel-size", 20);
         image.set_valign(gtk::Align::Center);
         image.add_css_class("card-icon");
         main.append(&image);

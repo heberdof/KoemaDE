@@ -8,12 +8,22 @@
 //! camera. That is all the Widget knows of the camera: a program that opens `/dev/video*` itself
 //! never makes such a node.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ffi::OsString};
 
 use serde_json::Value;
 
 use super::{Kind, Who};
 use crate::volume::{FALLBACK_ICON, Stream, who};
+
+/// The program that writes the graph (package `pipewire`). Never looked for in the `PATH`: another
+/// one put first there, with an empty graph, would keep the camera's notice dark.
+const PW_DUMP: &str = "/usr/bin/pw-dump";
+
+/// The program the Shell runs: [`PW_DUMP`], or in the tests' build the one `KOEMA_PW_DUMP` names,
+/// which stands for PipeWire's graph with no PipeWire.
+pub fn program() -> OsString {
+    crate::test_var!("KOEMA_PW_DUMP").unwrap_or_else(|| PW_DUMP.into())
+}
 
 /// The class PipeWire gives the node of a camera, and of other sources of video.
 const SOURCE: &str = "Video/Source";

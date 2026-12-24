@@ -5,7 +5,7 @@
 use gtk4::{self as gtk, cairo, prelude::*};
 
 use super::shown::{CpuMemory, NetworkSpeed};
-use crate::accessibility::length_follows_text;
+use crate::accessibility::{icon_follows_text, length_follows_text};
 
 /// The icons the Widgets and the Painéis draw themselves, in the colour of the text they sit by:
 /// no icon theme has a processor, a memory or the arrows of a network rate.
@@ -30,19 +30,13 @@ pub enum Icon {
 /// The side of an icon at a text scale of 1, and of the grid its strokes are laid on.
 pub const ICON: i32 = 16;
 
-/// An icon, drawn with the `color` of its `.usage-glyph` node, as large as the text scale makes it.
+/// An icon, drawn with the `color` of its `.usage-glyph` node, which grows with the text as every
+/// icon does.
 pub fn glyph(icon: Icon) -> gtk::DrawingArea {
-    // a binding lasts as long as the icon does, and follows the text scale when it changes
-    growing(still_glyph(icon))
-}
-
-/// [`glyph`] of [`ICON`] px at any text scale: for beside an icon of the icon theme, which does
-/// not grow with the text, so that the two are the same size.
-pub fn still_glyph(icon: Icon) -> gtk::DrawingArea {
     sized_glyph(icon, ICON)
 }
 
-/// [`still_glyph`] `side` px wide: the strokes grow with it, so a large one is a thick one.
+/// [`glyph`] `side` px wide: the strokes grow with it, so a large one is a thick one.
 pub fn sized_glyph(icon: Icon, side: i32) -> gtk::DrawingArea {
     let area = drawn_sized(side, move |cairo| stroke(cairo, icon));
     area.add_css_class("usage-glyph");
@@ -50,7 +44,7 @@ pub fn sized_glyph(icon: Icon, side: i32) -> gtk::DrawingArea {
 }
 
 /// An icon of [`ICON`] px that `draw` draws on the 16 px grid, with the colour of the node's
-/// `color` already the source of the cairo context; at any text scale (see [`glyph`]).
+/// `color` already the source of the cairo context (see [`glyph`]).
 pub fn drawn(draw: impl Fn(&cairo::Context) + 'static) -> gtk::DrawingArea {
     drawn_sized(ICON, draw)
 }
@@ -58,8 +52,6 @@ pub fn drawn(draw: impl Fn(&cairo::Context) + 'static) -> gtk::DrawingArea {
 fn drawn_sized(side: i32, draw: impl Fn(&cairo::Context) + 'static) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::builder()
         .accessible_role(gtk::AccessibleRole::Presentation)
-        .content_width(side)
-        .content_height(side)
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
         .build();
@@ -80,14 +72,8 @@ fn drawn_sized(side: i32, draw: impl Fn(&cairo::Context) + 'static) -> gtk::Draw
         cairo.scale(scale, scale);
         draw(cairo);
     });
-    area
-}
-
-/// Makes `area`, as `drawn` makes it, as large as the text scale makes [`ICON`], now and when the
-/// scale changes.
-pub fn growing(area: gtk::DrawingArea) -> gtk::DrawingArea {
     for property in ["content-width", "content-height"] {
-        length_follows_text(&area, property, ICON);
+        icon_follows_text(&area, property, side);
     }
     area
 }

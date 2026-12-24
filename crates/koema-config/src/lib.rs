@@ -15,6 +15,7 @@ pub mod language;
 pub mod media;
 pub mod layout_shapes;
 pub mod movement;
+pub mod own_program;
 pub mod shell;
 pub mod shortcuts;
 pub mod store;
@@ -62,14 +63,42 @@ pub struct FileError {
 
 impl fmt::Display for FileError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self.line {
-            Some(line) => write!(f, "{}:{line}: {}", self.file.display(), self.reason),
-            None => write!(f, "{}: {}", self.file.display(), self.reason),
-        }
+        f.write_str(&self.said(&self.file.display().to_string()))
+    }
+}
+
+/// `path` as a person reads it in a sentence: the home folder (`$HOME`) as `~`, the rest as it is.
+pub fn shown_path(path: &Path) -> String {
+    shown_path_in(path, std::env::var_os("HOME").as_deref().map(Path::new))
+}
+
+/// [`shown_path`] with the home folder given. Only whole folder names count: `/home/maria2` is not
+/// inside `/home/maria`.
+pub fn shown_path_in(path: &Path, home: Option<&Path>) -> String {
+    let inside = home
+        .filter(|home| home.has_root() && home.parent().is_some())
+        .and_then(|home| path.strip_prefix(home).ok());
+    match inside {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
     }
 }
 
 impl FileError {
+    /// What [`Display`](fmt::Display) says, with the file as [`shown_path`] writes it: for a
+    /// sentence a person reads (the full path stays in the logs).
+    pub fn shown(&self) -> String {
+        self.said(&shown_path(&self.file))
+    }
+
+    fn said(&self, file: &str) -> String {
+        match self.line {
+            Some(line) => format!("{file}:{line}: {}", self.reason),
+            None => format!("{file}: {}", self.reason),
+        }
+    }
+
     /// The error at byte `at` of `text`, the content of `file`.
     fn at(file: &Path, text: &str, at: Option<usize>, reason: String) -> Self {
         Self {

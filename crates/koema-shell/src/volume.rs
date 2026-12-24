@@ -260,8 +260,12 @@ fn safe_icon(icon: &str) -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Mixer {
     /// Whether the server answers: `None` until the first connection is made or fails, so the
-    /// page tells a server with nothing listed from no server, and says neither too soon.
+    /// page tells a server with nothing listed from no server, and says neither too soon. While the
+    /// lists are watched it answers only once `recorders` is read, so that is never empty too soon.
     pub server: Option<bool>,
+    /// Whether a server that is connected has stopped answering: what is listed here is what it said
+    /// before that, and stands until it goes on. Known only while the lists are watched.
+    pub silent: bool,
     pub outputs: Vec<Device>,
     pub inputs: Vec<Device>,
     pub apps: Vec<App>,

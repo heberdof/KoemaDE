@@ -299,7 +299,7 @@ impl Model for Appearance {
     const KEYS: &'static [Key<Self>] = &[
         Key {
             path: &["accessibility", "text_scale"],
-            description: "O tamanho do texto: 1.0 (normal), 1.25 ou 1.5. Vale para o Koema Shell, o Painel, o login, o bloqueio e os aplicativos GTK. No CSS só o font-size em px é multiplicado; um Tema seu com outra unidade não muda.",
+            description: "O tamanho do texto: 1.0 (normal), 1.25 ou 1.5. Vale para o Koema Shell, o Painel, o login, o bloqueio e os aplicativos GTK. No CSS o font-size em px é multiplicado; um Tema seu com outra unidade não muda. No Koema Shell e no Painel os ícones crescem junto, até 1.25 vez, ou até o --icon-limit do Tema.",
             get: |c| value(c.accessibility.text_scale),
             set: |c, item| {
                 c.accessibility.text_scale = item

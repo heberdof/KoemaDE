@@ -19,6 +19,28 @@ fn said(scene: &mut Scene) -> String {
     scene.says().replace('\n', " ")
 }
 
+/// The Tema's colours for a microphone and a camera in use.
+const AMBER: [u8; 3] = [232, 181, 90];
+const GREEN: [u8; 3] = [79, 192, 141];
+
+/// How many pixels of the top of the monitor, where the Ilha is, have the `colour` of something in use, once the Ilha rests.
+fn in_use_colour(scene: &mut Scene, colour: [u8; 3]) -> usize {
+    scene.a_while(Duration::from_secs(1));
+    let output = scene.koema_comp.state.space.outputs().next().unwrap().clone();
+    let rgba = camera::Screen::new(&output).frame(&mut scene.koema_comp.state, true);
+    let near = |pixel: &[u8]| {
+        pixel
+            .iter()
+            .zip(colour)
+            .all(|(have, want)| have.abs_diff(want) < 24)
+    };
+    let ilha = 48 * output.current_mode().unwrap().size.w as usize; // the wallpaper has an amber of its own
+    rgba.chunks(4)
+        .take(ilha)
+        .filter(|pixel| near(&pixel[..3]))
+        .count()
+}
+
 /// A program records: the Widget comes with its name, the Painel names it, and when the program
 /// stops the Widget goes and the Painel, which stays, says that nobody uses the microphone.
 #[test]
@@ -118,6 +140,8 @@ fn a_program_on_the_camera_makes_the_widget_and_a_link_that_waits_or_ends_unmake
 
     scene.camera("Videochamada", "active");
     assert_eq!(said(&mut scene), "Câmera em uso por Videochamada.");
+    assert!(in_use_colour(&mut scene, GREEN) > 0);
+    assert!(ilha(&scene.seen).find("label", "?").is_none());
     scene.camera("Videochamada", "paused");
     scene.until("the Widget gone", gone);
     scene.camera("Videochamada", "active");
@@ -184,20 +208,142 @@ fn a_source_that_cannot_be_read_is_said_to_be_out_of_sight_and_not_to_be_unused(
     let Some(mut scene) = Scene::start("privacidade-sem-grafo", RIGHT, false) else {
         return;
     };
-    let _recorder = scene.sound.record("Gravador", "mic", &[]);
+    // nothing is in use, and the Ilha does not look as if the camera were off
     scene.until("the Widget", widget);
+    scene.until("the question mark", |seen| ilha(seen).find("label", "?").cloned());
+    assert_eq!(
+        in_use_colour(&mut scene, GREEN),
+        0,
+        "the camera's colour says that it is in use"
+    );
+    assert_eq!(
+        said(&mut scene),
+        "Não dá para ver a câmera agora: o pw-dump, do PipeWire, não pôde ser iniciado."
+    );
     scene.open();
     scene.until("the camera out of sight", |seen| {
         painel(seen)
-            .says("Não dá para ver a câmera agora: o PipeWire não responde.")
+            .says("Não dá para ver a câmera agora: o pw-dump, do PipeWire, não pôde ser iniciado.")
             .then_some(())
     });
     assert!(!painel(&scene.seen).says("Nenhum aplicativo está usando a câmera."));
 }
 
-/// The program for the graph ends (PipeWire restarting, as far as the Shell can tell): what was
-/// on the camera is no longer known, and the Painel says so; the program that comes back after
-/// it is a new one, whole.
+/// The sound server goes, with a program on the microphone: what was known stands for a while, and then
+/// the Ilha says that it cannot tell, and does not look as if the microphone were free. It comes back:
+/// the Ilha has nothing to say.
+#[test]
+fn a_microphone_no_sound_server_answers_for_is_on_the_ilha_with_a_question_mark() {
+    let Some(mut scene) = Scene::start("privacidade-sem-som", RIGHT, true) else {
+        return;
+    };
+    let recorder = scene.sound.record("Gravador", "mic", &[]);
+    scene.until("the Widget", widget);
+    assert!(ilha(&scene.seen).find("label", "?").is_none());
+    assert!(in_use_colour(&mut scene, AMBER) > 0);
+    scene.sound.stop_pulse();
+    scene.a_while(Duration::from_secs(3));
+    assert_eq!(said(&mut scene), "Microfone em uso por Gravador.");
+    scene.until("the question mark", |seen| ilha(seen).find("label", "?").cloned());
+    assert_eq!(
+        said(&mut scene),
+        "Não dá para ver o microfone agora: o servidor de som não responde."
+    );
+    assert_eq!(
+        in_use_colour(&mut scene, AMBER),
+        0,
+        "the microphone's colour says that it is in use"
+    );
+    scene.open();
+    scene.until("the microphone out of sight", |seen| {
+        painel(seen)
+            .says("Não dá para ver o microfone agora: o servidor de som não responde.")
+            .then_some(())
+    });
+    scene.sound.stop_player(recorder);
+    assert!(scene.sound.start_pulse());
+    scene.until("nothing to say", gone);
+}
+
+/// The sound server hangs without falling, with a program on the microphone: its connection stands, and
+/// the amber goes within the time the manual says all the same. When it goes on, the Ilha is right by
+/// itself.
+#[test]
+fn a_sound_server_that_hangs_puts_the_microphone_out_of_sight_until_it_goes_on() {
+    let Some(mut scene) = Scene::start("privacidade-som-trava", RIGHT, true) else {
+        return;
+    };
+    scene.sound.record("Gravador", "mic", &[]);
+    assert_eq!(said(&mut scene), "Microfone em uso por Gravador.");
+    // longer than the wait: a server in which nothing happens does answer
+    scene.a_while(Duration::from_secs(12));
+    assert_eq!(said(&mut scene), "Microfone em uso por Gravador.");
+    scene.sound.freeze_pulse();
+    let since = Instant::now();
+    scene.until("the question mark", |seen| ilha(seen).find("label", "?").cloned());
+    let took = since.elapsed();
+    assert!(took < Duration::from_secs(15), "{took:?}");
+    assert_eq!(
+        said(&mut scene),
+        "Não dá para ver o microfone agora: o servidor de som não responde."
+    );
+    assert_eq!(in_use_colour(&mut scene, AMBER), 0);
+    scene.sound.thaw_pulse();
+    scene.until("the microphone seen again", |seen| {
+        let button = widget(seen)?;
+        (seen.description(&button) == "Microfone em uso por Gravador.").then_some(())
+    });
+}
+
+/// The sound server goes and comes back within the wait, with the same program recording: nothing ended
+/// and nothing began, so nothing is said again.
+#[test]
+fn a_sound_server_that_comes_back_soon_with_the_program_recording_is_no_news() {
+    let Some(mut scene) = Scene::start("privacidade-som-volta", RIGHT, true) else {
+        return;
+    };
+    let (heard, stop, orca) = fake_orca(scene.bus.address.clone());
+    let probe = scene.bus.connect();
+    scene
+        .koema_comp
+        .run_until(&mut scene.shell, "Orca answering", |_, _| {
+            owner(&probe, ORCA_SERVICE)
+        });
+    let heard_now = || heard.lock().unwrap().clone();
+    scene.sound.record("Gravador", "mic", &[]);
+    scene.until("the first thing said", |_| {
+        (!heard_now().is_empty()).then_some(())
+    });
+    scene.sound.stop_pulse();
+    // the Shell sees it go, and is held until the program records again: it would connect before
+    scene.a_while(Duration::from_millis(500));
+    let pid = scene.shell.pid().expect("the shell runs").to_string();
+    let signal = |name: &str| {
+        let sent = std::process::Command::new("kill").args([name, &pid]).status();
+        assert!(sent.unwrap().success());
+    };
+    signal("-STOP");
+    scene.sound.come_back_recording("Gravador");
+    signal("-CONT");
+    // a program that begins now is said once the Shell is connected again, however long that takes, and
+    // what it had to say of the first one was said before
+    scene.sound.record("Anotador", "mic", &[]);
+    scene.until("the other program said", |_| {
+        heard_now()
+            .iter()
+            .any(|said| said.contains("Anotador"))
+            .then_some(())
+    });
+    let all = heard_now();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    orca.join().unwrap();
+    let first = all.iter().filter(|said| said.contains("Gravador")).count();
+    assert_eq!(first, 1, "{all:?}");
+    assert_eq!(said(&mut scene), "Microfone em uso por Gravador e Anotador.");
+}
+
+/// The program for the graph ends and none answers again (PipeWire gone, as far as the Shell can tell):
+/// after a while what was on the camera is no longer known, and the Painel says so.
 #[test]
 fn when_the_graph_cannot_be_read_any_more_the_camera_is_out_of_sight() {
     let Some(mut scene) = Scene::start("privacidade-grafo-cai", RIGHT, true) else {
@@ -211,7 +357,8 @@ fn when_the_graph_cannot_be_read_any_more_the_camera_is_out_of_sight() {
             .says("Nenhum aplicativo está usando a câmera.")
             .then_some(())
     });
-    // the program of the graph is killed, as a crash would
+    // none answers from now on, and the program of the graph is killed, as a crash would
+    executable_file::write_executable(scene.runtime_dir.join("pw-dump/pw-dump"), "#!/bin/sh\nexit 1\n");
     let pid = scene.shell.pid().expect("the shell runs");
     let children = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap();
     for child in children.split_whitespace() {
@@ -221,11 +368,156 @@ fn when_the_graph_cannot_be_read_any_more_the_camera_is_out_of_sight() {
             let _ = std::process::Command::new("kill").args(["-9", child]).status();
         }
     }
+    // what was last known stands for a while: one that comes back soon makes nothing blink
+    scene.a_while(Duration::from_secs(3));
+    assert!(painel(&scene.seen).says("Nenhum aplicativo está usando a câmera."));
     scene.until("the camera out of sight", |seen| {
         painel(seen)
             .says("Não dá para ver a câmera agora: o PipeWire não responde.")
             .then_some(())
     });
+}
+
+/// The program for the graph hangs with a program on the camera, and so does each one after it, as when
+/// PipeWire hangs: the green goes within the time the manual says, and the hung one is ended. When one
+/// answers again the Ilha is right by itself.
+#[test]
+fn a_graph_that_hangs_after_it_answered_puts_the_camera_out_of_sight_until_it_answers_again() {
+    let Some(mut scene) = Scene::start("privacidade-grafo-trava", RIGHT, true) else {
+        return;
+    };
+    scene.camera("Videochamada", "active");
+    assert_eq!(said(&mut scene), "Câmera em uso por Videochamada.");
+    let dump = scene.runtime_dir.join("pw-dump");
+    executable_file::write_executable(dump.join("pw-dump"), "#!/bin/sh\nexec sleep 300\n");
+    let hung = children(scene.shell.pid().expect("the shell runs"), "tail");
+    let [hung] = hung.as_slice() else {
+        panic!("one program for the graph: {hung:?}")
+    };
+    let sent = std::process::Command::new("kill").args(["-STOP", hung]).status();
+    assert!(sent.unwrap().success());
+    let since = Instant::now();
+    scene.until("the question mark", |seen| ilha(seen).find("label", "?").cloned());
+    let took = since.elapsed();
+    // 10 seconds, and some for a busy machine
+    assert!(took < Duration::from_secs(15), "{took:?}");
+    assert_eq!(
+        said(&mut scene),
+        "Não dá para ver a câmera agora: o PipeWire não responde."
+    );
+    assert_eq!(in_use_colour(&mut scene, GREEN), 0);
+    let gone = !Path::new(&format!("/proc/{hung}")).exists();
+    assert!(gone, "the hung one lives on");
+    stand_in(&dump);
+    scene.until("the camera seen again", |seen| {
+        let button = widget(seen)?;
+        (seen.description(&button) == "Câmera em uso por Videochamada.").then_some(())
+    });
+}
+
+/// The real `pw-dump` and `pw-cli`, on the private PipeWire: a graph in which nothing happens for longer
+/// than the wait is no silence, since the one writes of the other; and a PipeWire that hangs is.
+#[test]
+fn a_quiet_graph_is_not_a_hung_one_with_the_real_programs() {
+    if ["pw-dump", "pw-cli"]
+        .iter()
+        .any(|program| !Path::new("/usr/bin").join(program).exists())
+    {
+        eprintln!("skipped: no pw-dump or no pw-cli");
+        return;
+    }
+    let Some(mut scene) = Scene::start("privacidade-real", RIGHT, false) else {
+        return;
+    };
+    scene.until("the question mark", |seen| ilha(seen).find("label", "?").cloned());
+    for program in ["pw-cli", "pw-dump"] {
+        let script = scene.sound.script(program);
+        executable_file::write_executable(scene.runtime_dir.join("pw-dump").join(program), script);
+    }
+    scene.until("the camera seen", gone);
+    // longer than a free camera is left alone and then waited for
+    scene.a_while(Duration::from_secs(37));
+    assert!(widget(&scene.seen).is_none(), "{}", ilha(&scene.seen).dump());
+    scene.sound.freeze_pipewire();
+    let since = Instant::now();
+    scene.until("the question mark again", |seen| {
+        ilha(seen).find("label", "?").cloned()
+    });
+    let took = since.elapsed();
+    assert!(took < Duration::from_secs(45), "{took:?}");
+    assert_eq!(
+        said(&mut scene),
+        "Não dá para ver a câmera agora: o PipeWire não responde."
+    );
+    scene.sound.thaw_pipewire();
+    scene.until("the camera seen again", gone);
+}
+
+/// Locked, nobody looks at the bar: the graph is not knocked on, and it is as soon as the session is
+/// unlocked.
+#[test]
+fn a_locked_session_does_not_knock_on_the_graph() {
+    let Some(mut scene) = Scene::start("privacidade-trancada", RIGHT, true) else {
+        return;
+    };
+    scene.camera("Videochamada", "active");
+    let feed = scene.runtime_dir.join("pw-dump/feed");
+    // what a knock leaves: an array with nothing in it (one is there from the start)
+    let knocks = || std::fs::read_to_string(&feed).unwrap().matches("[\n]\n").count();
+    let before = knocks();
+    scene.until("a knock", |_| (knocks() > before).then_some(()));
+    let mut window = TestWindow::open(
+        &mut scene.koema_comp,
+        &mut scene.shell,
+        "org.koemaos.Tela",
+        "Tela",
+    );
+    let lock = window.lock_session(&mut scene.koema_comp, &mut scene.shell);
+    // the lock is confirmed, and may be ended, once the monitor shows nothing of the session
+    let output = scene.koema_comp.state.space.outputs().next().unwrap().clone();
+    let mut screen = camera::Screen::new(&output);
+    for _ in 0..10 {
+        screen.frame(&mut scene.koema_comp.state, true);
+        scene.a_while(Duration::from_millis(100));
+    }
+    let before = knocks();
+    scene.a_while(Duration::from_secs(12));
+    assert_eq!(knocks(), before, "locked");
+    window.unlock_session(lock, &mut scene.koema_comp, &mut scene.shell);
+    let since = Instant::now();
+    scene.until("a knock once unlocked", |_| (knocks() > before).then_some(()));
+    assert!(since.elapsed() < Duration::from_secs(4), "{:?}", since.elapsed());
+}
+
+/// The Shell is killed, with no chance to end anything, and a `pw-dump` that writes nothing more, which
+/// would not see that nobody reads it, goes with it.
+#[test]
+fn a_quiet_pw_dump_does_not_outlive_a_shell_that_is_killed() {
+    let Some(mut scene) = Scene::start("privacidade-orfao", RIGHT, false) else {
+        return;
+    };
+    let dump = scene.runtime_dir.join("pw-dump");
+    executable_file::write_executable(
+        dump.join("pw-dump"),
+        "#!/bin/sh\necho $$ > \"$(dirname \"$0\")/pid\"\nprintf '[\\n]\\n'\nexec sleep 300\n",
+    );
+    let pid = scene.until("the program for the graph", |_| {
+        let pid = std::fs::read_to_string(dump.join("pid")).ok()?;
+        (!pid.trim().is_empty()).then(|| pid.trim().to_owned())
+    });
+    let shell = scene.shell.pid().expect("the shell runs").to_string();
+    let kill = |pid: &str| std::process::Command::new("kill").args(["-9", pid]).status();
+    assert!(kill(&shell).unwrap().success());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let alive = || Path::new(&format!("/proc/{pid}")).exists();
+    while alive() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let left = alive();
+    if left {
+        let _ = kill(&pid);
+    }
+    assert!(!left, "it outlived the Shell");
 }
 
 /// The Barra de Tarefas leaves the sign of a captured screen to the Widget on the same monitor,
@@ -296,16 +588,22 @@ fn with_no_widget_on_the_ilha_the_barra_shows_the_sign_as_before() {
     scene.until("the sign gone", |seen| (!sign(seen, "headless-1")).then_some(()));
 }
 
-/// How many programs the Shell has started that stand for `pw-dump` (they are `tail` after their
-/// exec): the graph is being read while there is one.
-fn dumps(pid: u32) -> usize {
+/// The programs named `name` that `pid` started.
+fn children(pid: u32, name: &str) -> Vec<String> {
     let children = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
     (children.split_whitespace())
         .filter(|child| {
-            let name = std::fs::read_to_string(format!("/proc/{child}/comm")).unwrap_or_default();
-            name.trim() == "tail"
+            let comm = std::fs::read_to_string(format!("/proc/{child}/comm")).unwrap_or_default();
+            comm.trim() == name
         })
-        .count()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// How many programs the Shell has started that stand for `pw-dump` (they are `tail` after their
+/// exec): the graph is being read while there is one.
+fn dumps(pid: u32) -> usize {
+    children(pid, "tail").len()
 }
 
 /// The graph is read only while a Widget is on an Ilha: with none the program for it is not

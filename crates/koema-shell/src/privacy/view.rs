@@ -1,5 +1,7 @@
 //! The Ilha's privacy Widget as a view: a button with an icon for each thing in use, always in the
-//! order microphone, camera, screen, and gone from the Ilha while nothing is. Every name given
+//! order microphone, camera, screen, and gone from the Ilha while nothing is. A microphone or a
+//! camera that cannot be seen is there too, in the colour of the text and with a "?": gone, it would
+//! read as one nobody uses. Every name given
 //! with `add_css_class` here is a Tema's name for that element, documented in
 //! `themes/koema-escuro.css`. The Painel de Configurações' preview of the Ilha builds the same
 //! view from a made-up [`Uses`].
@@ -23,8 +25,11 @@ pub fn island_privacy(uses: &Uses) -> gtk::Button {
     for kind in Kind::ALL {
         let icon = gtk::Image::from_gicon(&gio::ThemedIcon::from_names(kind.icons()));
         icon.add_css_class("island-privacy-icon");
-        icon.add_css_class(&format!("island-privacy-{}", kind.class()));
         content.append(&icon);
+        // Koema Comp is there while the Ilha is: the screen's is never lost
+        if kind != Kind::Screen {
+            content.append(&gtk::Label::new(Some("?")));
+        }
     }
     let button = gtk::Button::builder().child(&content).build();
     button.add_css_class("flat");
@@ -45,16 +50,30 @@ pub fn sample() -> Uses {
         microphone: Some(vec![who("Firefox")]),
         camera: Some(vec![who("Firefox")]),
         screen: Some(false),
+        ..Uses::default()
     }
 }
 
-/// Shows `uses` on a view made by [`island_privacy`]: the icon of each thing in use and no other,
-/// the whole Widget gone while nothing is, its tooltip and its description for a screen reader.
+/// Shows `uses` on a view made by [`island_privacy`]: the icon of each thing in use, that of one that
+/// cannot be seen with its "?", and no other, the whole Widget gone while there is none, its tooltip and its description for a screen reader.
 pub fn show_privacy(button: &gtk::Button, uses: &Uses) {
     let content = button.child().expect("the box of icons");
-    let icons = std::iter::successors(content.first_child(), |icon| icon.next_sibling());
-    for (icon, kind) in icons.zip(Kind::ALL) {
-        icon.set_visible(uses.is_in_use(kind));
+    let mut icons = Kind::ALL.into_iter();
+    let mut kind = Kind::Microphone;
+    for child in std::iter::successors(content.first_child(), |child| child.next_sibling()) {
+        if child.is::<gtk::Label>() {
+            child.set_visible(uses.is_lost(kind)); // of the icon before it
+            continue;
+        }
+        kind = icons.next().expect("an icon for each kind");
+        let lost = uses.is_lost(kind);
+        child.set_visible(uses.is_in_use(kind) || lost);
+        // the Tema's colour of each says that it is in use
+        let class = format!("island-privacy-{}", kind.class());
+        match lost {
+            true => child.remove_css_class(&class),
+            false => child.add_css_class(&class),
+        }
     }
     button.set_visible(uses.any());
     let tooltip = uses.tooltip();

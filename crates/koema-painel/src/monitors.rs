@@ -30,8 +30,8 @@ pub const CONFIRMATION: Duration = Duration::from_secs(15);
 /// [`CONFIRMATION`], or the seconds of `KOEMA_CONFIRMATION_SECS`: for the tests that start the
 /// Painel, whose own clock the machine's load can run past before the test looks at the question.
 fn confirmation() -> Duration {
-    (std::env::var("KOEMA_CONFIRMATION_SECS").ok())
-        .and_then(|secs| secs.parse().ok())
+    koema_shell::test_var!("KOEMA_CONFIRMATION_SECS")
+        .and_then(|secs| secs.to_str()?.parse().ok())
         .map_or(CONFIRMATION, Duration::from_secs)
 }
 const ARRANGEMENT: &[&str] = &["arrangement"];

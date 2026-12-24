@@ -10,6 +10,7 @@
 //! into `String`s that the driver zeroes after writing them to `passwd`'s terminal, the entries
 //! are emptied at once, and they are in no tooltip, description, message or log.
 
+use koema_shell::accessibility::icon_follows_text;
 use std::{
     cell::{Cell, RefCell},
     ffi::CStr,
@@ -210,7 +211,7 @@ impl Password {
 impl View {
     fn build(self: &Rc<Self>, column: &gtk::Box) {
         // Sua conta
-        self.picture.set_pixel_size(PHOTO);
+        icon_follows_text(&self.picture, "pixel-size", PHOTO);
         // the round cut is the box's: a GtkImage does not clip its own picture
         let round = gtk::Box::new(gtk::Orientation::Vertical, 0);
         round.add_css_class("avatar");

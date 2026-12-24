@@ -425,9 +425,9 @@ fn the_room_between_the_two_rates_grows_with_the_text() {
     let (ilha, painel) = between_the_rates("usage-gap-normal", 1.0);
     let (large_ilha, large_painel) = between_the_rates("usage-gap-large", 1.5);
     // the Ilha's distance is made of things that all grow with the text: 1,5 times, to a pixel
-    // or two of rounding
+    // or two of rounding, but for the arrow, an icon of 16 px that stops at 20
     assert!(
-        large_ilha * 2 >= ilha * 3 - 4,
+        (large_ilha - 20) * 2 >= (ilha - 16) * 3 - 4,
         "the rates are {ilha} px apart in the Ilha, and {large_ilha} px at 1,5"
     );
     // and the Painel's free space is not less than it was, which it was when only the figures grew

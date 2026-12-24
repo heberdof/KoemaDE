@@ -41,9 +41,10 @@ koema-aur = { path = "../koema-aur" }
 [features]
 # For the tests only: the Atualizações page takes its Flatpak helper, its reader of AppImages and
 # its forges from the test's own places (KOEMA_PAINEL_FLATPAK, KOEMA_PAINEL_REDE_LOCAL,
-# KOEMA_PAINEL_PROC) and reaches nothing of this machine's. Only the tests build it, through the
+# KOEMA_PAINEL_PROC) and reaches nothing of this machine's; the variables read through the Shell's
+# `test_var!` exist (KOEMA_PASSWD, KOEMA_SOBRE_ROOT...), here and in the Shell's library. Only the tests build it, through the
 # dev-dependency below; koema-appimage refuses it in a release build.
-test-server = ["koema-appimage/test-server", "koema-aur/test-server"]
+test-server = ["koema-appimage/test-server", "koema-aur/test-server", "koema-shell/test-server"]
 
 [dev-dependencies]
 koema-painel = { path = ".", features = ["test-server"] }

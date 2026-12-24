@@ -29,6 +29,7 @@ use koema_painel::{
     place, slider_stop,
 };
 use koema_shell::{
+    accessibility::icon_follows_text,
     apps::Marker,
     clock,
     theme::{self, BUILTIN, StartSymbol, Tema},
@@ -99,6 +100,7 @@ impl Painel {
             .icon_name(koema_painel::APP_ID)
             .build();
         window.add_css_class("koema-painel");
+        koema_shell::accessibility::icons_follow_text(&WidgetExt::display(&window));
         // the title at the left, as the Moldura draws the title of the other windows: GTK centres
         // the one it makes itself, so the title is the first thing of the bar and the middle empty
         let title = gtk::Label::builder()
@@ -1998,7 +2000,7 @@ impl AppList {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             row.add_css_class("app-row");
             let icon = app_icon(app);
-            icon.set_pixel_size(24);
+            icon_follows_text(&icon, "pixel-size", 24);
             row.append(&icon);
             row.append(
                 &gtk::Label::builder()
@@ -2327,7 +2329,7 @@ impl Bar {
             ColorScheme::Dark => self.root.remove_css_class("stage-light"),
         }
         self.provider
-            .load_from_string(&theme::scoped(&tema.css, &format!(".{}", self.scope)));
+            .load_from_string(&preview_css(&tema.css, &self.scope));
         let symbol = match &tema.start_symbol {
             StartSymbol::Builtin(svg) => theme::load_symbol(svg),
             StartSymbol::File(path) => std::fs::read(path)
@@ -2408,4 +2410,13 @@ pub(crate) fn switch_keys(switch: &gtk::Switch) {
         Some(gtk::ActivateAction::get()),
     ));
     switch.add_controller(keys);
+}
+
+/// `css`, of a Tema, for the preview whose class is `scope`. A preview is drawn at the usual text
+/// whatever the Acessibilidade says, so the icons with no size of their own stay 16 px in it.
+pub(crate) fn preview_css(css: &str, scope: &str) -> String {
+    format!(
+        ".{scope} {{ -gtk-icon-size: 16px; }}\n{}",
+        theme::scoped(css, &format!(".{scope}"))
+    )
 }

@@ -1212,10 +1212,13 @@ fn rule_value(file: &str, selector: &str, property: &str) -> Option<String> {
     found
 }
 
-/// The pixels of a CSS length in a built-in Tema's rule.
+/// The pixels of a CSS length in a built-in Tema's rule; a `var()` is the one of the medium bar.
 fn px(file: &str, selector: &str, property: &str) -> i32 {
     let value =
         rule_value(file, selector, property).unwrap_or_else(|| panic!("{file}: {selector} {property}"));
+    if let Some(name) = value.strip_prefix("var(").and_then(|name| name.strip_suffix(')')) {
+        return px(file, ".taskbar", name);
+    }
     value
         .split_whitespace()
         .next()
@@ -2543,10 +2546,10 @@ fn the_builtins_follow_the_identitys_colours_radii_and_shadows() {
             "{file}: the menu's glass follows its corners"
         );
         // every radius is one of the identity's, or a pill or a circle that follows a size
-        let allowed: BTreeSet<String> = ["controle", "cartao", "menu", "painel-flutuante"]
+        let allowed: BTreeSet<String> = ["controle", "cartao", "menu", "painel-flutuante", "pilula"]
             .iter()
             .map(|name| radius(name))
-            .chain(["0", "3px", "9px", "10px", "11px", "16px"].map(str::to_owned))
+            .chain(["0", "3px", "9px", "10px", "11px"].map(str::to_owned))
             .collect();
         for line in css
             .lines()
@@ -2706,26 +2709,37 @@ fn the_fallback_sheets_use_the_identitys_colours() {
 /// the targets; every item of the bar is on it.
 #[test]
 fn the_barra_de_tarefas_has_one_table_for_its_three_sizes_in_both_temas() {
-    // (size, the bar, the target, the icon, the space between targets)
-    const TABLE: [(&str, i32, i32, i32, i32); 3] = [
-        ("small", 44, 36, 24, 4),
-        ("medium", 52, 44, 28, 8),
-        ("large", 64, 56, 36, 8),
+    // (size, the bar, the target, the icon, the icon beside the largest text, the space between
+    // targets)
+    const TABLE: [(&str, i32, i32, i32, i32, i32); 3] = [
+        ("small", 44, 36, 24, 28, 4),
+        ("medium", 52, 44, 28, 32, 8),
+        ("large", 64, 56, 36, 44, 8),
     ];
     for file in ["koema-escuro.css", "koema-claro.css"] {
-        for (size, bar, target, icon, space) in TABLE {
+        for (size, bar, target, icon, grown, space) in TABLE {
             // the medium bar is the rules of the base
             let (bar_rule, scope) = match size {
                 "medium" => (".taskbar".to_owned(), String::new()),
                 size => (format!(".taskbar-{size}"), format!(".taskbar-{size} ")),
             };
             assert_eq!(px(file, &bar_rule, "min-height"), bar, "{file}: the {size} bar");
+            // a length the bar of this size has a value of its own for, or the medium one's
+            let of_bar = |name: &str| match rule_value(file, &bar_rule, name) {
+                Some(_) => px(file, &bar_rule, name),
+                None => px(file, ".taskbar", name),
+            };
             // an item in the table: the size the Tema gives it here
             let of = |item: &str, property: &str| -> i32 {
-                let own = rule_value(file, &format!("{scope}.taskbar-{item}"), property);
-                match own {
-                    Some(_) => px(file, &format!("{scope}.taskbar-{item}"), property),
-                    None => px(file, &format!(".taskbar-{item}"), property),
+                let own = format!("{scope}.taskbar-{item}");
+                let selector = match rule_value(file, &own, property) {
+                    Some(_) => own,
+                    None => format!(".taskbar-{item}"),
+                };
+                let value = rule_value(file, &selector, property).unwrap_or_default();
+                match value.strip_prefix("var(").and_then(|name| name.strip_suffix(')')) {
+                    Some(name) => of_bar(name),
+                    None => px(file, &selector, property),
                 }
             };
             for item in [
@@ -2780,6 +2794,25 @@ fn the_barra_de_tarefas_has_one_table_for_its_three_sizes_in_both_temas() {
                 "{file}: the {size} bar's space between apps"
             );
             assert_eq!(of("app", "-gtk-icon-size"), icon, "{file}: the {size} bar's icon");
+            // in the middle of the target, it grows with the text until it meets the Marcador
+            assert_eq!(
+                rule_value(file, ".taskbar", "--icon-limit").as_deref(),
+                Some("calc(var(--taskbar-target) - 4 * var(--taskbar-marker))"),
+                "{file}"
+            );
+            for property in ["min-height", "margin-bottom"] {
+                assert_eq!(
+                    of("app-marker", property),
+                    of_bar("--taskbar-marker"),
+                    "{file}: {size}"
+                );
+            }
+            let limit = of_bar("--taskbar-target") - 4 * of_bar("--taskbar-marker");
+            assert_eq!(
+                (icon * 5 / 4).min(limit),
+                grown,
+                "{file}: the {size} bar's icon beside the largest text"
+            );
             assert_eq!(
                 of("start-button", "-gtk-icon-size"),
                 icon,

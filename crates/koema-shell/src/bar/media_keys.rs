@@ -11,6 +11,7 @@ use gtk4::{self as gtk, gdk, glib, prelude::*};
 use gtk4_layer_shell::{Edge, Layer, LayerShell};
 use koema_protocol::client::koema_shell_v1::MediaKey;
 use koema_shell::{
+    accessibility::icon_follows_text,
     exclusive::{Exclusive, Step},
     media::Button,
     osd::{self, Indicator},
@@ -25,15 +26,12 @@ use crate::{
 const CLASS: &str = "key-indicator";
 /// How long the indicator stays after the last key.
 const STAYS: Duration = Duration::from_millis(1500);
-/// The milliseconds a test gives the indicator to hold it on the screen longer than it stays: what
-/// it reads from the screen is then still there when a loaded machine reads it, late.
-const STAYS_ENV: &str = "KOEMA_KEY_INDICATOR_MS";
 
-/// [`STAYS`], or what [`STAYS_ENV`] says.
+/// [`STAYS`], or the milliseconds a test gives the indicator to hold it on the screen longer than it
+/// stays: what it reads from the screen is then still there when a loaded machine reads it, late.
 fn stays() -> Duration {
-    let wanted = std::env::var(STAYS_ENV)
-        .ok()
-        .and_then(|millis| millis.parse().ok());
+    let wanted = koema_shell::test_var!("KOEMA_KEY_INDICATOR_MS")
+        .and_then(|millis| millis.to_str()?.parse().ok());
     wanted.map_or(STAYS, Duration::from_millis)
 }
 /// Between the indicator and the monitor's bottom edge.
@@ -216,7 +214,7 @@ fn build(monitor: Option<&gdk::Monitor>) -> (gtk::Window, gtk::Image, gtk::Progr
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     content.add_css_class(CLASS);
     let icon = gtk::Image::new();
-    icon.set_pixel_size(32);
+    icon_follows_text(&icon, "pixel-size", 32);
     icon.add_css_class("key-indicator-icon");
     let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
     column.set_valign(gtk::Align::Center);

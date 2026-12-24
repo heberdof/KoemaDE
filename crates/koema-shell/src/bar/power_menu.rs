@@ -5,6 +5,7 @@
 //! keyboard is put on Cancelar, and Confirmar takes no click for as long as a double click
 //! lasts (a Painel that grows upwards puts it where the pointer was).
 
+use koema_shell::accessibility::icon_follows_text;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -208,7 +209,7 @@ impl PowerMenus {
                             // the name is the tooltip's and the screen reader's
                             true => {
                                 let image = gtk::Image::from_gicon(&icon);
-                                image.set_pixel_size(20);
+                                icon_follows_text(&image, "pixel-size", 20);
                                 let button = gtk::Button::builder().child(&image).build();
                                 button.add_css_class("start-menu-power-button");
                                 button

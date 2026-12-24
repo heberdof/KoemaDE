@@ -3,6 +3,8 @@
 //! the real `bwrap`; each has a control outside it, so a "blocked" is not a probe that never worked.
 
 mod common;
+#[path = "../../koema-shell/tests/executable_file/mod.rs"]
+mod executable_file;
 
 use std::{
     fs::{self, File},
@@ -23,24 +25,8 @@ use koema_appimage::{
 
 fn script(dir: &Path, body: &str) -> PathBuf {
     let path = dir.join("probe.sh");
-    fs::write(&path, format!("#!/usr/bin/bash\n{body}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    executable_file::write_executable(&path, format!("#!/usr/bin/bash\n{body}\n"));
     path
-}
-
-/// Runs `command` to the end, again while the file to run is "busy": the descriptor this test
-/// wrote it through lives, for a moment, in the child that another test's thread has just forked
-/// (it is closed on exec, not on fork), and the kernel refuses to run a file open for writing.
-fn output_of(command: &mut Command) -> std::process::Output {
-    for _ in 0..500 {
-        match command.output() {
-            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            other => return other.unwrap(),
-        }
-    }
-    panic!("the file to run was busy for five seconds: {command:?}");
 }
 
 fn limits() -> Limits {
@@ -70,7 +56,7 @@ fn the_confined_probe_reaches_neither_the_network_nor_the_home() {
     let args = [port.as_str(), secret.to_str().unwrap()];
 
     // control: the same probe, not confined, reaches the listener and the file
-    let control = output_of(Command::new(&probe).args(args).stdin(File::open(&input).unwrap()));
+    let control = Command::new(&probe).args(args).stdin(File::open(&input).unwrap()).output().unwrap();
     let control = String::from_utf8(control.stdout).unwrap();
     assert!(
         control.contains("net=reached") && control.contains("file=read"),
@@ -269,12 +255,12 @@ fn an_appimage_that_would_leave_a_sentinel_if_run_is_read_and_never_run() {
         Some("zsync|https://example.org/x.zsync"),
         &plain_squashfs(Compressor::Zstd),
     );
-    let path = write(&dir, "armed.AppImage", &image);
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = dir.join("armed.AppImage");
+    executable_file::write_executable(&path, &image);
 
     // control: the fixture is armed, and when run, it leaves the sentinel (it is the test's own harmless bytes)
     if cfg!(target_arch = "x86_64") {
-        assert!(output_of(&mut Command::new(&path)).status.success());
+        assert!(Command::new(&path).output().unwrap().status.success());
         assert!(exists(&sentinel), "the fixture is not armed");
         fs::remove_file(&sentinel).unwrap();
     }

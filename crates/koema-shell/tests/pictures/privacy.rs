@@ -138,6 +138,7 @@ impl Condition {
             microphone: Some(self.microphone.iter().copied().map(who).collect()),
             camera: Some(self.camera.iter().copied().map(who).collect()),
             screen: Some(self.screen),
+            ..Uses::default()
         }
         .spoken()
     }
@@ -373,6 +374,53 @@ fn pictures_of_the_privacy_widget_with_larger_text_and_high_contrast() {
     }
 }
 
+/// Nothing is in use and the camera cannot be seen (no `pw-dump`): what the Ilha shows.
+#[test]
+#[ignore]
+fn pictures_of_the_ilha_with_the_camera_out_of_sight() {
+    let Some(mut camera) = Camera::new() else { return };
+    let Some(mut scene) = start("fotos-ilha-cega", false) else {
+        return;
+    };
+    for combination in [COMBINATIONS[0], COMBINATIONS[3]] {
+        look(&mut scene, combination, "");
+        // told only after a while
+        scene.until("the Widget", widget);
+        scene.a_while(Duration::from_secs(1));
+        shoot(
+            &mut scene,
+            &mut camera,
+            ("camera-fora-de-vista-so", "ilha"),
+            combination,
+            false,
+        );
+    }
+}
+
+/// Nothing is in use and the microphone cannot be seen (no sound server): what the Ilha shows.
+#[test]
+#[ignore]
+fn pictures_of_the_ilha_with_the_microphone_out_of_sight() {
+    let Some(mut camera) = Camera::new() else { return };
+    let Some(mut scene) = start("fotos-ilha-surda", true) else {
+        return;
+    };
+    scene.sound.stop_pulse();
+    for combination in [COMBINATIONS[0], COMBINATIONS[3]] {
+        look(&mut scene, combination, "");
+        // told only after a while
+        scene.until("the Widget", widget);
+        scene.a_while(Duration::from_secs(1));
+        shoot(
+            &mut scene,
+            &mut camera,
+            ("microfone-fora-de-vista-so", "ilha"),
+            combination,
+            false,
+        );
+    }
+}
+
 /// The camera cannot be seen (no `pw-dump`): the Painel says so, with a program on the microphone.
 #[test]
 #[ignore]
@@ -392,7 +440,7 @@ fn pictures_of_the_privacy_painel_with_the_camera_out_of_sight() {
         scene.open();
         scene.until("the camera out of sight", |seen| {
             painel(seen)
-                .says("Não dá para ver a câmera agora: o PipeWire não responde.")
+                .says("Não dá para ver a câmera agora: o pw-dump, do PipeWire, não pôde ser iniciado.")
                 .then_some(())
         });
         scene.koema_comp.idle(&mut scene.shell);
@@ -404,7 +452,10 @@ fn pictures_of_the_privacy_painel_with_the_camera_out_of_sight() {
             true,
         );
         close_painel(&mut scene);
-        end(&mut scene, &state, players);
+        // not `end`: the Widget stays for the camera
+        for player in players {
+            scene.sound.stop_player(player);
+        }
     }
     let _ = ilha;
 }

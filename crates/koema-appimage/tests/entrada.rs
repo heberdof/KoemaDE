@@ -89,7 +89,10 @@ fn hostile_names_stay_in_the_name() {
             },
             "{name:?}"
         );
-        assert_eq!(get("Exec").as_deref(), Some("koema-appimage-abrir an-id"));
+        assert_eq!(
+            get("Exec").as_deref(),
+            Some("/usr/bin/koema-appimage-abrir an-id")
+        );
         assert_eq!(get("Type").as_deref(), Some("Application"));
         assert_eq!(get("Categories").as_deref(), Some("Utility;"));
         assert_eq!(get("Terminal").as_deref(), Some("true"));

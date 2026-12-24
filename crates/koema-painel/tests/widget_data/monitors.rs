@@ -578,6 +578,26 @@ fn confirming_keeps_the_change() {
     assert_eq!(in_file(&dir).len(), 3);
 }
 
+/// A monitor turned off is written with the place it had; with one on each side, the gap closes
+/// and that place is also the next one's. Koema Comp must not lay the two over each other.
+#[test]
+fn a_monitor_turned_off_keeps_a_place_in_the_file_that_the_next_one_may_take() {
+    let dir = config_dir("monitors-off-place");
+    let mut monitors = real(&dir);
+    let mut turn = |monitor, on| {
+        let change = Change::Enabled { monitor, on };
+        monitors.change(change, Instant::now()).unwrap();
+        in_file(&dir)
+    };
+    let hdmi = connector("HDMI-A-1");
+    assert_eq!(turn(1, false)[1], (connector("eDP-1"), false, 2560, 360));
+    turn(1, true);
+    assert_eq!(turn(2, true)[2], (hdmi.clone(), true, 4480, 0));
+    let after = turn(1, false);
+    assert_eq!(after[1], (connector("eDP-1"), false, 2560, 0));
+    assert_eq!(after[2], (hdmi, true, 2560, 0));
+}
+
 #[test]
 fn closing_the_painel_while_it_counts_writes_the_arrangement_before_back() {
     let dir = config_dir("monitors-close");

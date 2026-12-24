@@ -7,7 +7,7 @@
 mod private_sound;
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     os::unix::net::UnixListener,
     rc::Rc,
     time::{Duration, Instant},
@@ -657,5 +657,91 @@ fn when_the_server_goes_the_recorders_go_and_the_server_is_said_not_to_answer() 
         until(context, "the server again", || {
             source.mixer().server == Some(true)
         });
+    });
+}
+
+/// A server that goes and comes back with a program recording: it is never said to answer while the
+/// list of who records is not read, which would be "nobody".
+#[test]
+fn a_server_that_comes_back_does_not_say_that_nobody_records_before_it_has_the_list() {
+    let Some(mut sound) = Sound::start_with_microphones("recorders-back", &["a"], &["mic"]) else {
+        return;
+    };
+    in_own_context(|context| {
+        let source = Source::start(Some(&sound.address), |_| {});
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let sink = told.clone();
+        source.watch(move |source| {
+            let mixer = source.mixer();
+            sink.borrow_mut()
+                .push((mixer.server, microphone(&mixer.recorders).len()));
+        });
+        sound.record("Zoom", "mic", &[]);
+        until(context, "its stream", || names_of(&source) == ["Zoom"]);
+        sound.stop_pulse();
+        until(context, "no server", || source.mixer().server == Some(false));
+        told.borrow_mut().clear();
+        // the source does not connect meanwhile: its loop is not turned
+        sound.come_back_recording("Zoom");
+        until(context, "its stream again", || names_of(&source) == ["Zoom"]);
+        assert!(!told.borrow().contains(&(Some(true), 0)), "{:?}", told.borrow());
+    });
+}
+
+/// [`until`] with `time` instead of a few seconds.
+fn until_in(context: &glib::MainContext, time: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + time;
+    while !done() && Instant::now() < deadline {
+        while context.iteration(false) {}
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    done()
+}
+
+/// Who starts to watch once the connection is made is not told that nobody records before the list is
+/// read either.
+#[test]
+fn who_watches_late_is_not_told_that_the_server_answers_before_the_list_is_read() {
+    let Some(mut sound) = Sound::start_with_microphones("recorders-late", &["a"], &["mic"]) else {
+        return;
+    };
+    in_own_context(|context| {
+        sound.record("Zoom", "mic", &[]);
+        let source = Source::start(Some(&sound.address), |_| {});
+        until(context, "connected", || source.output().is_some());
+        source.watch(|_| {});
+        assert_eq!(source.mixer().server, None);
+        until(context, "the list", || source.mixer().server == Some(true));
+        assert_eq!(names_of(&source), ["Zoom"]);
+    });
+}
+
+/// The server hangs before it gives the lists, for longer than libpulse waits for an answer (30
+/// seconds): each list ends in an error, on a connection that stands. They are asked for again.
+#[test]
+fn a_list_that_ends_in_an_error_is_asked_for_again() {
+    let Some(mut sound) = Sound::start_with_microphones("lists-error", &["a"], &["mic"]) else {
+        return;
+    };
+    in_own_context(|context| {
+        sound.play("Tocador", &[]);
+        let playing = || !sound.pactl(&["list", "short", "sink-inputs"]).trim().is_empty();
+        until(context, "the program that plays", playing);
+        let source = Source::start(Some(&sound.address), |_| {});
+        until(context, "connected", || source.output().is_some());
+        sound.freeze_pulse();
+        source.watch(|_| {});
+        until_in(context, Duration::from_secs(32), || false);
+        assert_eq!(source.mixer().server, None);
+        sound.thaw_pulse();
+        let whole = || {
+            let mixer = source.mixer();
+            mixer.server == Some(true)
+                && names(&mixer.outputs) == ["a"]
+                && names(&mixer.inputs) == ["mic"]
+                && mixer.apps.len() == 1
+        };
+        let read = until_in(context, Duration::from_secs(10), whole);
+        assert!(read, "{:?}", source.mixer());
     });
 }

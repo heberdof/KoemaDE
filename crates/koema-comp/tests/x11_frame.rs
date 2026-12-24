@@ -4,6 +4,8 @@
 mod common;
 
 use common::{x11::*, *};
+use std::time::{Duration, Instant};
+
 use koema_comp::{BTN_LEFT, frame::TITLE_BAR_HEIGHT};
 use smithay::{
     utils::Rectangle,
@@ -267,6 +269,20 @@ fn x_screen_size(koema_comp: &mut XHeadless) -> (u16, u16) {
     })
 }
 
+/// [`x_screen_size`] once it is `size`: XWayland takes the new size of the monitor a moment after
+/// Koema Comp gives it.
+fn x_screen_size_becomes(koema_comp: &mut XHeadless, size: (u16, u16)) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while x_screen_size(koema_comp) != size {
+        assert!(
+            Instant::now() < deadline,
+            "the X11 screen is {:?}, not {size:?}",
+            x_screen_size(koema_comp)
+        );
+        koema_comp.pump();
+    }
+}
+
 /// The XSETTINGS an X11 app reads, as `(name, value)` of the whole numbers in them.
 fn xsettings(koema_comp: &mut XHeadless) -> Vec<(String, i32)> {
     let display = koema_comp.display();
@@ -326,10 +342,7 @@ fn an_x11_app_draws_at_scale_2_and_looks_the_size_of_a_wayland_app_on_a_scale_2_
     let output = koema_comp.output.clone();
     koema_comp.state.set_output_scale(&output, 2.0);
     // XWayland works in the monitor's own pixels
-    assert_eq!(
-        x_screen_size(&mut koema_comp),
-        (OUTPUT_SIZE.0 as u16, OUTPUT_SIZE.1 as u16)
-    );
+    x_screen_size_becomes(&mut koema_comp, (OUTPUT_SIZE.0 as u16, OUTPUT_SIZE.1 as u16));
 
     let mut app = koema_comp.open_x11_app("X11", false);
     let window = koema_comp.x11_window(&app).unwrap();
@@ -357,7 +370,7 @@ fn an_x11_app_draws_at_scale_2_and_koema_comp_shrinks_it_on_a_scale_1_5_monitor(
     let output = koema_comp.output.clone();
     koema_comp.state.set_output_scale(&output, 1.5);
     // its screen is the monitor's logical size, 853x480, in its own pixels of twice that
-    assert_eq!(x_screen_size(&mut koema_comp), (1707, 960));
+    x_screen_size_becomes(&mut koema_comp, (1707, 960));
     let settings = xsettings(&mut koema_comp);
     assert_eq!(
         xsetting(&settings, "Xft/DPI"),

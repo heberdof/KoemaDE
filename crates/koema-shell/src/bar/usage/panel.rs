@@ -302,7 +302,8 @@ fn footer(panels: &Panels) -> gtk::Button {
     button.add_css_class("usage-footer");
     let panels = panels.clone();
     button.connect_clicked(move |_| {
-        let command = format!("koema-painel --pagina {}", usage::network::PAGE);
+        let command =
+            koema_shell::own_program::command("koema-painel", &format!("--pagina {}", usage::network::PAGE));
         let launched = koema_shell::accounts::parental::launch_command(&command);
         if let Err(error) = launched {
             eprintln!("{} {error}", gettext("Koema Shell: velocidade da rede:"));

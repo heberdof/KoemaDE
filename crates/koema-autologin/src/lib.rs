@@ -17,8 +17,10 @@ use std::{
 
 /// greetd's configuration for the KoemaOS, shipped by the `koemaos` package.
 pub const GREETD_FILE: &str = "/etc/greetd/koemaos.toml";
-/// What greetd runs for the automatic login: the real session.
-pub const SESSION_COMMAND: &str = "koema-comp --real-session";
+/// What greetd runs for the automatic login: the real session, by its full path, for greetd reads the
+/// person's `~/.profile` first, and a `PATH` changed there would choose another. Only that door is
+/// closed: who writes that file can still `exec` anything in it, or export `LD_PRELOAD`.
+pub const SESSION_COMMAND: &str = "/usr/bin/koema-comp --real-session";
 const SECTION: &str = "initial_session";
 
 /// What the helper was asked.

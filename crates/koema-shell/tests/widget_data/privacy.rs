@@ -4,7 +4,7 @@
 
 use koema_shell::{
     privacy::{
-        Kind, Uses, Who,
+        Kind, Lost, Uses, Who,
         graph::{Arrays, Graph},
         microphone,
     },
@@ -274,6 +274,7 @@ fn what_is_in_use_is_said_once_for_each_thing_and_the_name_of_each_program() {
         microphone: Some(vec![who("Firefox", "firefox")]),
         camera: Some(vec![who("Zoom", "zoom"), who("Obs", "obs")]),
         screen: Some(true),
+        ..Uses::default()
     };
     assert_eq!(uses.in_use(), vec![Kind::Microphone, Kind::Camera, Kind::Screen]);
     assert_eq!(
@@ -299,6 +300,7 @@ fn nothing_in_use_is_not_shown_and_a_source_that_cannot_be_seen_shows_nothing_ei
         microphone: Some(vec![]),
         camera: Some(vec![]),
         screen: Some(false),
+        ..Uses::default()
     };
     assert!(!nobody.any());
     assert_eq!(nobody.spoken(), "");
@@ -311,18 +313,82 @@ fn nothing_in_use_is_not_shown_and_a_source_that_cannot_be_seen_shows_nothing_ei
     assert_eq!(some.in_use(), vec![Kind::Screen]);
 }
 
+/// A camera's source that failed is not the same as one that has not answered yet: the bar without a
+/// word would read as a camera that is off.
+#[test]
+fn a_camera_that_cannot_be_seen_is_told_and_is_not_in_use() {
+    let lost = Uses {
+        microphone: Some(vec![who("Firefox", "firefox")]),
+        camera_lost: Some(Lost::NoAnswer),
+        ..Uses::default()
+    };
+    assert_eq!(lost.in_use(), vec![Kind::Microphone]);
+    assert_eq!(
+        lost.tooltip(),
+        "Microfone em uso por Firefox.\nNão dá para ver a câmera agora: o PipeWire não responde."
+    );
+    let only = Uses {
+        camera_lost: Some(Lost::NoAnswer),
+        ..Uses::default()
+    };
+    assert!(only.any() && !only.is_in_use(Kind::Camera));
+    assert_eq!(
+        only.started(&Uses::default()),
+        "",
+        "nothing began: nothing is said aloud"
+    );
+    let missing = Uses {
+        camera_lost: Some(Lost::NoProgram),
+        ..Uses::default()
+    };
+    assert_eq!(
+        missing.tooltip(),
+        "Não dá para ver a câmera agora: o pw-dump, do PipeWire, não pôde ser iniciado."
+    );
+}
+
+/// The same for the microphone, whose source is the sound server.
+#[test]
+fn a_microphone_that_cannot_be_seen_is_told_and_is_not_in_use() {
+    let lost = Uses {
+        microphone_lost: true,
+        ..Uses::default()
+    };
+    assert!(lost.any() && !lost.is_in_use(Kind::Microphone));
+    assert_eq!(
+        lost.tooltip(),
+        "Não dá para ver o microfone agora: o servidor de som não responde."
+    );
+    assert_eq!(
+        lost.started(&Uses::default()),
+        "",
+        "nothing began: nothing is said aloud"
+    );
+    let both = Uses {
+        camera_lost: Some(Lost::NoAnswer),
+        ..lost
+    };
+    assert_eq!(
+        both.tooltip(),
+        "Não dá para ver o microfone agora: o servidor de som não responde.\n\
+         Não dá para ver a câmera agora: o PipeWire não responde."
+    );
+}
+
 #[test]
 fn only_what_begins_is_said_aloud_and_not_what_goes_on_or_ends() {
     let before = Uses {
         microphone: Some(vec![who("Firefox", "firefox")]),
         camera: Some(vec![]),
         screen: Some(false),
+        ..Uses::default()
     };
     assert_eq!(before.started(&before), "");
     let now = Uses {
         microphone: Some(vec![who("Firefox", "firefox"), who("Zoom", "zoom")]),
         camera: Some(vec![who("Zoom", "zoom")]),
         screen: Some(true),
+        ..Uses::default()
     };
     assert_eq!(
         now.started(&before),
@@ -359,6 +425,7 @@ fn the_painel_says_nobody_in_one_way_and_cannot_see_in_another() {
         microphone: Some(vec![]),
         camera: Some(vec![]),
         screen: Some(false),
+        ..Uses::default()
     };
     assert_eq!(
         nobody(Kind::Microphone, &seen),
@@ -469,4 +536,9 @@ fn a_stream_that_names_no_program_is_named_for_the_program_that_made_it() {
     assert_eq!(graph.cameras(), vec![who("Navegador", CAMERA_ICON)]);
     graph.apply(&json!([{ "id": 7, "info": null }]));
     assert_eq!(graph.cameras(), vec![who("Aplicativo", CAMERA_ICON)]);
+}
+
+#[test]
+fn a_pw_dump_put_first_in_the_path_is_not_the_one_that_tells_of_the_camera() {
+    crate::first_in_path::a_fake_is_not_chosen("pw-dump", &koema_shell::privacy::graph::program());
 }

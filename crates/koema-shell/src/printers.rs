@@ -278,11 +278,11 @@ impl Client {
         }
     }
 
-    /// CUPS on its own socket (`KOEMA_CUPS_SOCKET` names another: the tests' own), as the user
+    /// CUPS on its own socket (`KOEMA_CUPS_SOCKET` names another in the tests' build), as the user
     /// running this.
     pub fn system() -> Self {
         Client::new(
-            std::env::var_os("KOEMA_CUPS_SOCKET").unwrap_or_else(|| SOCKET.into()),
+            crate::test_var!("KOEMA_CUPS_SOCKET").unwrap_or_else(|| SOCKET.into()),
             user_name(),
         )
     }

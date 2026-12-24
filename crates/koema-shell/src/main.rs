@@ -18,6 +18,7 @@ mod errors;
 mod island_bars;
 mod koema_comp;
 mod password_window;
+#[cfg(feature = "test-server")]
 mod scripted_helper;
 
 use std::{cell::RefCell, rc::Rc};
@@ -82,10 +83,13 @@ fn build_taskbars(app: &gtk::Application) {
     // the session's polkit agent (only in the Koema's own session), and its password window
     // the tests' helper (KOEMA_POLKIT_HELPER) in place of polkit's, which would run PAM on this
     // machine's real accounts
+    #[cfg(feature = "test-server")]
     let helper: Box<dyn koema_shell::polkit::Helper> = match scripted_helper::Scripted::from_env() {
         Some(scripted) => Box::new(scripted),
         None => Box::new(koema_shell::polkit::Polkit),
     };
+    #[cfg(not(feature = "test-server"))]
+    let helper = Box::new(koema_shell::polkit::Polkit);
     let polkit = password_window::start(app, system_bus.as_ref(), helper, |text| {
         errors::tell(Source::Polkit, text)
     });
@@ -253,6 +257,7 @@ struct Theming {
 }
 
 fn follow_themes(display: &gdk::Display) {
+    koema_shell::accessibility::icons_follow_text(display);
     let provider = gtk::CssProvider::new();
     gtk::style_context_add_provider_for_display(display, &provider, TEMA_PRIORITY);
     let mut themes = Themes::new(koema_config::dir());

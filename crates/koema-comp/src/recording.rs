@@ -987,6 +987,11 @@ fn recover_in(program: &Path, folder: &Path) -> usize {
     finished
 }
 
+// here and not inside `tests`: the path of a module in an inline one starts elsewhere
+#[cfg(test)]
+#[path = "../../koema-shell/tests/executable_file/mod.rs"]
+mod executable_file;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -994,12 +999,10 @@ mod tests {
     /// A stand-in for the encoder's remux: it copies the input to the output.
     fn copier(dir: &Path) -> PathBuf {
         let script = dir.join("copier.sh");
-        std::fs::write(
+        executable_file::write_executable(
             &script,
             "#!/bin/sh\nprev=''; in=''\nfor a in \"$@\"; do [ \"$prev\" = '-i' ] && in=\"$a\"; prev=\"$a\"; done\nfor last; do :; done\ncp \"$in\" \"$last\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        );
         script
     }
 

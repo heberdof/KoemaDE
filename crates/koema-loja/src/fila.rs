@@ -21,7 +21,10 @@ use crate::{
 
 /// Opens the Painel on its page Atualizações, or brings it there if it is open.
 pub fn open_updates() {
-    let command = format!("koema-painel --pagina {}", koema_shell::updates::notice::PAGE);
+    let command = koema_shell::own_program::command(
+        "koema-painel",
+        &format!("--pagina {}", koema_shell::updates::notice::PAGE),
+    );
     let launched = gio::AppInfo::create_from_commandline(&command, None, gio::AppInfoCreateFlags::NONE)
         .and_then(|info| info.launch(&[], None::<&gio::AppLaunchContext>));
     if let Err(error) = launched {

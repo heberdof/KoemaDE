@@ -2,7 +2,11 @@
 //! and what goes wrong: against an installation and a repository of the test's own (`common`).
 mod common;
 
-use std::{fs, os::unix::fs::symlink, path::PathBuf};
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+};
 
 use common::*;
 use gio::prelude::CancellableExt;
@@ -325,8 +329,8 @@ fn no_free_space_is_told() {
     let env = Env::new("sem-espaco");
     env.publish_here(&App { payload: 1024 * 1024, ..App::default() });
     env.add_test_remote();
-    // the installation asks for more free space than a disk has
-    run_ostree_config(&env, "core.min-free-space-size", "900GB");
+    // the installation asks for more free space than this disk has
+    run_ostree_config(&env, "core.min-free-space-size", &more_than_the_disk(&env.sys));
     let flatpak = env.flatpak();
     let plan = flatpak.plan(&install("org.test.App"), &cancel());
     let result = match plan {
@@ -340,7 +344,17 @@ fn no_free_space_is_told() {
 fn run_ostree_config(env: &Env, key: &str, value: &str) {
     let repo = format!("--repo={}", env.sys.join("repo").display());
     let status = env.cmd("ostree").arg(repo).args(["config", "set", key, value]).status().unwrap();
-    assert!(status.success());
+    assert!(status.success(), "ostree did not take {key}={value}");
+}
+
+/// Twice the size of the file system that holds `path`, in OSTree's unit: its free space never reaches that.
+fn more_than_the_disk(path: &Path) -> String {
+    let out = std::process::Command::new("stat").args(["-f", "-c", "%b %S"]).arg(path).output().unwrap();
+    assert!(out.status.success(), "stat -f: {}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8(out.stdout).unwrap();
+    let (blocks, size) = text.trim().split_once(' ').unwrap_or_else(|| panic!("stat -f: {text:?}"));
+    let bytes = blocks.parse::<u64>().unwrap() * size.parse::<u64>().unwrap();
+    format!("{}GB", bytes / 1_000_000_000 * 2 + 1)
 }
 
 #[test]

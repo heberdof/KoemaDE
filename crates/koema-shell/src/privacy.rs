@@ -83,6 +83,21 @@ pub struct Uses {
     pub microphone: Option<Vec<Who>>,
     pub camera: Option<Vec<Who>>,
     pub screen: Option<bool>,
+    /// Why the camera cannot be seen, once that is certain: `camera` is `None` for that, and not because
+    /// the first answer is only slow. Only then does the Widget say that it cannot tell.
+    pub camera_lost: Option<Lost>,
+    /// Whether the microphone cannot be seen, once that is certain, as `camera_lost`: no sound server
+    /// answers.
+    pub microphone_lost: bool,
+}
+
+/// Why the camera cannot be seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lost {
+    /// `pw-dump` did not start: it is not installed, most of all.
+    NoProgram,
+    /// It ended, or does not answer: PipeWire is not there for it.
+    NoAnswer,
 }
 
 /// The programs using a microphone among `recorders`, once each: those whose stream records
@@ -134,9 +149,21 @@ impl Uses {
             .collect()
     }
 
-    /// Whether anything is in use: the Widget is on the Ilha only then.
+    /// Whether it is certain that `kind` cannot be seen, for the Ilha: the screen's is not told there.
+    pub fn is_lost(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::Microphone => self.microphone_lost,
+            Kind::Camera => self.camera_lost.is_some(),
+            Kind::Screen => false,
+        }
+    }
+
+    /// Whether there is anything to tell, something in use or that cannot be seen: the Widget is on the
+    /// Ilha only then.
     pub fn any(&self) -> bool {
-        !self.in_use().is_empty()
+        Kind::ALL
+            .into_iter()
+            .any(|kind| self.is_in_use(kind) || self.is_lost(kind))
     }
 
     /// The names of the programs using `kind`, those `keep` lets through.
@@ -148,7 +175,7 @@ impl Uses {
     }
 
     /// What a screen reader is told the Widget holds: "Microfone em uso por Firefox. Câmera em
-    /// uso por Zoom."; empty when nothing is in use.
+    /// uso por Zoom."; what cannot be seen, if so; empty when there is nothing to tell.
     pub fn spoken(&self) -> String {
         self.tooltip().replace('\n', " ")
     }
@@ -156,12 +183,14 @@ impl Uses {
     /// The Widget's tooltip: the sentences of [`Uses::spoken`], a line each.
     pub fn tooltip(&self) -> String {
         let names = |kind| self.names(kind, |_| true);
-        said(
+        let mut sentences = said(
             &names(Kind::Microphone),
             &names(Kind::Camera),
             self.is_in_use(Kind::Screen),
-        )
-        .join("\n")
+        );
+        let lost = Kind::ALL.into_iter().filter(|kind| self.is_lost(*kind));
+        sentences.extend(lost.map(|kind| self.says_nothing(kind)));
+        sentences.join("\n")
     }
 
     /// What began since `before`, in the words of [`Uses::spoken`]: a program that was not using
@@ -187,6 +216,9 @@ impl Uses {
             (Kind::Screen, true) => gettext("A tela não está sendo compartilhada."),
             (Kind::Microphone, false) => {
                 gettext("Não dá para ver o microfone agora: o servidor de som não responde.")
+            }
+            (Kind::Camera, false) if self.camera_lost == Some(Lost::NoProgram) => {
+                gettext("Não dá para ver a câmera agora: o pw-dump, do PipeWire, não pôde ser iniciado.")
             }
             (Kind::Camera, false) => gettext("Não dá para ver a câmera agora: o PipeWire não responde."),
             (Kind::Screen, false) => {

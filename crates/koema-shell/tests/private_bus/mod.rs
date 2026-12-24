@@ -10,6 +10,10 @@ use std::{
 
 use glib::variant::ToVariant;
 
+#[path = "../die_with_parent/mod.rs"]
+mod die_with_parent;
+use die_with_parent::SpawnTied as _;
+
 /// A private bus, gone when this is dropped.
 pub struct Bus {
     daemon: Child,
@@ -100,7 +104,7 @@ impl Bus {
             .arg(format!("--config-file={}", config.display()))
             .env("HOME", dir)
             .stdout(Stdio::piped())
-            .spawn()
+            .spawn_tied()
             .expect("dbus-daemon is installed");
         let mut address = String::new();
         BufReader::new(daemon.stdout.take().unwrap())

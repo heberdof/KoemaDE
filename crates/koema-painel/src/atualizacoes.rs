@@ -27,17 +27,17 @@ pub fn page() -> Page {
 }
 
 /// The `pacman.conf` the page reads for the packages it holds back: `KOEMA_PACMAN_CONF` names
-/// another (the tests' own), else the system's.
+/// another in the tests' build, else the system's.
 pub fn pacman_conf() -> std::path::PathBuf {
-    std::env::var_os("KOEMA_PACMAN_CONF")
+    koema_shell::test_var!("KOEMA_PACMAN_CONF")
         .unwrap_or_else(|| koema_shell::updates::PACMAN_CONF.into())
         .into()
 }
 
 /// Whether this is the live session of the image: archiso's folder is there, the sign the installer
-/// goes by too. `KOEMA_LIVE_SESSION` names another (the tests' own).
+/// goes by too. `KOEMA_LIVE_SESSION` names another in the tests' build.
 pub fn live_session() -> bool {
-    let folder = std::env::var_os("KOEMA_LIVE_SESSION").unwrap_or_else(|| "/run/archiso".into());
+    let folder = koema_shell::test_var!("KOEMA_LIVE_SESSION").unwrap_or_else(|| "/run/archiso".into());
     std::path::Path::new(&folder).is_dir()
 }
 

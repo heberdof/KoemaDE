@@ -8,10 +8,10 @@
 //! Both are for the main thread, on GLib's main loop.
 //!
 //! A test cannot wait half an hour for a timer, and the Shell it runs is a program of its own, so
-//! the clock can be moved from outside: when `KOEMA_BOOTTIME_SKEW` names a file, the
+//! in the tests' build the clock can be moved from outside: when `KOEMA_BOOTTIME_SKEW` names a file, the
 //! milliseconds in it are added to [`now`] and taken off the instants an [`Alarm`] is set to, and
-//! [`watch_skew`] tells when the file changes. Without the variable, which is every real
-//! session, nothing of this is there.
+//! [`watch_skew`] tells when the file changes. Without the variable, and in every
+//! other build, nothing of this is there.
 
 use std::{
     os::fd::{AsRawFd, OwnedFd},
@@ -25,8 +25,10 @@ use rustix::time::{
     timerfd_create, timerfd_settime,
 };
 
-/// The variable that names the file a test moves the clock with.
-pub const SKEW_VAR: &str = "KOEMA_BOOTTIME_SKEW";
+/// The file a test moves the clock with.
+fn skew_file() -> Option<std::ffi::OsString> {
+    crate::test_var!("KOEMA_BOOTTIME_SKEW")
+}
 
 /// The milliseconds `file` holds as a time; none, or what is not a number, is no time.
 pub fn read_skew(file: &Path) -> Duration {
@@ -37,7 +39,7 @@ pub fn read_skew(file: &Path) -> Duration {
 
 /// How far a test moved the clock; none in a real session.
 pub fn skew() -> Duration {
-    std::env::var_os(SKEW_VAR).map_or(Duration::ZERO, |file| read_skew(Path::new(&file)))
+    skew_file().map_or(Duration::ZERO, |file| read_skew(Path::new(&file)))
 }
 
 /// The time since the machine booted, sleep included. Any instant given to [`crate::timer`] is
@@ -51,7 +53,7 @@ pub fn now() -> Duration {
 /// The monitor goes when the value does.
 pub fn watch_skew(changed: impl Fn() + 'static) -> Option<gio::FileMonitor> {
     use gio::prelude::{FileExt, FileMonitorExt};
-    let file = std::env::var_os(SKEW_VAR)?;
+    let file = skew_file()?;
     let monitor = gio::File::for_path(file)
         .monitor_file(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>)
         .ok()?;

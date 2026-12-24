@@ -4,6 +4,7 @@
 //! [`Source::asking`] says and answers through [`Source`]; the password is only ever the
 //! entry's text, which goes to [`Source::answer`] and is erased at once.
 
+use koema_shell::accessibility::icon_follows_text;
 use std::{cell::RefCell, rc::Rc};
 
 use gettextrs::gettext;
@@ -114,7 +115,7 @@ fn build(app: &gtk::Application, source: &Source, asking: &Asking) -> Shown {
         })
         .unwrap_or(GENERIC_ICON);
     let icon = gtk::Image::from_icon_name(icon_name);
-    icon.set_pixel_size(48);
+    icon_follows_text(&icon, "pixel-size", 48);
     icon.set_valign(gtk::Align::Start);
     let title = gtk::Label::builder()
         .label(gettext("Autenticação necessária"))

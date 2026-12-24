@@ -8,6 +8,7 @@
 //! It is not drawn at once: a quick tap of the key is over before it is worth a flash, and
 //! Koema Comp has already brought the window by then.
 
+use koema_shell::accessibility::icon_follows_text;
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gettextrs::gettext;
@@ -259,7 +260,7 @@ fn entry(koema_comp: &KoemaComp, window: &Handle, title: &str, icon: Option<&gio
         Some(icon) => gtk::Image::from_gicon(icon),
         None => gtk::Image::from_icon_name(GENERIC_ICON),
     };
-    image.set_pixel_size(48);
+    icon_follows_text(&image, "pixel-size", 48);
     let picture = gtk::Picture::builder()
         .can_shrink(false)
         .halign(gtk::Align::Center)
@@ -286,7 +287,7 @@ fn entry(koema_comp: &KoemaComp, window: &Handle, title: &str, icon: Option<&gio
         Some(icon) => gtk::Image::from_gicon(icon),
         None => gtk::Image::from_icon_name(GENERIC_ICON),
     };
-    small.set_pixel_size(24);
+    icon_follows_text(&small, "pixel-size", 24);
     let label = gtk::Label::builder()
         .label(title)
         .ellipsize(gtk::pango::EllipsizeMode::End)

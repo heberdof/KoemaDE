@@ -4,6 +4,7 @@
 //! plain words, what the Widget cannot see. It only tells: nothing here cuts a microphone or a
 //! camera. It follows [`Privacies`] until it closes.
 
+use koema_shell::accessibility::icon_follows_text;
 use std::cell::RefCell;
 
 use gettextrs::gettext;
@@ -171,7 +172,7 @@ impl Section {
 fn program(kind: Kind, who: &Who) -> gtk::Box {
     let icon = gtk::Image::new();
     app_icon(&icon, &who.icon, kind);
-    icon.set_pixel_size(24);
+    icon_follows_text(&icon, "pixel-size", 24);
     icon_column(&icon);
     let row = line();
     row.add_css_class("privacy-app");
@@ -186,7 +187,7 @@ fn program(kind: Kind, who: &Who) -> gtk::Box {
 /// not.
 fn screen(kind: Kind) -> gtk::Box {
     let icon = gtk::Image::from_gicon(&gtk::gio::ThemedIcon::from_names(kind.icons()));
-    icon.set_pixel_size(24);
+    icon_follows_text(&icon, "pixel-size", 24);
     icon_column(&icon);
     icon.add_css_class("privacy-screen");
     let text = gtk::Box::new(gtk::Orientation::Vertical, 0);

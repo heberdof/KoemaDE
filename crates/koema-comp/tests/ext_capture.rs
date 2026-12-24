@@ -47,7 +47,7 @@ struct SessionTold {
 struct FrameTold {
     transform: Option<u32>,
     damage: Vec<(i32, i32, i32, i32)>,
-    time: bool,
+    time: Option<std::time::Duration>,
     ready: bool,
     failed: Option<FailureReason>,
 }
@@ -95,7 +95,14 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, Frame> for Events {
                 transform: WEnum::Value(transform),
             } => told.transform = Some(transform as u32),
             Event::Damage { x, y, width, height } => told.damage.push((x, y, width, height)),
-            Event::PresentationTime { .. } => told.time = true,
+            Event::PresentationTime {
+                tv_sec_hi,
+                tv_sec_lo,
+                tv_nsec,
+            } => {
+                let secs = u64::from(tv_sec_hi) << 32 | u64::from(tv_sec_lo);
+                told.time = Some(std::time::Duration::new(secs, tv_nsec));
+            }
             Event::Ready => told.ready = true,
             Event::Failed {
                 reason: WEnum::Value(reason),
@@ -269,7 +276,7 @@ fn the_frame_is_what_the_monitor_shows_with_the_pointer_if_asked_for() {
         assert!(told.ready && told.failed.is_none(), "{told:?}");
         assert_eq!(told.transform, Some(0), "upright: nothing to turn");
         assert_eq!(told.damage, [(0, 0, size.0, size.1)]);
-        assert!(told.time);
+        assert!(told.time.is_some());
     }
     assert_eq!(copied(&fd_with, size.0, 150, 350), (255, 128, 0));
     for (x, y) in [(150, 350), (900, 600), (10, 10), (1279, 719)] {

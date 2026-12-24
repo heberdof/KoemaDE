@@ -40,7 +40,7 @@ const MAX_MONITORS: usize = 8;
 
 #[derive(Debug, PartialEq)]
 struct Options {
-    /// The app started next to the session; `weston-terminal` when not given.
+    /// The app started next to the session; none when not given.
     command: Option<OsString>,
     shell: Shell,
     /// How many monitors side by side the window is split into; the real session ignores it.
@@ -403,17 +403,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         export_session_environment();
         // the apps of ~/.config/autostart and the user units of graphical-session.target start
         // from here; the guard ends them at quit
-        _session_target = start_session_target(&mut systemctl_user).then_some(SessionTarget);
+        _session_target = session_target(systemctl_user);
         // the lock screen, the idle times and logind: only where Koema Comp owns the screen, the
         // lock and the suspend
         let pam_files = koema_comp::locker::PAM_FILES.map(std::path::Path::new);
-        let locker =
-            koema_comp::locker::find_locker(&std::env::current_exe()?, std::env::var_os("PATH"), &pam_files);
+        let locker = koema_comp::locker::locker_of_the_session(&pam_files);
         if locker.is_none() {
             eprintln!(
                 "{}",
                 gettext(
-                    "Koema Comp: sem o koema-lock (ao lado do koema-comp ou no PATH) e o arquivo do PAM \
+                    "Koema Comp: sem o koema-lock (ao lado do koema-comp ou em /usr/bin) e o arquivo do PAM \
                      (/etc/pam.d/koema-lock); a sessão segue sem bloqueio, sem apagar a tela nem \
                      suspender por ociosidade."
                 )
@@ -431,7 +430,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // the app given with `-c`, started next to the session
-    let client = spawn_client(options.command);
+    let client = options.command.and_then(spawn_client);
     // the login screen is Koema Comp's reason to run: greetd waits for it to end, then for Koema Comp
     let client_status = std::rc::Rc::new(std::cell::Cell::new(None));
     if let (true, Some(mut client)) = (options.login, client) {
@@ -524,12 +523,17 @@ fn start_session_target(systemctl: &mut dyn FnMut(&[&str]) -> Option<bool>) -> b
 }
 
 /// Ends [`SESSION_TARGET`] when dropped, and with it what the autostart opened.
-struct SessionTarget;
+struct SessionTarget<F: FnMut(&[&str]) -> Option<bool>>(F);
 
-impl Drop for SessionTarget {
+impl<F: FnMut(&[&str]) -> Option<bool>> Drop for SessionTarget<F> {
     fn drop(&mut self) {
-        stop_session_target(&mut systemctl_user);
+        stop_session_target(&mut self.0);
     }
+}
+
+/// [`start_session_target`], and the guard that stops it: only for what was started here.
+fn session_target<F: FnMut(&[&str]) -> Option<bool>>(mut systemctl: F) -> Option<SessionTarget<F>> {
+    start_session_target(&mut systemctl).then(|| SessionTarget(systemctl))
 }
 
 fn stop_session_target(systemctl: &mut dyn FnMut(&[&str]) -> Option<bool>) {
@@ -655,8 +659,7 @@ fn export_x_display(display: Option<u32>) {
     }
 }
 
-fn spawn_client(command: Option<OsString>) -> Option<std::process::Child> {
-    let command = command.unwrap_or_else(|| "weston-terminal".into());
+fn spawn_client(command: OsString) -> Option<std::process::Child> {
     koema_comp::spawn::unblock_signals(&mut std::process::Command::new(command))
         .spawn()
         .ok()
@@ -865,6 +868,26 @@ mod tests {
             &mut calls,
             vec![Some(false), Some(false)]
         )));
+    }
+
+    #[test]
+    fn only_a_session_target_started_here_is_stopped() {
+        for answers in [vec![Some(true)], vec![Some(false), Some(false)]] {
+            let mut calls = Vec::new();
+            let asked = answers.len();
+            assert!(session_target(recording(&mut calls, answers)).is_none());
+            assert_eq!(
+                calls.len(),
+                asked,
+                "nothing was started, so nothing is stopped: {calls:?}"
+            );
+        }
+        let mut calls = Vec::new();
+        drop(session_target(recording(
+            &mut calls,
+            vec![Some(false), Some(true), Some(true)],
+        )));
+        assert_eq!(calls.last().unwrap()[1], "stop");
     }
 
     #[test]

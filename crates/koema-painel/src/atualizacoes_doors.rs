@@ -94,10 +94,10 @@ pub fn pacman_local() -> PathBuf {
     "/var/lib/pacman/local".into()
 }
 
-/// The program that shows a package of the AUR: the Loja, or in the tests' build the test's own.
+/// The program that shows a package of the AUR, as a command line's first word: the Loja, or in the tests' build the test's own.
 pub fn loja() -> String {
     #[cfg(feature = "test-server")]
     return test_var("KOEMA_PAINEL_LOJA").and_then(|p| p.into_string().ok()).unwrap_or_else(|| "/nonexistent/koema-loja".into());
     #[cfg(not(feature = "test-server"))]
-    "koema-loja".into()
+    koema_shell::own_program::word(&koema_shell::own_program::own_program("koema-loja"))
 }

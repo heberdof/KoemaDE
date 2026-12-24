@@ -576,18 +576,37 @@ fn the_browser_shortcut_starts_the_systems_browser_or_the_one_the_file_names() {
     });
 }
 
+/// The key of the list of shortcuts, which has none by default, is pressed as the terminal's.
+const SHOW_SHORTCUTS: &str = "[shortcuts]\nopen_terminal = \"\"\nshow_shortcuts = \"Mod+Return\"\n";
+
 /// The shortcut that shows the list of shortcuts starts the Painel on its
-/// page `shortcuts` (a `koema-painel` of the test's own, found on the `PATH`).
+/// page `shortcuts` (a `koema-painel` of the test's own, beside the executable), and not the one that is
+/// first in the `PATH`.
 #[test]
 fn the_shortcuts_list_shortcut_starts_the_painel_on_the_shortcuts_page() {
-    let keys = "[shortcuts]\nopen_terminal = \"\"\nshow_shortcuts = \"Mod+Return\"\n";
     let xdg = format!("{TMP}/koema-xdg-show-shortcuts");
     let bin = format!("{TMP}/koema-fake-painel-bin");
     let program = format!("{bin}/koema-painel");
+    let first = format!("{TMP}/koema-painel-first-in-path");
+    std::fs::create_dir_all(&first).unwrap();
+    let _ = std::fs::remove_file(format!("{first}/ran"));
+    executable_file::write_executable(
+        format!("{first}/koema-painel"),
+        format!("#!/bin/sh\n: > '{first}/ran'\n"),
+    );
     terminal_started_with(&program, |child| {
-        let path = format!("{bin}:{}", std::env::var("PATH").unwrap_or_default());
-        desktop(&xdg, &program, keys, child).env("PATH", path)
+        // this test's executable, under a name beside the program
+        let beside = format!("{bin}/koema-comp");
+        let _ = std::fs::remove_file(&beside);
+        std::fs::hard_link(std::env::current_exe().unwrap(), &beside).unwrap();
+        let args: Vec<_> = child.get_args().map(ToOwned::to_owned).collect();
+        *child = Command::new(beside);
+        desktop(&xdg, &program, SHOW_SHORTCUTS, child.args(args)).env("PATH", format!("{first}:/usr/bin"))
     });
+    assert!(
+        !Path::new(&format!("{first}/ran")).exists(),
+        "the one of the PATH was started"
+    );
     let started = std::time::Instant::now();
     loop {
         let said = std::fs::read_to_string(format!("{program}-ran")).unwrap();
@@ -601,6 +620,18 @@ fn the_shortcuts_list_shortcut_starts_the_painel_on_the_shortcuts_page() {
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+}
+
+/// With none beside the executable, the Painel of the shortcut is the installed one, by its full path,
+/// whatever is first in the `PATH`. It is not started: here it may be a real one.
+#[test]
+fn a_painel_put_first_in_the_path_is_not_the_one_the_shortcut_starts() {
+    // this test's executable is in a folder with no Painel: the tests' build has it one above
+    let here = std::env::current_exe().unwrap();
+    assert!(!here.with_file_name("koema-painel").exists());
+    let (painel, arguments) = koema_comp::shortcuts::shortcuts_list();
+    assert_eq!(painel, Path::new("/usr/bin/koema-painel"));
+    assert_eq!(arguments, ["--pagina", "shortcuts"]);
 }
 
 #[test]

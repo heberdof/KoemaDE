@@ -40,6 +40,8 @@ struct Case {
     aur: Aur,
     /// URL and sum of the toy source.
     source: (String, String),
+    /// Its bytes.
+    tarball: Vec<u8>,
 }
 
 fn case(name: &str) -> Case {
@@ -48,9 +50,9 @@ fn case(name: &str) -> Case {
         w.write_all(&entry("hello-1.0/hello.sh", Kind::File, b"#!/bin/sh\necho hello\n", "")).unwrap();
     });
     let source = (inside(&server.url(1, "/hello-1.0.tar.gz")), sha256(&tarball));
-    server.set("/hello-1.0.tar.gz", Resp::ok(tarball));
+    server.set("/hello-1.0.tar.gz", Resp::ok(tarball.clone()));
     let aur = aur(&server, &dir);
-    Case { dir, server, aur, source }
+    Case { dir, server, aur, source, tarball }
 }
 
 impl Case {
@@ -87,10 +89,17 @@ fn leftovers(c: &Case) -> usize {
     std::fs::read_dir(c.dir.join("work")).map(|d| d.count()).unwrap_or(0)
 }
 
-/// Whether any process has `needle` in its command line (the sandbox's processes are visible from here).
+/// A time to `sleep` that marks one test's own processes: no other test, of this run or another,
+/// sleeps for exactly as long.
+fn nap(seconds: u32) -> String {
+    format!("{seconds}.{}", std::process::id())
+}
+
+/// Whether any process has `needle`, up to the end of an argument, in its command line (the
+/// sandbox's processes are visible from here).
 fn running(needle: &str) -> bool {
     std::fs::read_dir("/proc").unwrap().flatten().any(|e| {
-        std::fs::read(e.path().join("cmdline")).is_ok_and(|c| String::from_utf8_lossy(&c).replace('\0', " ").contains(needle))
+        std::fs::read(e.path().join("cmdline")).is_ok_and(|c| String::from_utf8_lossy(&c).replace('\0', " ").contains(&format!("{needle} ")))
     })
 }
 
@@ -269,7 +278,7 @@ fn the_build_cannot_reach_what_is_outside_in_either_step() {
 #[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_process_left_running_does_not_outlive_the_build() {
     let c = case("build-leftover");
-    let (a, b) = (200_000 + std::process::id(), 300_000 + std::process::id());
+    let (a, b) = (nap(200_000), nap(300_000));
     let functions = format!("prepare() {{ setsid sleep {a} >/dev/null 2>&1 & }}\nbuild() {{ setsid nohup sleep {b} >/dev/null 2>&1 & }}\n{PACKAGE}");
     let (r, _) = c.build(&c.pkgbuild("", &functions), "", &Options::default());
     r.unwrap_or_else(|e| panic!("{e}: {:?}", e.log()));
@@ -281,7 +290,7 @@ fn a_process_left_running_does_not_outlive_the_build() {
 #[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_build_that_allocates_without_end_is_killed_at_the_memory_limit() {
     let c = case("build-memory");
-    let n = 500_000 + std::process::id();
+    let n = nap(500_000);
     // a 200 MB limit; the recipe asks for 280 MB, held in a variable, with a straggler left behind
     let eat = format!("build() {{ setsid sleep {n} >/dev/null 2>&1 & x=$(head -c 280000000 /dev/zero | tr '\\0' a); echo ${{#x}}; }}");
     let mut o = Options::default();
@@ -333,7 +342,7 @@ fn the_limits_hold_disk_output_and_time() {
     assert!(matches!(r, Err(Error::TooMuchOutput)), "{:?}", r.err());
     assert!(t.elapsed() < Duration::from_secs(60));
     // the wall clock
-    let n = 400_000 + std::process::id();
+    let n = nap(400_000);
     let slow = format!("build() {{ sleep {n}; }}");
     let (r, _) = c.build(&c.pkgbuild("", &format!("{slow}\n{PACKAGE}")), "", &limited(|l| l.wall = Duration::from_secs(8)));
     assert!(matches!(r, Err(Error::Timeout)), "{:?}", r.err());
@@ -356,7 +365,7 @@ fn the_limits_hold_disk_output_and_time() {
 fn cancel_in_the_middle_of_either_step_kills_the_whole_tree_and_cleans_up() {
     for (i, step) in ["prepare", "build"].into_iter().enumerate() {
         let c = case(&format!("build-cancel-{step}"));
-        let n = 500_000 + 100_000 * i as u32 + std::process::id() % 100_000;
+        let n = nap(600_000 + 100_000 * i as u32);
         let functions = format!("{step}() {{ echo CANCEL-ME; sleep {n} & sleep {n}; }}\n{PACKAGE}");
         let info = srcinfo("toy", "1-1", &format!("\tsource = {}\n\tsha256sums = {}\n", c.source.0, c.source.1));
         let r = recipe("toy", &[("PKGBUILD", &c.pkgbuild("", &functions)), (".SRCINFO", &info)]);
@@ -471,5 +480,61 @@ fn keys_that_cannot_be_had_are_an_error_of_their_own() {
     // not a key at all: nothing is run
     let (r, _) = c.build(&c.pkgbuild("validpgpkeys=(zz)", PACKAGE), "\tvalidpgpkeys = zz\n", &options);
     assert!(matches!(r, Err(Error::SrcinfoInvalid)), "{:?}", r.err());
+    assert_eq!(leftovers(&c), 0);
+}
+
+/// Runs gpg on a throwaway home of the test's own (never the machine's keyring).
+fn gpg(home: &Path, args: &[&str]) -> Vec<u8> {
+    let out = Command::new("gpg").arg("--homedir").arg(home).args(["--batch", "--quiet", "--pinentry-mode", "loopback", "--passphrase", ""]).args(args).output().unwrap();
+    assert!(out.status.success(), "gpg {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    out.stdout
+}
+
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn a_real_signature_with_the_recipe_key_builds_and_a_signature_of_other_bytes_is_refused() {
+    let c = case("build-signed");
+    // a throwaway signing key, made here; the recipe carries its public part in keys/pgp/, as AUR recipes do
+    let home = c.dir.join("gnupg");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    gpg(&home, &["--quick-gen-key", "Toy Signer", "ed25519", "sign", "never"]);
+    let colons = String::from_utf8(gpg(&home, &["--with-colons", "--list-keys"])).unwrap();
+    let fpr = colons.lines().find_map(|l| l.strip_prefix("fpr:")).map(|l| l.trim_matches(':').to_string()).unwrap();
+    let public = String::from_utf8(gpg(&home, &["--armor", "--export", &fpr])).unwrap();
+    let tarball = c.dir.join("hello-1.0.tar.gz");
+    std::fs::write(&tarball, &c.tarball).unwrap();
+    let good = gpg(&home, &["--detach-sign", "--output", "-", tarball.to_str().unwrap()]);
+    let other = c.dir.join("other");
+    std::fs::write(&other, b"not the source").unwrap();
+    let bad = gpg(&home, &["--detach-sign", "--output", "-", other.to_str().unwrap()]);
+    let _ = Command::new("gpgconf").arg("--homedir").arg(&home).args(["--kill", "all"]).status();
+
+    let offline = Options { keyserver: "hkp://127.0.0.1:1".into(), ..Options::default() };
+    let build = |sig: &[u8]| {
+        c.server.set("/hello-1.0.tar.gz.sig", Resp::ok(sig.to_vec()));
+        let url = format!("{}.sig", c.source.0);
+        let sums = format!("\"{}\" \"{}\"", c.source.1, sha256(sig));
+        let pkgbuild = format!(
+            "pkgname=toy\npkgver=1\npkgrel=1\npkgdesc=\"a test\"\narch=(any)\nlicense=(MIT)\nvalidpgpkeys=({fpr})\nsource=(\"{}\" \"{url}\")\nsha256sums=({sums})\n{PACKAGE}\n",
+            c.source.0
+        );
+        let info = srcinfo("toy", "1-1", &format!("\tsource = {}\n\tsource = {url}\n\tvalidpgpkeys = {fpr}\n\tsha256sums = {}\n\tsha256sums = {}\n", c.source.0, c.source.1, sha256(sig)));
+        let r = recipe("toy", &[("PKGBUILD", &pkgbuild), (".SRCINFO", &info), (&format!("keys/pgp/{fpr}.asc"), &public)]);
+        let accepted = c.aur.accept(&r, None, 1).unwrap();
+        let mut lines = Vec::new();
+        let built = c.aur.build(&accepted, &offline, &mut |p| lines.push(p), &cancel());
+        (built, said(&lines))
+    };
+    let (r, lines) = build(&good);
+    let built = r.unwrap_or_else(|e| panic!("{e}: {lines}"));
+    assert!(lines.contains("signatures with gpg...\n    hello-1.0.tar.gz ... Passed"), "makepkg checked the signature: {lines}");
+    assert!(list(&built.files[0].path).contains("usr/bin/toy"));
+    drop(built);
+    let (r, lines) = build(&bad);
+    match r {
+        Err(Error::PrepareFailed(tail)) => assert!(tail.contains("bad signature") && tail.contains("PGP signatures could not be verified"), "{tail}\n{lines}"),
+        other => panic!("a signature of other bytes was not refused: {:?}\n{lines}", other.err()),
+    }
     assert_eq!(leftovers(&c), 0);
 }

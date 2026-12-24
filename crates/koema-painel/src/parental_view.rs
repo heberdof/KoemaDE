@@ -8,6 +8,7 @@
 //! does not ask again. The page always says that this is no barrier against the terminal or the
 //! browser.
 
+use koema_shell::accessibility::icon_follows_text;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -360,7 +361,7 @@ impl Block {
                 Some(icon) => gtk::Image::from_gicon(&icon),
                 None => gtk::Image::from_icon_name("application-x-executable"),
             };
-            icon.set_pixel_size(24);
+            icon_follows_text(&icon, "pixel-size", 24);
             let title = gtk::Label::builder()
                 .label(info.display_name().as_str())
                 .xalign(0.0)

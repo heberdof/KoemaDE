@@ -4,6 +4,9 @@
 //!
 //! One module per widget, next to this file, all in this one test binary.
 
+#[path = "../first_in_path/mod.rs"]
+mod first_in_path;
+
 mod accounts;
 mod apps;
 mod battery_widget;
@@ -20,6 +23,7 @@ mod media;
 mod network;
 mod network_speed;
 mod notifications;
+mod own_program;
 mod panel;
 mod polkit;
 mod pomodoro;

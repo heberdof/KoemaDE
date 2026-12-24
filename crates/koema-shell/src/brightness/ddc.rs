@@ -2,15 +2,15 @@
 //! `ddcutil`: what it reports is read here, and [`Source`] runs it, one process at a time and
 //! never on the main loop's time, since each run takes some tenths of a second.
 //!
-//! The program is the caller's: the shell passes `ddcutil`, tests a program of their own, so
+//! The program is the caller's: the shell passes [`program`], tests a program of their own, so
 //! that no test writes to a real monitor. Only lines that both ddcutil 2.2 and 3.0
 //! print are relied on.
 
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, VecDeque},
-    ffi::OsStr,
-    path::PathBuf,
+    ffi::{OsStr, OsString},
+    path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
 };
@@ -19,6 +19,14 @@ use gettextrs::gettext;
 use gio::prelude::*;
 
 use super::Backlight;
+
+/// The program that speaks to the monitors. Never looked for in the `PATH`.
+const DDCUTIL: &str = "/usr/bin/ddcutil";
+
+/// The program the Shell runs: [`DDCUTIL`], or the one `KOEMA_DDCUTIL` names in the tests' build.
+pub fn program() -> OsString {
+    crate::test_var!("KOEMA_DDCUTIL").unwrap_or_else(|| DDCUTIL.into())
+}
 
 /// A monitor that answers over the cable, as `ddcutil detect --terse` lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,6 +187,11 @@ impl Source {
             touched: RefCell::default(),
             changed: Box::new(changed),
         }))
+    }
+
+    /// The program it runs.
+    pub fn program(&self) -> &Path {
+        &self.0.program
     }
 
     /// The monitors that answered when last read, by bus.

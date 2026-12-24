@@ -134,8 +134,8 @@ msgstr "Koema Comp: Wayland socket {socket}"
 msgid "Koema Comp: o koema-shell não está na pasta do koema-comp; seguindo sem o Koema Shell. Compile-o com `cargo build` ou indique o executável com `--shell CAMINHO`."
 msgstr "Koema Comp: koema-shell is not in the koema-comp folder; continuing without Koema Shell. Build it with `cargo build` or give the executable with `--shell PATH`."
 
-msgid "Koema Comp: sem o koema-lock (ao lado do koema-comp ou no PATH) e o arquivo do PAM (/etc/pam.d/koema-lock); a sessão segue sem bloqueio, sem apagar a tela nem suspender por ociosidade."
-msgstr "Koema Comp: koema-lock (next to koema-comp or in PATH) and the PAM file (/etc/pam.d/koema-lock) are missing; the session continues without locking, without turning off the screen or suspending when idle."
+msgid "Koema Comp: sem o koema-lock (ao lado do koema-comp ou em /usr/bin) e o arquivo do PAM (/etc/pam.d/koema-lock); a sessão segue sem bloqueio, sem apagar a tela nem suspender por ociosidade."
+msgstr "Koema Comp: koema-lock (next to koema-comp or in /usr/bin) and the PAM file (/etc/pam.d/koema-lock) are missing; the session continues without locking, without turning off the screen or suspending when idle."
 
 #, rust-format
 msgid "Koema Comp: a tela de login terminou com o código {code}"
@@ -2120,6 +2120,18 @@ msgstr "You can refresh again in {n} s"
 msgid "Chance de chuva {p}"
 msgstr "Chance of rain {p}"
 
+#: crates/koema-shell/src/bar/privacy/camera.rs
+msgid "o pw-dump não respondeu"
+msgstr "pw-dump did not answer"
+
+msgid "o pw-dump terminou"
+msgstr "pw-dump ended"
+
+#. TRANSLATORS: {why} is the system's own words, or "o pw-dump terminou"
+#, rust-format
+msgid "Koema Shell: não dá para ver quem usa a câmera: {why}"
+msgstr "Koema Shell: cannot see what uses the camera: {why}"
+
 msgid "Koema Shell: rede:"
 msgstr "Koema Shell: network:"
 
@@ -3178,6 +3190,10 @@ msgstr "The screen is not being shared."
 
 msgid "Não dá para ver o microfone agora: o servidor de som não responde."
 msgstr "The microphone cannot be seen right now: the sound server is not answering."
+
+#: crates/koema-shell/src/privacy.rs
+msgid "Não dá para ver a câmera agora: o pw-dump, do PipeWire, não pôde ser iniciado."
+msgstr "The camera cannot be seen right now: pw-dump, from PipeWire, could not be started."
 
 msgid "Não dá para ver a câmera agora: o PipeWire não responde."
 msgstr "The camera cannot be seen right now: PipeWire is not answering."

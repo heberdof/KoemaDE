@@ -2,12 +2,13 @@
 //! private sound server (the microphone's recorders), a program of the test's own standing for
 //! `pw-dump -m` (the camera: PipeWire's graph, as the test writes it) and Koema Comp's own word on
 //! the screen. No test reads the sound, the camera or the screen of the machine it runs on: the
-//! Shell is given only those, and the real `pw-dump` is never started (`KOEMA_PW_DUMP`). What is
-//! counted as a program using what is `tests/widget_data/privacy.rs`; this is the Shell drawing,
+//! Shell is given only those (`KOEMA_PW_DUMP`), and the one test with the real `pw-dump` starts it on
+//! the private server's PipeWire. What is counted as a program using what is `tests/widget_data/privacy.rs`; this is the Shell drawing,
 //! saying and following it.
 
 use super::*;
 use serde_json::{Value, json};
+use std::path::Path;
 
 mod behaviour;
 
@@ -85,6 +86,16 @@ pub(super) fn link(id: u32, from: u32, to: u32, state: &str) -> Value {
 const DUMP: &str =
     "#!/bin/sh\nexec tail -n +1 -F -s 0.05 --pid=$PPID \"$(dirname \"$0\")/feed\" 2>/dev/null\n";
 
+/// Stands for `pw-cli`, with which the Shell knocks on a graph that is quiet: the real one is a client
+/// that comes and goes, of which the real `pw-dump -m` writes.
+const CLI: &str = "#!/bin/sh\nprintf '[\\n]\\n' >> \"$(dirname \"$0\")/feed\"\n";
+
+/// Puts the two in the folder `dump`.
+pub(super) fn stand_in(dump: &Path) {
+    executable_file::write_executable(dump.join("pw-dump"), DUMP);
+    executable_file::write_executable(dump.join("pw-cli"), CLI);
+}
+
 impl Scene {
     /// A Shell with the Ilha `island_toml` says, with a program for the graph when `camera`.
     /// `None`, saying why, without PipeWire.
@@ -110,9 +121,10 @@ impl Scene {
         island(&runtime_dir, island_toml);
         let dump = runtime_dir.join("pw-dump");
         std::fs::create_dir_all(&dump).unwrap();
-        std::fs::write(dump.join("feed"), "").unwrap();
+        // a graph with nothing in it: an answer
+        std::fs::write(dump.join("feed"), "[\n]\n").unwrap();
         if camera {
-            executable_file::write_executable(dump.join("pw-dump"), DUMP);
+            stand_in(&dump);
         }
         let bus = Bus::start(&format!("with-koema-comp-{name}"));
         let probe = bus.connect();
@@ -156,7 +168,8 @@ impl Scene {
             .append(true)
             .open(self.runtime_dir.join("pw-dump/feed"))
             .unwrap();
-        writeln!(feed, "{text}").unwrap();
+        // in one piece: a knock writes here too
+        feed.write_all(format!("{text}\n").as_bytes()).unwrap();
     }
 
     /// A program on the camera, with a link in `state`.

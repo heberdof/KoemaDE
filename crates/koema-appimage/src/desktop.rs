@@ -286,7 +286,8 @@ pub fn generate(f: &EntryFields) -> String {
     {
         out += &format!("Comment={}\n", escape(&c));
     }
-    out += &format!("Exec=koema-appimage-abrir {}\n", f.id);
+    // the full path: the Menu Iniciar would look for a bare name in the `PATH`
+    out += &format!("Exec=/usr/bin/koema-appimage-abrir {}\n", f.id);
     let icon = f
         .icon_path
         .filter(|p| p.starts_with('/') && !p.chars().any(char::is_control))

@@ -8,6 +8,7 @@
 //! (at a low priority, not waited for) when it is missing or old. Nothing here is asked of the
 //! network, and nothing runs while the Menu is still.
 
+use koema_shell::accessibility::icon_follows_text;
 use std::path::Path;
 
 use gettextrs::gettext;
@@ -51,7 +52,14 @@ pub fn start(deliver: impl Fn(Loaded) + 'static) {
         if !stale {
             return;
         }
-        let worked = gio::spawn_blocking(|| loja_index::write_again(&loja_index::path(), &loja_index::catalogue_dir(), "koema-loja")).await;
+        let worked = gio::spawn_blocking(|| {
+            loja_index::write_again(
+                &loja_index::path(),
+                &loja_index::catalogue_dir(),
+                &koema_shell::own_program::own_program("koema-loja"),
+            )
+        })
+        .await;
         if worked.is_ok_and(|worked| worked) {
             if let Ok(Some(loaded)) = gio::spawn_blocking(read).await {
                 deliver(loaded);
@@ -83,7 +91,7 @@ impl Slot {
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         content.add_css_class("start-menu-result");
         let icon = gtk::Image::from_icon_name("application-x-executable");
-        icon.set_pixel_size(ICON);
+        icon_follows_text(&icon, "pixel-size", ICON);
         content.append(&icon);
         let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
         text.set_valign(gtk::Align::Center);

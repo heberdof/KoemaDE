@@ -18,13 +18,13 @@ fn the_menu_iniciar_lists_the_painel_by_its_app_file_with_its_name_and_icon() {
     std::fs::create_dir_all(&applications).unwrap();
     std::fs::create_dir_all(&system).unwrap();
     let file = format!("{APP_ID}.desktop");
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("data").join(&file),
-        applications.join(&file),
-    )
-    .unwrap();
-    // an app is listed only when its command is installed: as a package puts it on the PATH
-    let installed_at = Path::new(env!("CARGO_BIN_EXE_koema-painel")).parent().unwrap();
+    // an app is listed only when its command is installed: the one built here stands for it
+    let shipped =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("data").join(&file)).unwrap();
+    let built = env!("CARGO_BIN_EXE_koema-painel");
+    let entry = shipped.replace("\nExec=/usr/bin/koema-painel\n", &format!("\nExec=\"{built}\"\n"));
+    assert_ne!(entry, shipped, "the installed Painel, by its full path");
+    std::fs::write(applications.join(&file), entry).unwrap();
     // SAFETY: the only test of this binary, before anything reads the environment
     unsafe {
         std::env::set_var("XDG_DATA_HOME", root.join("data"));
@@ -32,7 +32,6 @@ fn the_menu_iniciar_lists_the_painel_by_its_app_file_with_its_name_and_icon() {
         std::env::set_var("XDG_DATA_DIRS", &system);
         // as Koema Comp sets it for what it starts
         std::env::set_var("XDG_CURRENT_DESKTOP", "Koema");
-        std::env::set_var("PATH", installed_at);
         // the app file's Name[pt_BR] and Keywords[pt_BR]: GLib takes the language from the
         // variables, a locale that is not generated is no matter
         std::env::set_var("LANGUAGE", "pt_BR");
@@ -50,7 +49,6 @@ fn the_menu_iniciar_lists_the_painel_by_its_app_file_with_its_name_and_icon() {
             .as_deref(),
         Some("org.koema.PainelDeConfiguracoes")
     );
-    assert_eq!(infos[0].executable(), Some(PathBuf::from("koema-painel")));
     for text in ["painel", "configuracoes", "preferências", "papel de parede"] {
         assert_eq!(search(&entries, text).len(), 1, "typed {text:?}");
     }

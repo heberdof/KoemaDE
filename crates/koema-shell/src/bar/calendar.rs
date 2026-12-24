@@ -47,9 +47,6 @@ const AGENDA: i32 = 288;
 /// How wide the Painel is, with its padding: the month, the gap and the list of the day. Every
 /// view of it is as wide.
 const WIDTH: i32 = PADDING * 2 + month::DAY * 7 + GAP + AGENDA;
-/// The environment variable with the file to import when the button is pressed, in place of the
-/// file chooser, which is the system's and which a test cannot drive.
-const IMPORT_VARIABLE: &str = "KOEMA_CALENDAR_IMPORT";
 
 /// The calendar of the session: the file and the next event, which every Painel and the Widgets
 /// read, and the Avisos of the reminders.
@@ -531,7 +528,8 @@ impl Painel {
     }
 
     fn import_clicked(self: &Rc<Self>) {
-        if let Some(file) = std::env::var_os(IMPORT_VARIABLE) {
+        // the tests' file, in place of the file chooser, which is the system's and which a test cannot drive
+        if let Some(file) = koema_shell::test_var!("KOEMA_CALENDAR_IMPORT") {
             self.imported(Path::new(&file));
             return;
         }

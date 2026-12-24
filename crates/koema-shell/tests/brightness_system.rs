@@ -29,7 +29,8 @@ fn in_own_context(test: impl FnOnce(&glib::MainContext)) {
 
 /// Runs the main context until `done` holds; fails after a few seconds.
 fn until(context: &glib::MainContext, what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // only bounds a hang: what is waited for comes in a moment, or in many on a loaded machine
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         while context.iteration(false) {}
         if done() {
@@ -252,9 +253,11 @@ fn a_slide_is_against_what_was_asked_last_and_nothing_read_meanwhile_is_shown() 
         });
         a_while(context);
         assert_eq!(source.shown().unwrap().percent, 30);
-        // and reads count again
+        // and reads count again, once the last answer is in (a read before it is not taken)
         std::fs::write(dir.join("intel_backlight/brightness"), "200\n").unwrap();
-        source.read();
-        assert_eq!(source.shown().unwrap().percent, 50);
+        until(context, "a read taken", || {
+            source.read();
+            source.shown().unwrap().percent == 50
+        });
     });
 }

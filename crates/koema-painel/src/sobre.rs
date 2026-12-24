@@ -32,13 +32,18 @@ pub fn page() -> Page {
     }
 }
 
-/// The folder standing for `/`: `KOEMA_SOBRE_ROOT` names another (the tests' own, with fixtures).
+/// The folder standing for `/`: `KOEMA_SOBRE_ROOT` names another, with fixtures, in the tests' build.
 pub fn root() -> PathBuf {
-    std::env::var_os("KOEMA_SOBRE_ROOT").map_or_else(|| "/".into(), Into::into)
+    koema_shell::test_var!("KOEMA_SOBRE_ROOT").map_or_else(|| "/".into(), Into::into)
 }
 
 /// The size and the free room of the filesystem of `path`, in bytes.
 pub fn disk_of(path: &Path) -> Option<(u64, u64)> {
+    // `KOEMA_SOBRE_DISK` ("size,free", in bytes) stands for the disk in the tests' pictures
+    if let Some(sample) = koema_shell::test_var!("KOEMA_SOBRE_DISK").and_then(|sample| sample.into_string().ok()) {
+        let (size, free) = sample.split_once(',')?;
+        return Some((size.trim().parse().ok()?, free.trim().parse().ok()?));
+    }
     let info = gio::File::for_path(path)
         .query_filesystem_info("filesystem::size,filesystem::free", gio::Cancellable::NONE)
         .ok()?;

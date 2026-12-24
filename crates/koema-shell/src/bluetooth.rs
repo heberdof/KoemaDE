@@ -324,10 +324,10 @@ pub fn turned_on_after(waited: std::time::Duration) -> bool {
     waited <= UNBLOCK_WAIT
 }
 
-/// The kernel's rfkill device, or `KOEMA_RFKILL`: the tests' file of their own, so that no test
+/// The kernel's rfkill device, or in the tests' build `KOEMA_RFKILL`: a file of their own, so that no test
 /// ever lifts the block of the machine's radio.
 pub fn rfkill_device() -> std::path::PathBuf {
-    std::env::var_os("KOEMA_RFKILL").map_or_else(|| "/dev/rfkill".into(), Into::into)
+    crate::test_var!("KOEMA_RFKILL").map_or_else(|| "/dev/rfkill".into(), Into::into)
 }
 
 /// The event that, written to `/dev/rfkill`, lifts the soft block of every Bluetooth radio:

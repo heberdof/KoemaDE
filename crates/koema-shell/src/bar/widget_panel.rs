@@ -56,7 +56,7 @@ pub fn footer(panels: &Panels, icon_name: &str, text: &str, page: &'static str, 
     button.add_css_class("panel-footer");
     let panels = panels.clone();
     button.connect_clicked(move |_| {
-        let command = format!("koema-painel --pagina {page}");
+        let command = koema_shell::own_program::command("koema-painel", &format!("--pagina {page}"));
         let launched = koema_shell::accounts::parental::launch_command(&command);
         if let Err(error) = launched {
             eprintln!("{who} {error}");

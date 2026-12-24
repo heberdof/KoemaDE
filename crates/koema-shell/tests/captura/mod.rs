@@ -4,7 +4,7 @@
 //! end. The encoder is a stand-in script the Koema Comp's test seam names, and no sound is opened.
 use super::*;
 
-use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+use std::os::unix::net::UnixListener;
 
 const KEY_ESC: u32 = 1;
 const KEY_PRINT: u32 = 99;
@@ -56,8 +56,7 @@ impl Rig {
         let root = runtime_dir.join("captura");
         std::fs::create_dir_all(&root).unwrap();
         let program = root.join("encoder.sh");
-        std::fs::write(&program, STAND_IN).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        executable_file::write_executable(&program, STAND_IN);
         // the video's viewer, by the type of a video: it writes down the file and the activation
         // token it was opened with (GIO hands one only to an app that says it takes one)
         let script = runtime_dir.join("viewer.sh");
@@ -463,18 +462,16 @@ fn a_recording_of_the_screen_shows_the_sign_on_every_taskbar_counts_stops_once_a
             .map(|_| ())
     });
     assert!(rig.koema_comp.state.recording.is_recording());
-    // the two sounds: the computer's and the microphone's
-    assert_eq!(
-        rig.sounds_of_the_last_recording(),
-        2,
-        "{:?}",
-        std::fs::read_to_string(rig.root.join("args.log"))
-    );
     // it counts: the time it names goes past the second
     rig.until("the time counting", |_, screen| {
         sign(screen, "headless-1")
             .filter(|node| node.name.ends_with("00:01") || node.name.ends_with("00:02"))
             .map(|_| ())
+    });
+    // the two sounds, the computer's and the microphone's: the sign comes up before the encoder has
+    // logged what it was started with
+    rig.until("the encoder's arguments, with two sounds, in args.log", |rig, _| {
+        (rig.sounds_of_the_last_recording() == 2).then_some(())
     });
     // the sign is no "A tela está sendo compartilhada"
     let screen = rig.read();

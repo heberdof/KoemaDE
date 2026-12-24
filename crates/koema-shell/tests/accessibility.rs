@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use gtk4::gio::prelude::*;
 use koema_config::appearance::{Accessibility, AnimationLevel, ColorScheme, Motion};
 use koema_shell::{
-    accessibility::{publish, scale_motion, scale_text, settings_of},
+    accessibility::{icon_scale, icon_size, publish, scale_motion, scale_text, settings_of},
     theme::{self, BUILTIN, ELEMENTS, Themes},
 };
 
@@ -26,6 +26,7 @@ fn write(path: &Path, text: &str) {
 #[test]
 fn acessibilidade() {
     the_text_scale_changes_only_the_sizes_in_px();
+    the_icons_grow_with_the_text_up_to_one_and_a_quarter();
     the_themes_text_grows_with_the_scale_and_a_users_tema_too();
     alto_contraste_has_no_blur_and_every_text_reaches_7_to_1();
     alto_contraste_leaves_a_users_tema_file_as_it_is();
@@ -50,6 +51,52 @@ fn the_text_scale_changes_only_the_sizes_in_px() {
         scale_text("x { font-size: 11px }", 1.25),
         "x { font-size: 13.75px }"
     );
+}
+
+fn the_icons_grow_with_the_text_up_to_one_and_a_quarter() {
+    for (text, icons) in [(1.0, 1.0), (1.25, 1.25), (1.5, 1.25)] {
+        assert_eq!(icon_scale(text), icons, "the text at {text}");
+    }
+    assert_eq!([1.0, 1.25, 1.5].map(|text| icon_size(18.0, text)), [18, 23, 23]);
+
+    // the text and the icon of one rule, each by its own; what is not understood stays
+    let css = ".a { font-size: 12px; -gtk-icon-size: 20px }\n.b{-gtk-icon-size:18px;}\n\
+               .c { -gtk-icon-size: 2em; }\n.d { -gtk-icon-size: calc(2px + 1em); -gtk-icon-size: 10pt; }";
+    assert_eq!(scale_text(css, 1.0), css);
+    assert_eq!(
+        scale_text(css, 1.25),
+        ".a { font-size: 15px; -gtk-icon-size: clamp(20px, var(--icon-limit, 25px), 25px) }\n\
+         .b{-gtk-icon-size: clamp(18px, var(--icon-limit, 23px), 23px);}\n\
+         .c { -gtk-icon-size: 2em; }\n.d { -gtk-icon-size: calc(2px + 1em); -gtk-icon-size: 10pt; }"
+    );
+    // an em is of a text that grew 1.5 times: the icon is 1.25 times what it was
+    let large = scale_text(css, 1.5);
+    assert_eq!(
+        large,
+        ".a { font-size: 18px; -gtk-icon-size: clamp(20px, var(--icon-limit, 25px), 25px) }\n\
+         .b{-gtk-icon-size: clamp(18px, var(--icon-limit, 23px), 23px);}\n\
+         .c { -gtk-icon-size: 1.6667em; }\n.d { -gtk-icon-size: calc(2px + 1em); -gtk-icon-size: 10pt; }"
+    );
+    // once in the built-in Temas, and not once for the text and once for the icons
+    for (name, css, _) in BUILTIN {
+        let sizes = |css: &str| -> Vec<f64> {
+            css.split("-gtk-icon-size:")
+                .skip(1)
+                .filter_map(|rest| {
+                    // the last length of a `clamp()`, or the only one
+                    let value = rest.split_once(';')?.0.trim().trim_end_matches(')');
+                    value.rsplit(' ').next()?.strip_suffix("px")?.parse().ok()
+                })
+                .collect()
+        };
+        let (usual, large) = (sizes(css), sizes(&scale_text(css, 1.5)));
+        assert!(usual.len() > 8, "{name}: {usual:?}");
+        assert_eq!(
+            large,
+            usual.iter().map(|size| (size * 1.25).round()).collect::<Vec<_>>(),
+            "{name}"
+        );
+    }
 }
 
 /// The first `font-size` of the `.taskbar-clock` rule of `css`, in px.

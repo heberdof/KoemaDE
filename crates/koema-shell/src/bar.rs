@@ -157,7 +157,7 @@ fn open_updates_page() {
 
 /// The Painel de Configurações on the page `page`, or brought there if it is open.
 pub(crate) fn open_page(page: &str) {
-    let command = format!("koema-painel --pagina {page}");
+    let command = koema_shell::own_program::command("koema-painel", &format!("--pagina {page}"));
     let launched = koema_shell::accounts::parental::launch_command(&command);
     if let Err(error) = launched {
         eprintln!(
@@ -250,9 +250,7 @@ impl Sources {
         });
         // the kernel's folder of backlights; another one for tests, which have no such screen
         let backlights =
-            std::env::var_os("KOEMA_BACKLIGHT_DIR").unwrap_or_else(|| "/sys/class/backlight".into());
-        // the program that speaks to external monitors over the cable; likewise
-        let ddcutil = std::env::var_os("KOEMA_DDCUTIL").unwrap_or_else(|| "ddcutil".into());
+            koema_shell::test_var!("KOEMA_BACKLIGHT_DIR").unwrap_or_else(|| "/sys/class/backlight".into());
         let updates_notice = bus.as_ref().and_then(|bus| {
             koema_shell::updates::notice::Notice::start_if_wanted(
                 &koema_config::dir(),
@@ -278,8 +276,7 @@ impl Sources {
                 koema_shell::printers::Client::system(),
             ))
         });
-        let brightnesses =
-            brightness::Brightnesses::start(system_bus.as_ref(), backlights.into(), ddcutil.into());
+        let brightnesses = brightness::Brightnesses::start(system_bus.as_ref(), backlights.into());
         let (media, volumes) = (media::Media::start(bus.clone()), volume::Volumes::start());
         let timers = timer::Timers::start(bus.clone());
         let privacies = privacy::Privacies::start(&volumes, koema_comp.clone());

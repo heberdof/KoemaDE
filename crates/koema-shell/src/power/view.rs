@@ -9,7 +9,7 @@ use gtk4::{self as gtk, cairo, prelude::*};
 use super::widget::{Level, Shown};
 use crate::{
     accessibility::length_follows_text,
-    usage::view::{drawn, growing, round_rectangle, steady_label},
+    usage::view::{drawn, round_rectangle, steady_label},
 };
 
 /// The widest the charge reads.
@@ -33,7 +33,7 @@ const GAUGE: &str = "koema-battery-gauge";
 pub fn glyph(shown: &Shown) -> gtk::DrawingArea {
     let gauge = Rc::new(Cell::new(gauge_of(shown)));
     let drawing = gauge.clone();
-    let area = growing(drawn(move |cairo| draw(cairo, drawing.get())));
+    let area = drawn(move |cairo| draw(cairo, drawing.get()));
     area.add_css_class("battery-glyph");
     // Safety: this key is this module's alone, and always holds this type
     unsafe { area.set_data(GAUGE, gauge) };

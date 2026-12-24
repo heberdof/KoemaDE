@@ -4,6 +4,9 @@
 //! "Testes"). Each waits through the accessibility tree for what it pictures.
 
 use super::*;
+#[path = "../die_with_parent/mod.rs"]
+mod die_with_parent;
+use die_with_parent::SpawnTied as _;
 use crate::camera::Camera;
 
 mod avisos;
@@ -13,6 +16,7 @@ pub(crate) mod calendar;
 mod caps_lock;
 mod captura;
 pub(crate) mod glass;
+mod icones;
 mod ilha_cabe;
 mod ilha_candidatos;
 mod ilha_fabrica;
@@ -516,7 +520,7 @@ fn pictures_of_the_media_widget_with_a_real_mpv() {
             .args(["--vo=null", "--ao=null", "--no-terminal"])
             .args(songs.map(|(file, _)| runtime_dir.join(file)))
             .stdin(Stdio::null())
-            .spawn()
+            .spawn_tied()
             .expect("mpv is installed"),
     );
     eprintln!("mpv: {}", environment(mpv.0.id()));
@@ -686,7 +690,7 @@ fn pictures_of_the_media_widget_with_a_real_firefox() {
             .stdout(Stdio::null())
             // what it says, for when it does not come
             .stderr(std::fs::File::create(home.join("firefox.log")).unwrap())
-            .spawn()
+            .spawn_tied()
             .expect("firefox is installed"),
     );
     eprintln!("firefox: {}", environment(firefox.0.id()));

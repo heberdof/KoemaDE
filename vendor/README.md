@@ -21,7 +21,7 @@ fail quietly and two features of the build are off), `LICENSE.txt`, `src/`,
 names it; nothing is built from it), the changelog and guides, the CI files, the git history.
 
 **What was changed in it.** In the commit that added the folder every file is byte for byte the
-file of that commit of Smithay. Two commits changed it after that, and a third took Smithay's
+file of that commit of Smithay. Three commits changed it after that, and another took Smithay's
 `README.md` out; `git diff` between the first
 and `HEAD` over `vendor/smithay` shows all of it.
 
@@ -50,6 +50,9 @@ and `HEAD` over `vendor/smithay` shows all of it.
     window is destroyed or another drag takes the selection or reaches an X11 window.
 
   Clipboard and primary selection are not touched.
+- `src/xwayland/xserver.rs`, XWayland started by its full path, `/usr/bin/Xwayland`. By its bare name the
+  `PATH` of the session chose it (the clearing of the environment keeps `PATH`), and a program put
+  first there would get the X11 sockets, and with them what is typed in every X11 app.
 
 **How to redo it.**
 
@@ -71,7 +74,11 @@ revision:
    to everybody, because the access question is asked only for selections with a `SelectionTarget`.
 2. `src/xwayland/xwm/dnd.rs`: are the types of the drag emptied when the offer ends (the drag
    leaves, `XdndFinished`, the target's window destroyed)?
-3. Build Koema Comp on that revision **without** this copy's change and run
+3. `src/xwayland/xserver.rs`, `XWayland::spawn`: is XWayland started by a full path? If it is
+   `Command::new("Xwayland")`, the change is to be made again. The test
+   `no_source_starts_a_program_by_a_name_the_path_would_choose` of the Shell reads this copy and fails
+   while it is not, and `cargo test -p koema-comp --test x11_missing` too.
+4. Build Koema Comp on that revision **without** this copy's change to the drag and run
    `cargo test -p koema-comp --test x11_dnd`: the tests of the leak fail while the defect is there.
 
 If Smithay has it, the copy goes away (below). If it does not, redo the copy from the newer revision

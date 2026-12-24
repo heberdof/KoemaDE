@@ -16,6 +16,10 @@ pub mod agent;
 pub mod dbus;
 pub mod session;
 
+/// The program that runs another one as the administrator. Never looked for in the `PATH`: another
+/// `pkexec` put first there would ask for the password in the same window, for a command of its own.
+pub const PKEXEC: &str = "/usr/bin/pkexec";
+
 /// The most letters of each text that polkitd or PAM sends: it is all laid out as text.
 pub const MAX_ACTION: usize = 200;
 pub const MAX_MESSAGE: usize = 500;

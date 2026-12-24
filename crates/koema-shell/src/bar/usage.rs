@@ -59,13 +59,13 @@ pub struct Usages {
 
 /// The folder the files of the machine are read from: `/`, or the one the tests give.
 fn root() -> PathBuf {
-    std::env::var_os("KOEMA_USAGE_ROOT").map_or_else(|| "/".into(), PathBuf::from)
+    koema_shell::test_var!("KOEMA_USAGE_ROOT").map_or_else(|| "/".into(), PathBuf::from)
 }
 
 /// How often the machine is sampled: [`usage::INTERVAL`], or what the tests give (never under
 /// [`usage::MIN_INTERVAL`]).
 fn interval() -> Duration {
-    usage::interval_from(std::env::var("KOEMA_USAGE_INTERVAL_MS").ok().as_deref())
+    usage::interval_from(koema_shell::test_var!("KOEMA_USAGE_INTERVAL_MS").as_deref().and_then(|ms| ms.to_str()))
 }
 
 impl Usages {
@@ -111,7 +111,7 @@ impl Usages {
             }
         };
         let root = root();
-        let source = match std::env::var_os("KOEMA_USAGE_FRAMES") {
+        let source = match koema_shell::test_var!("KOEMA_USAGE_FRAMES") {
             Some(frames) => Source::replay(frames.into(), interval, changed),
             None => Source::start(root.clone(), interval, changed),
         };

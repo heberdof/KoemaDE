@@ -2,6 +2,9 @@
 //! folders of the test's own (`Paths` is the seam; the program has no other). Nothing here runs the
 //! real `pacman`, `pkexec` or `sudo`.
 
+#[path = "../../koema-shell/tests/executable_file/mod.rs"]
+mod executable_file;
+
 use std::{
     fs::{self, File},
     io::Write,
@@ -49,8 +52,7 @@ exit $(cat "$d/real-exit" 2>/dev/null || echo 0)
             d = root.join("fake").display()
         );
         fs::create_dir(root.join("fake")).unwrap();
-        fs::write(root.join("pacman"), script).unwrap();
-        fs::set_permissions(root.join("pacman"), fs::Permissions::from_mode(0o755)).unwrap();
+        executable_file::write_executable(root.join("pacman"), script);
         let paths = Paths {
             cache: root.join("var/cache/koema-aur"),
             check_from: root.clone(),

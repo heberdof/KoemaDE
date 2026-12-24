@@ -1,6 +1,8 @@
 use std::{ffi::OsString, path::PathBuf};
 
 use gettextrs::{LocaleCategory, gettext};
+use gtk4::glib;
+use koema_config::own_program::own_program;
 use koema_login::{theme, ui};
 
 const TEXT_DOMAIN: &str = "koema-login";
@@ -17,7 +19,13 @@ struct Options {
 fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
     let mut options = Options {
         config_dir: theme::SYSTEM_DIR.into(),
-        session: vec!["koema-comp".into(), "--real-session".into()],
+        session: vec![
+            // greetd hands it to `sh`, after the person's `~/.profile`: never by its bare name
+            glib::shell_quote(own_program("koema-comp"))
+                .to_string_lossy()
+                .into_owned(),
+            "--real-session".into(),
+        ],
     };
     while let Some(arg) = args.next() {
         match arg.to_str() {

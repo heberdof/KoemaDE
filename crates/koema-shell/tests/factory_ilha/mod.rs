@@ -297,14 +297,15 @@ impl Factory {
 const ROOM: i32 = 16;
 
 /// The factory Ilha on the two small monitors, in every state that matters (with a player and
-/// without, with a battery and without, the text at 1,0 and 1,5, with no city chosen for the weather
-/// and with one): it is there whole and nothing in it scrolls. It fits with room to spare, so that
+/// without, with a battery and without, the text at 1,0, 1,25 and 1,5, with no city chosen for the
+/// weather and with one): it is there whole and nothing in it scrolls. It fits with room to spare, so that
 /// nothing is shortened (the title of the song is as wide as on the first monitor, and the bar as
-/// wide as it is there), in every state but one: on 1024 px with the text at 1,5, a player and a
-/// battery the Ilha is wider than the monitor, and the title of the song gives way, not the
-/// Widgets: it keeps at least 20 of its 39 letters.
+/// wide as it is there), but on 1024 px with a player and the text at 1,5, or at 1,25 with a battery
+/// too: the Ilha is wider than the monitor, and the title of the song gives way, not the Widgets. Of
+/// its 39 letters it keeps at least 35 at 1,5, and with a battery 34 at 1,25 and 20 at 1,5. That
+/// shorter title is accepted, as the price of icons that grow with the text.
 #[test]
-fn the_factory_ilha_fits_the_small_monitors_and_only_the_longest_title_gives_way() {
+fn the_factory_ilha_fits_the_small_monitors_and_on_1024_px_the_larger_text_shortens_only_the_title() {
     use crate::{
         weather_server::{Reply, Server},
         weather_widget::{LISBON, Sky, forecast_json},
@@ -348,7 +349,7 @@ fn the_factory_ilha_fits_the_small_monitors_and_only_the_longest_title_gives_way
             }
             let mut widest = 0;
             for media in [true, false] {
-                for scale in [1.0, 1.5] {
+                for scale in [1.0, 1.25, 1.5] {
                     factory.text(scale);
                     for battery in [true, false] {
                         let measured = factory.state(media, battery);
@@ -386,8 +387,8 @@ fn the_factory_ilha_fits_the_small_monitors_and_only_the_longest_title_gives_way
                             (seen.0, natural[&(false, media, battery, (scale * 10.0) as i32)].1)
                         });
                         let bar_is_known = natural.contains_key(&state);
-                        if size.0 == 1024 && media && battery && scale == 1.5 {
-                            // the one that does not fit: the title gives way, the bar stays within
+                        if size.0 == 1024 && media && (scale == 1.5 || scale == 1.25 && battery) {
+                            // the ones that do not fit: the title gives way, the bar stays within
                             // the monitor and the rest is as wide as ever
                             let (natural_song, song) = (first.1.unwrap(), song.unwrap());
                             eprintln!(
@@ -400,9 +401,15 @@ fn the_factory_ilha_fits_the_small_monitors_and_only_the_longest_title_gives_way
                                 measured.bar.size.w,
                                 first.0
                             );
+                            let letters = match (battery, scale) {
+                                (false, _) => 35,
+                                (true, 1.25) => 34,
+                                (true, _) => 20,
+                            };
                             assert!(
-                                song * 39 >= natural_song * 20,
-                                "the title keeps {song} px of its {natural_song}: fewer than 20 of 39 letters"
+                                song * 39 >= natural_song * letters,
+                                "the shorter title accepted on 1024 px with the text at {scale} keeps {letters} of its 39 \
+                                 letters, battery {battery}: {song} px of {natural_song} are fewer"
                             );
                             assert!(measured.room(size.0) >= 8, "the bar is out of the monitor");
                         } else {
@@ -412,11 +419,8 @@ fn the_factory_ilha_fits_the_small_monitors_and_only_the_longest_title_gives_way
                                 "the Ilha on {} px is not as wide as on the first monitor, or its song is cut: {state:?}",
                                 size.0
                             );
-                            // the song, the larger text and no battery on 1024 px: whole, with
-                            // the bar a pixel or two short of where it would give way
-                            let tight = size.0 == 1024 && media && scale == 1.5;
                             assert!(
-                                measured.room(size.0) >= if tight { 8 } else { ROOM },
+                                measured.room(size.0) >= ROOM,
                                 "the Ilha is {} px wide on a monitor of {} px with media {media}, battery {battery} and \
                                  the text at {scale}: {} px of room",
                                 measured.bar.size.w,
@@ -578,7 +582,7 @@ fn the_factory_ilha_has_the_weather_and_with_no_city_nothing_is_sent() {
 /// ("23°"), on the two small monitors and on a large one (the width the bar has when nothing gives
 /// way), with the text at 1,0 and 1,5, with a player and a battery and with neither. It prints the
 /// widths and asserts only that the Widget is there: whether it fits is
-/// `the_factory_ilha_fits_the_small_monitors_and_only_the_longest_title_gives_way`. It takes
+/// `the_factory_ilha_fits_the_small_monitors_and_on_1024_px_the_larger_text_shortens_only_the_title`. It takes
 /// minutes, so it is `#[ignore]`d: `cargo test -p koema-shell --test with_koema_comp -- --ignored
 /// --nocapture the_factory_ilha_is_measured_with_and_without_a_city`, and the lines that start with
 /// `FACTORY`.

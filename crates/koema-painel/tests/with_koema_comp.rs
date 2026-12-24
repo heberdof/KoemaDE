@@ -29,12 +29,17 @@ use koema_comp::{
     shell::{RestartPolicy, ShellSupervisor},
 };
 
+#[path = "../../koema-shell/tests/die_with_parent/mod.rs"]
+mod die_with_parent;
+use die_with_parent::SpawnTied as _;
 mod seen;
 use seen::Seen;
 // the tooltips of the Painel, in the Tema's look
 mod tooltips;
 // the pictures of the Animações page, in each state, and of its preview
 mod motion_pictures;
+// the pictures of the icons beside the text at its three sizes
+mod icones;
 // the pictures of the finishing of the Galeria, the search, the Animações page, the bar's preview and Monitores
 mod polish_pictures;
 // the pictures of the Galeria's Tiling line, the bars' group of the Ilha page and the search's blink and results
@@ -62,6 +67,8 @@ mod wallpaper_thumb;
 // a fake AccountsService on the test's own system bus, and a fake `passwd` the Painel always runs
 // instead of the real one (`KOEMA_PASSWD`)
 #[allow(dead_code)]
+#[path = "../../koema-shell/tests/executable_file/mod.rs"]
+mod executable_file;
 #[path = "../../koema-shell/tests/fake_passwd/mod.rs"]
 mod fake_passwd;
 #[allow(dead_code)]
@@ -504,6 +511,8 @@ fn painel(
         "KOEMA_SOBRE_ROOT={}",
         runtime_dir.join("sobre").display()
     ));
+    // and a disk that exists nowhere (500 GB, 120 GB free), never the size of this machine's
+    args.push("KOEMA_SOBRE_DISK=500000000000,120000000000".to_owned());
     // the private sound server of this runtime folder, started by the test or nowhere: never
     // the user's sound
     let runtime = runtime_dir.file_name().unwrap().to_str().unwrap();
@@ -515,8 +524,10 @@ fn painel(
     args.push(format!("XDG_DATA_HOME={}", runtime_dir.join("data").display()));
     // the Aplicativos padrão page reads the apps of the data folders and the system's defaults:
     // none of this machine's, a private `share` (only where a test makes one) and no `/etc/xdg`
+    // (the icon themes of the system are linked into it: the apps are invented, the icons are not)
     let share = runtime_dir.join("share");
     if share.is_dir() {
+        let _ = std::os::unix::fs::symlink("/usr/share/icons", share.join("icons"));
         args.push(format!("XDG_DATA_DIRS={}", share.display()));
     }
     args.push(format!(
@@ -585,7 +596,7 @@ fn painel(
     let child = Command::new("env")
         .args(args)
         .stdin(Stdio::from(OwnedFd::from(client_end)))
-        .spawn()
+        .spawn_tied()
         .unwrap();
     Painel {
         child,
@@ -1304,8 +1315,15 @@ fn a_shortcut_of_the_users_is_made_edited_and_deleted_and_all_go_at_once() {
             }
             koema_comp.focus_on(painel, &seen, shown);
             koema_comp.type_key(painel, TAB);
-            koema_comp.focus_on(painel, &seen, "Comando");
+            let page = koema_comp.focus_on(painel, &seen, "Comando");
+            let field = (page.nodes().iter())
+                .find(|node| node.focused && node.name == "Comando")
+                .cloned()
+                .unwrap();
             koema_comp.type_text(painel, command);
+            // the whole command is in the field before the next key, not only on its way there
+            let what = format!("{command:?} typed in the field");
+            koema_comp.until(painel, &seen, &what, |_| seen.text(&field) == command);
             koema_comp.type_key(painel, TAB);
             koema_comp.focus_on(painel, &seen, "Cancelar");
             koema_comp.type_key(painel, TAB);
@@ -1500,7 +1518,8 @@ impl KoemaComp {
         what: &str,
         done: impl Fn(&seen::Screen) -> bool,
     ) -> seen::Screen {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // only bounds a hang: on a loaded machine one reading takes seconds
+        let deadline = Instant::now() + TIMEOUT;
         loop {
             self.wait(painel, Duration::from_millis(200));
             let screen = self.read(painel, seen);
@@ -4255,6 +4274,16 @@ fn write_confirmation(runtime_dir: &Path) {
     std::fs::write(runtime_dir.join("confirmation-secs"), "60").unwrap();
 }
 
+/// Whether the `nth` list of the card (a combo box) has the keyboard: it is its button, the node after
+/// it, that has it.
+fn has_the_keyboard(card: &seen::Screen, nth: usize) -> bool {
+    let nodes = card.nodes();
+    let list = (nodes.iter().enumerate())
+        .filter(|(_, node)| node.role == "combo box")
+        .nth(nth);
+    list.is_some_and(|(at, _)| nodes.get(at + 1).is_some_and(|button| button.role == "toggle button" && button.focused))
+}
+
 /// The Rotação list of the Monitores page in the real session, from the keyboard in a
 /// narrow window: 90° is written and applied and asks "Manter esta configuração?"; with no
 /// answer the file and the monitor go back by themselves.
@@ -4284,10 +4313,15 @@ fn the_monitores_rotation_list_asks_to_keep_and_goes_back_in_a_narrow_window() {
     assert!(page.inside("grid cell", "headless-1").all("combo box")[3].sensitive);
 
     // resolution, refresh rate, scale, then rotation (and the mirror list after it)
-    for _ in 0..4 {
-        koema_comp.type_key(&mut painel, TAB);
-    }
-    let text = koema_comp.press(&mut painel, &[&[SPACE], &[DOWN]], &[ENTER], &file);
+    koema_comp.tab_to_where(&mut painel, &seen, "the rotation list", |page| {
+        has_the_keyboard(&page.inside("grid cell", "headless-1"), 3)
+    });
+    // opened (the list's rows are in the tree once it is), then the next turn chosen
+    koema_comp.type_key(&mut painel, SPACE);
+    koema_comp.until(&mut painel, &seen, "the turns of the list", |page| {
+        page.inside("grid cell", "headless-1").says("90°")
+    });
+    let text = koema_comp.press(&mut painel, &[&[DOWN]], &[ENTER], &file);
     assert!(text.contains("rotation = 90"), "{text}");
     let page = koema_comp.until(&mut painel, &seen, "90° asked about", |page| {
         asks(page) && turns(page).get(3).is_some_and(|turn| turn == "90°")
@@ -4363,10 +4397,15 @@ fn the_monitores_mirror_list_asks_to_keep_and_goes_back_in_a_narrow_window() {
     }
 
     // every control of the first card, then those of the second up to its Espelhar list
-    for _ in 0..12 {
-        koema_comp.type_key(&mut painel, TAB);
-    }
-    let text = koema_comp.press(&mut painel, &[&[SPACE], &[DOWN]], &[ENTER], &file);
+    koema_comp.tab_to_where(&mut painel, &seen, "the Espelhar list of headless-2", |page| {
+        has_the_keyboard(&page.inside("grid cell", "headless-2"), 4)
+    });
+    // opened (the list's rows are in the tree once it is), then the next choice taken
+    koema_comp.type_key(&mut painel, SPACE);
+    koema_comp.until(&mut painel, &seen, "the choices of the list", |page| {
+        page.inside("grid cell", "headless-2").says("Koema Headless (headless-1)")
+    });
+    let text = koema_comp.press(&mut painel, &[&[DOWN]], &[ENTER], &file);
     assert!(text.contains("mirror = "), "{text}");
     let page = koema_comp.until(&mut painel, &seen, "the mirror asked about", |page| {
         asks(page)
@@ -4605,6 +4644,23 @@ impl KoemaComp {
     }
 
     fn tab_until(&mut self, painel: &mut Painel, seen: &Seen, chord: &[u32], role: &str, name: &str) {
+        let what = format!("{role} {name:?}");
+        self.tab_until_where(painel, seen, chord, &what, |page| {
+            page.find(role, name).is_some_and(|node| node.focused)
+        });
+    }
+    /// Presses Tab until `reached` says the keyboard is where it should be.
+    fn tab_to_where(&mut self, painel: &mut Painel, seen: &Seen, what: &str, reached: impl Fn(&seen::Screen) -> bool) {
+        self.tab_until_where(painel, seen, &[TAB], what, reached);
+    }
+    fn tab_until_where(
+        &mut self,
+        painel: &mut Painel,
+        seen: &Seen,
+        chord: &[u32],
+        what: &str,
+        reached: impl Fn(&seen::Screen) -> bool,
+    ) {
         // where the keyboard is: the place in the tree and the name of what has it
         let on = |page: &seen::Screen| -> Vec<(usize, String)> {
             let nodes = page.nodes().iter().enumerate();
@@ -4615,7 +4671,7 @@ impl KoemaComp {
         };
         let mut page = self.read(painel, seen);
         for _ in 0..40 {
-            if page.find(role, name).is_some_and(|node| node.focused) {
+            if reached(&page) {
                 return;
             }
             // the next key only once this one moved the keyboard, or one more would go past
@@ -4625,10 +4681,7 @@ impl KoemaComp {
                 on(page) != before
             });
         }
-        panic!(
-            "the keys never reached {role} {name:?}:\n{}",
-            seen.screen().dump()
-        );
+        panic!("the keys never reached {what}:\n{}", seen.screen().dump());
     }
 }
 
@@ -6145,13 +6198,15 @@ fn open_sized(name: &str, size: (i32, i32), prepare: impl FnOnce(&Path)) -> (Koe
 
 /// The real Koema Shell, started beside the Painel on the same Koema Comp and the same configuration
 /// folder, so that what the Painel writes to `island.toml` is what the Ilha on the screen follows.
-/// It is the `koema-shell` Cargo built before (`cargo build -p koema-shell`): this package builds
-/// only its own program. Everything it reads is in the runtime folder, never the machine's.
+/// It is the `koema-shell` Cargo built before, in the tests' build (`cargo build -p koema-shell
+/// --features test-server`): this package builds only its own program. Everything it reads is in the
+/// runtime folder, never the machine's, which only that build does: another one is refused.
 fn shell_beside(runtime_dir: &Path) -> ShellSupervisor {
     let program = Path::new(env!("CARGO_BIN_EXE_koema-painel")).with_file_name("koema-shell");
+    let for_tests = Command::new("grep").args(["-a", "-q", "KOEMA_RFKILL"]).arg(&program).status().unwrap();
     assert!(
-        program.is_file(),
-        "{} is not built: run `cargo build -p koema-shell` first",
+        for_tests.success(),
+        "{} is not built for the tests: run `cargo build -p koema-shell --features test-server` first",
         program.display()
     );
     let mut args: Vec<String> = ["WAYLAND_DISPLAY", "DISPLAY", "GDK_BACKEND", "GSK_RENDERER"]
@@ -6159,6 +6214,12 @@ fn shell_beside(runtime_dir: &Path) -> ShellSupervisor {
         .flat_map(|var| ["-u".to_owned(), var.to_string()])
         .collect();
     let at = |name: &str| runtime_dir.join(name).display().to_string();
+    // stands for `pw-dump`: a graph with no camera that goes on being written, so that the Shell does not
+    // take it for a hung one, until the Shell goes
+    executable_file::write_executable(
+        at("pw-dump"),
+        "#!/bin/sh\nwhile printf '[\\n]\\n'; do sleep 2; done\n",
+    );
     args.extend([
         format!("XDG_RUNTIME_DIR={}", runtime_dir.display()),
         // an address that leads nowhere: never the user's session bus, nor the machine's
@@ -6171,6 +6232,8 @@ fn shell_beside(runtime_dir: &Path) -> ShellSupervisor {
         // numbers, no radio, no sound server
         format!("KOEMA_BACKLIGHT_DIR={}", at("backlight")),
         format!("KOEMA_DDCUTIL={}", at("ddcutil/ddcutil")),
+        format!("KOEMA_PROGRAMS={}", at("bin")),
+        format!("KOEMA_PW_DUMP={}", at("pw-dump")),
         format!("KOEMA_CUPS_SOCKET={}", at("no-cups.sock")),
         format!("KOEMA_USAGE_ROOT={}", at("usage")),
         format!("KOEMA_BOOTTIME_SKEW={}", at("boottime-skew")),
@@ -6236,7 +6299,7 @@ fn with_the_real_ilha(koema_comp: &mut KoemaComp, painel: &mut Painel, config: &
 /// Not compared: pictures of the Ilha page beside the real Ilha at the top of the screen, which
 /// changes as the page writes: a Widget switched on and off, one dragged to another place, and the
 /// frames of that drag in `quadros/`; the whole monitor each time. Needs `cargo build -p
-/// koema-shell`. Run with the folder for the PNGs in `KOEMA_PICTURES`.
+/// koema-shell --features test-server`. Run with the folder for the PNGs in `KOEMA_PICTURES`.
 #[test]
 #[ignore]
 fn pictures_of_the_galeria_with_the_real_ilha() {
@@ -11028,7 +11091,7 @@ fn a_second_start_with_pagina_switches_the_page_of_the_open_painel() {
             .arg(&config)
             .args(["--pagina", "atualizacoes"])
             .stderr(Stdio::null())
-            .spawn()
+            .spawn_tied()
             .unwrap(),
     );
     let ended = std::cell::Cell::new(None);
@@ -11547,7 +11610,9 @@ fn the_automatic_login_is_read_from_the_greetd_file_and_switched_by_the_helper()
     assert_eq!(fake_autologin::calls(&folder), ["on joao"]);
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(
-        text.ends_with("[initial_session]\ncommand = \"koema-comp --real-session\"\nuser = \"joao\"\n"),
+        text.ends_with(
+            "[initial_session]\ncommand = \"/usr/bin/koema-comp --real-session\"\nuser = \"joao\"\n"
+        ),
         "{text}"
     );
     assert!(
@@ -11601,7 +11666,7 @@ fn the_automatic_login_is_read_from_the_greetd_file_and_switched_by_the_helper()
     // another program turns it on
     std::fs::write(
         &file,
-        "[initial_session]\ncommand = \"koema-comp --real-session\"\nuser = \"joao\"\n",
+        "[initial_session]\ncommand = \"/usr/bin/koema-comp --real-session\"\nuser = \"joao\"\n",
     )
     .unwrap();
     koema_comp.until(&mut painel, &seen, "followed", |page| {
@@ -12083,7 +12148,7 @@ fn chooser_with_channel(name: &str, list: &str, channel: Option<&Path>) -> (Koem
     let child = Command::new("env")
         .args(args)
         .stdin(Stdio::from(OwnedFd::from(client_end)))
-        .spawn()
+        .spawn_tied()
         .unwrap();
     let mut painel = Painel {
         child,

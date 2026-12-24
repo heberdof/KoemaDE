@@ -55,7 +55,8 @@ koema-appimage = { path = "../koema-appimage" }
 
 [features]
 # For the tests only: the media Widget asks the address in KOEMA_SHELL_REDE_LOCAL (`host:port`) of
-# whatever host a cover or the lyrics' service names. Only the tests build it, through the
+# whatever host a cover or the lyrics' service names, and the variables read through `test_var!`
+# (src/lib.rs) exist. With none of them set the Shell is the same as without this. Only the tests build it, through the
 # dev-dependency below; koema-appimage refuses it in a release build.
 test-server = ["koema-appimage/test-server"]
 

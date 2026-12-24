@@ -5,6 +5,7 @@
 //! Every picture is drawn from [`koema_config::layout_shapes`], the arrangement Koema Comp makes
 //! with no gap: rounded rectangles in the Tema's colours (CSS nodes, `layout-tile`, the first of
 //! them, the Janela principal, with the accent), not images.
+use crate::accessibility::icon_follows_text;
 use gettextrs::gettext;
 use gtk4::{self as gtk, glib, prelude::*, subclass::prelude::*};
 use koema_config::{
@@ -165,6 +166,13 @@ impl Thumb {
         // thumbnails of the cards are all alike, whatever the width of the names under them
         thumb.set_halign(gtk::Align::Center);
         thumb.set_valign(gtk::Align::Center);
+        // a card is a picture and not an icon: it stays as it is
+        if look != Look::Card {
+            let ((side, _), ..) = look.measures();
+            for property in ["width-request", "height-request"] {
+                icon_follows_text(&thumb, property, side);
+            }
+        }
         thumb
     }
     /// Draws `tiles`, in place of what it drew.

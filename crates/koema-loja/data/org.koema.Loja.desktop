@@ -12,7 +12,7 @@ Comment[es]=Busque e instale aplicaciones para KoemaOS
 Keywords=store;apps;install;software;
 Keywords[pt_BR]=loja;aplicativos;instalar;programas;
 Keywords[es]=tienda;aplicaciones;instalar;programas;
-Exec=koema-loja %U
+Exec=/usr/bin/koema-loja %U
 Icon=org.koema.Loja
 Categories=System;PackageManager;
 # the address of the Extensão da Loja, an AppImage and a .flatpakref: each only makes a confirmation appear

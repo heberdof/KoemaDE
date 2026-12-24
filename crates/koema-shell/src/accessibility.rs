@@ -11,16 +11,77 @@ use koema_config::appearance::{Accessibility, ColorScheme, Motion};
 /// GTK's `gtk-xft-dpi` at a text scale of 1: 96 dpi, in 1/1024 of a dpi.
 pub const NORMAL_DPI: f64 = 96.0 * 1024.0;
 
+/// Where the icons stop growing with the text: how many times their size.
+const ICON_LIMIT: f64 = 1.25;
+
+/// How much the icons grow with the text at `text_scale`: as much as it does, up to
+/// [`ICON_LIMIT`], because the Barra de Tarefas and the Ilha keep their height at any text. The one
+/// rule of the whole KoemaDE: every size of an icon, in a style sheet ([`scale_text`]) or in code
+/// ([`icon_follows_text`]), comes from here. Where the Tema has less room than that it says so, in
+/// `--icon-limit`: the Barra's icons stop where they would reach the Marcador.
+pub fn icon_scale(text_scale: f64) -> f64 {
+    text_scale.clamp(1.0, ICON_LIMIT)
+}
+
+/// The size of an icon of `base` px beside a text at `text_scale`, in whole pixels.
+pub fn icon_size(base: f64, text_scale: f64) -> i32 {
+    (base * icon_scale(text_scale)).round() as i32
+}
+
+/// The size GTK gives an icon that is given none.
+const UNSIZED_ICON: f64 = 16.0;
+
+thread_local! {
+    static ICONS_FOLLOW_TEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// From now on the icons of this program grow with its text, by [`icon_scale`]: the ones that have
+/// their size from [`icon_follows_text`], and the ones given no size at all. Called once, before the
+/// first widget is made; a program that does not call it keeps its icons as they are.
+pub fn icons_follow_text(display: &gtk::gdk::Display) {
+    let Some(settings) = gtk::Settings::default() else {
+        return;
+    };
+    if ICONS_FOLLOW_TEXT.replace(true) {
+        return;
+    }
+    // a size is inherited, so the windows' reaches every icon that nothing nearer gives one
+    let css = || {
+        format!(
+            "window {{ -gtk-icon-size: {}px; }}",
+            icon_size(UNSIZED_ICON, text_scale())
+        )
+    };
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(&css());
+    gtk::style_context_add_provider_for_display(display, &provider, gtk::STYLE_PROVIDER_PRIORITY_SETTINGS);
+    settings.connect_gtk_xft_dpi_notify(move |_| provider.load_from_string(&css()));
+}
+
+/// Makes the length `property` of `object` (the "pixel-size" of an image, the "content-width" of a
+/// drawing) that of an icon of `base` px, as long as the object lives: it grows with the text by
+/// [`icon_scale`] in a program that called [`icons_follow_text`].
+pub fn icon_follows_text(object: &impl IsA<glib::Object>, property: &str, base: i32) {
+    object.set_property(property, base);
+    if let (true, Some(settings)) = (ICONS_FOLLOW_TEXT.get(), gtk::Settings::default()) {
+        settings
+            .bind_property("gtk-xft-dpi", object, property)
+            .transform_to(move |_, dpi: i32| Some(icon_size(f64::from(base), f64::from(dpi) / NORMAL_DPI)))
+            .sync_create()
+            .build();
+    }
+}
+
 /// `base` px at a text scale of 1, and as many as the text scale makes of it when GTK's
-/// `gtk-xft-dpi` is `dpi`: a gap, or an icon, stays in proportion with the text it sits by.
+/// `gtk-xft-dpi` is `dpi`: a gap stays in proportion with the text it sits by.
 pub fn scaled(base: i32, dpi: i32) -> i32 {
     let scale = (f64::from(dpi) / NORMAL_DPI).max(1.0);
     (f64::from(base) * scale).round() as i32
 }
 
 /// Makes the length `property` of `object` (the "spacing" of a box, the "column-spacing" of a grid,
-/// the "pixel-size" of an icon, the "width-request" of anything) `base` px at a text scale of 1
-/// and more as the text grows, as long as the object lives.
+/// the "width-request" of anything) `base` px at a text scale of 1 and more as the text grows, as
+/// long as the object lives. For an icon it is [`icon_follows_text`].
 pub fn length_follows_text(object: &impl IsA<glib::Object>, property: &str, base: i32) {
     if let Some(settings) = gtk::Settings::default() {
         settings
@@ -38,33 +99,54 @@ pub fn text_scale() -> f64 {
     })
 }
 
-/// Only `font-size` in px is scaled (not em, pt or `font:`), and it must be applied once: scaling
-/// the result again scales it again.
+/// Only `font-size` in px (not em, pt or `font:`) and `-gtk-icon-size` in px or em are scaled, and
+/// it must be applied once: scaling the result again scales it again.
 ///
 /// `css` with each `font-size: Npx` as `N * scale` px: GTK scales the text with no size of its
-/// own, but a size in px stays as it is.
+/// own, but a size in px stays as it is. Each `-gtk-icon-size` grows by [`icon_scale`], one in px up
+/// to the Tema's `--icon-limit` where there is one, and never under what it was; one in em already grew with the text, and only
+/// what is over [`ICON_LIMIT`] is taken from it.
 pub fn scale_text(css: &str, scale: f64) -> String {
-    const NAME: &str = "font-size:";
+    const TEXT: &str = "font-size:";
+    const ICON: &str = "-gtk-icon-size:";
     if scale == 1.0 {
         return css.to_owned();
     }
     let mut out = String::with_capacity(css.len());
     let mut rest = css;
-    while let Some(at) = rest.find(NAME) {
-        let (head, tail) = rest.split_at(at + NAME.len());
+    while let Some((at, name)) = [TEXT, ICON]
+        .into_iter()
+        .filter_map(|name| Some((rest.find(name)?, name)))
+        .min()
+    {
+        let (head, tail) = rest.split_at(at + name.len());
         out.push_str(head);
         let value = tail.trim_start();
         let number = value
             .find(|c: char| !c.is_ascii_digit() && c != '.')
             .unwrap_or(value.len());
-        match (value[..number].parse::<f64>(), value[number..].strip_prefix("px")) {
-            (Ok(size), Some(after)) => {
-                out.push_str(&tail[..tail.len() - value.len()]);
-                out.push_str(&format!("{}px", (size * scale * 100.0).round() / 100.0));
-                rest = after;
+        let (size, unit) = (value[..number].parse::<f64>(), &value[number..]);
+        let scaled = match size {
+            Ok(size) if unit.starts_with("px") && name == ICON => {
+                let (base, size) = (&value[..number], icon_size(size, scale));
+                out.push_str(&format!(
+                    " clamp({base}px, var(--icon-limit, {size}px), {size}px)"
+                ));
+                rest = &unit["px".len()..];
+                continue;
             }
-            _ => rest = tail,
-        }
+            Ok(size) if unit.starts_with("px") => ((size * scale * 100.0).round() / 100.0).to_string(),
+            Ok(size) if unit.starts_with("em") && name == ICON => {
+                ((size * icon_scale(scale) / scale * 10_000.0).round() / 10_000.0).to_string()
+            }
+            _ => {
+                rest = tail;
+                continue;
+            }
+        };
+        out.push_str(&tail[..tail.len() - value.len()]);
+        out.push_str(&scaled);
+        rest = unit;
     }
     out.push_str(rest);
     out

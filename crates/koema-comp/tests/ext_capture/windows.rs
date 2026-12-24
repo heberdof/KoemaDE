@@ -490,14 +490,15 @@ fn locked_nothing_of_the_window_is_given_and_the_frame_waits_for_the_unlock() {
     assert_eq!(copied(&fd, size.0 as i32, 200, 200), ORANGE_RGB);
 }
 
-/// The times the frames of a session were given while an app kept painting, for `millis`.
+/// The times the compositor put on the frames of a session while an app kept painting, for `millis`:
+/// its own, not those of when this test saw them, which a loaded machine delays.
 fn given_while_painting(
     koema_comp: &mut Headless,
     c: &mut TestClient,
     session: &(Session, ExtImageCopyCaptureSessionV1),
     app: &mut App,
     millis: u64,
-) -> Vec<std::time::Instant> {
+) -> Vec<std::time::Duration> {
     let size = *session.0.lock().unwrap().sizes.last().unwrap();
     let (_fd, buffer) = buffer_for(c, size.0, size.1);
     let started = std::time::Instant::now();
@@ -510,16 +511,18 @@ fn given_while_painting(
         let (told, frame) = ask(koema_comp, c, &session.1, &buffer, (size.0 as i32, size.1 as i32));
         render(koema_comp, &mut BackgroundEffects::default(), &mut software_renderer());
         koema_comp.roundtrip(c);
-        if told.lock().unwrap().ready {
-            given.push(std::time::Instant::now());
+        let told = told.lock().unwrap();
+        if told.ready {
+            given.push(told.time.expect("a ready frame has its time"));
         }
+        drop(told);
         frame.destroy();
         koema_comp.roundtrip(c);
     }
     given
 }
 
-fn gaps(given: &[std::time::Instant]) -> Vec<std::time::Duration> {
+fn gaps(given: &[std::time::Duration]) -> Vec<std::time::Duration> {
     given.windows(2).map(|pair| pair[1] - pair[0]).collect()
 }
 

@@ -6,7 +6,7 @@ body:
       value: |
         Obrigado pela ideia. **Não cole senhas, chaves nem dados pessoais.**
 
-        Ideia sobre pacotes, imagem ou instalador é da distribuição: abra a issue no [KoemaOS](https://github.com/koemaos/KoemaOS/issues/new/choose).
+        Ideia sobre pacotes, imagem ou instalador é da distribuição: abra a issue no [KoemaOS](https://github.com/heberdof/KoemaOS/issues/new/choose).
   - type: textarea
     id: pedido
     attributes:

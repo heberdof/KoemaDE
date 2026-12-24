@@ -97,6 +97,7 @@ impl Logind {
         let inhibited = Inhibited::default();
         let hints: Arc<Mutex<Vec<bool>>> = Arc::default();
         let record_hints = hints.clone();
+        let line = Arc::new(Line::default());
         let (on_call, record, record_dimmed, record_inhibited) =
             (script.clone(), acted.clone(), dimmed.clone(), inhibited.clone());
         let behaviour = Behaviour {
@@ -107,7 +108,7 @@ impl Logind {
                         .get::<(String, String, u32)>()
                         .expect("two names and a value");
                     record_dimmed.lock().unwrap().push(asked);
-                    return dim(call, on_call.clone());
+                    return dim(call, on_call.clone(), line.clone());
                 }
                 if call.method == "SetLockedHint" {
                     let (locked,) = call.args.get::<(bool,)>().expect("one boolean");
@@ -235,17 +236,38 @@ impl Logind {
     }
 }
 
+/// The `SetBrightness` calls in the order they came: how many came, and how many were answered.
+#[derive(Default)]
+struct Line {
+    came: std::sync::atomic::AtomicU64,
+    answered: std::sync::atomic::AtomicU64,
+}
+
 /// Answers `SetBrightness`: refused for what the real one refuses, written where it writes,
-/// and held back while the script says to wait.
-fn dim(call: Call, script: Arc<Mutex<Script>>) {
-    if script.lock().unwrap().brightness_waits {
+/// and held back while the script says to wait. The calls are answered in the order they came, as
+/// the real one does: a timer for each would answer them in the order the loop of a loaded machine
+/// meets the timers, not the one they were asked in.
+fn dim(call: Call, script: Arc<Mutex<Script>>, line: Arc<Line>) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let place = line.came.fetch_add(1, SeqCst);
+    answer_in_turn(call, script, line, place);
+}
+
+fn answer_in_turn(call: Call, script: Arc<Mutex<Script>>, line: Arc<Line>, place: u64) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if script.lock().unwrap().brightness_waits || line.answered.load(SeqCst) != place {
         // asked again when the script may have changed; on this thread's own context
         glib::spawn_future_local(async move {
             glib::timeout_future(Duration::from_millis(5)).await;
-            dim(call, script);
+            answer_in_turn(call, script, line.clone(), place);
         });
         return;
     }
+    answer(call, &script);
+    line.answered.fetch_add(1, SeqCst);
+}
+
+fn answer(call: Call, script: &Mutex<Script>) {
     let script = script.lock().unwrap();
     let (subsystem, name, value) = call
         .args

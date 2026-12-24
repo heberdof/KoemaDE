@@ -116,30 +116,34 @@ fn write_apps(runtime_dir: &Path) {
         (
             "alfa",
             "Navegador Alfa",
+            "web-browser",
             "x-scheme-handler/https;x-scheme-handler/http;text/html;",
         ),
         (
             "beta",
             "Navegador Beta",
+            "web-browser",
             "x-scheme-handler/https;x-scheme-handler/http;text/html;",
         ),
-        ("correio", "Correio de Exemplo", "x-scheme-handler/mailto;"),
-        ("pastas", "Pastas de Exemplo", "inode/directory;"),
-        ("editor", "Editor de Exemplo", "text/plain;"),
+        ("correio", "Correio de Exemplo", "mail-unread", "x-scheme-handler/mailto;"),
+        ("pastas", "Pastas de Exemplo", "folder", "inode/directory;"),
+        ("editor", "Editor de Exemplo", "accessories-text-editor", "text/plain;"),
         (
             "figuras",
             "Figuras de Exemplo",
+            "image-x-generic",
             "image/png;image/jpeg;image/gif;image/webp;",
         ),
         (
             "filmes",
             "Filmes de Exemplo",
+            "video-x-generic",
             "video/mp4;video/x-matroska;video/webm;",
         ),
-        ("sons", "Tocador de Exemplo", "audio/mpeg;audio/flac;audio/ogg;"),
+        ("sons", "Tocador de Exemplo", "audio-x-generic", "audio/mpeg;audio/flac;audio/ogg;"),
     ];
-    for (id, name, types) in apps {
-        let entry = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=true\nMimeType={types}\n");
+    for (id, name, icon, types) in apps {
+        let entry = format!("[Desktop Entry]\nType=Application\nName={name}\nIcon={icon}\nExec=true\nMimeType={types}\n");
         std::fs::write(applications.join(format!("koema-test-{id}.desktop")), entry).unwrap();
     }
     std::fs::write(

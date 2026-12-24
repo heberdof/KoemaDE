@@ -97,7 +97,7 @@ fn cache_home() -> PathBuf {
 
 /// Where the index is: `$XDG_CACHE_HOME/koema/loja/indice.tsv` (`KOEMA_LOJA_INDICE` in a test).
 pub fn path() -> PathBuf {
-    if let Some(file) = std::env::var_os("KOEMA_LOJA_INDICE").map(PathBuf::from).filter(|file| file.is_absolute()) {
+    if let Some(file) = crate::test_var!("KOEMA_LOJA_INDICE").map(PathBuf::from).filter(|file| file.is_absolute()) {
         return file;
     }
     cache_home().join("koema").join("loja").join("indice.tsv")
@@ -105,7 +105,7 @@ pub fn path() -> PathBuf {
 
 /// The folder of the AppStream catalogue the Loja reads (`KOEMA_LOJA_CATALOGO` in a test).
 pub fn catalogue_dir() -> PathBuf {
-    std::env::var_os("KOEMA_LOJA_CATALOGO").map(PathBuf::from).unwrap_or_else(|| SYSTEM_CATALOG.into())
+    crate::test_var!("KOEMA_LOJA_CATALOGO").map(PathBuf::from).unwrap_or_else(|| SYSTEM_CATALOG.into())
 }
 
 /// The session's languages as the catalogue's texts are chosen by them.
@@ -161,10 +161,10 @@ fn clean(text: &str, max: usize) -> String {
 /// (`KOEMA_LOJA_CATALOGO_FLATPAK` in a test; empty says there is none). With `KOEMA_LOJA_CATALOGO`
 /// set and this not, a test never reads this machine's own.
 pub fn flatpak_catalogue_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("KOEMA_LOJA_CATALOGO_FLATPAK") {
+    if let Some(dir) = crate::test_var!("KOEMA_LOJA_CATALOGO_FLATPAK") {
         return Some(PathBuf::from(dir)).filter(|dir| dir.is_absolute());
     }
-    if std::env::var_os("KOEMA_LOJA_CATALOGO").is_some() {
+    if crate::test_var!("KOEMA_LOJA_CATALOGO").is_some() {
         return None;
     }
     Some(PathBuf::from(FLATHUB_CATALOG).join(std::env::consts::ARCH).join("active"))
@@ -318,7 +318,7 @@ static WRITING: std::sync::Mutex<(bool, Option<Header>)> = std::sync::Mutex::new
 /// `--escrever-indice` at the lowest priority and waits for it, so it belongs on a thread of its
 /// own. `false` when there was nothing to do (current, or a writer of ours is at work, or it failed
 /// already for this catalogue), or it did not work.
-pub fn write_again(file: &Path, dir: &Path, program: &str) -> bool {
+pub fn write_again(file: &Path, dir: &Path, program: &Path) -> bool {
     let wanted = expected(dir);
     // no catalogue, nothing to index; an index that is current is left alone
     if wanted.stamp == 0 || read_header(file).as_ref() == Some(&wanted) {
@@ -331,8 +331,10 @@ pub fn write_again(file: &Path, dir: &Path, program: &str) -> bool {
         }
         state.0 = true;
     }
-    let ended = std::process::Command::new("nice")
-        .args(["-n", "19", program, "--escrever-indice"])
+    let ended = std::process::Command::new("/usr/bin/nice")
+        .args(["-n", "19"])
+        .arg(program)
+        .arg("--escrever-indice")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

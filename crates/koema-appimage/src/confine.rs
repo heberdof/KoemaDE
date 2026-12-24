@@ -31,7 +31,6 @@ use crate::{
 
 pub const BWRAP: &str = "/usr/bin/bwrap";
 pub const PRLIMIT: &str = "/usr/bin/prlimit";
-pub const READER: &str = "koema-appimage-leitor";
 pub const SYSTEM_READER: &str = "/usr/lib/koema/koema-appimage-leitor";
 
 #[derive(Debug, Clone)]
@@ -182,7 +181,9 @@ fn run_with(
 }
 
 fn find_reader() -> Option<PathBuf> {
-    let beside = std::env::current_exe().ok()?.parent()?.join(READER);
+    let beside = std::env::current_exe()
+        .ok()?
+        .with_file_name("koema-appimage-leitor");
     [beside, PathBuf::from(SYSTEM_READER)]
         .into_iter()
         .find(|p| p.is_file())

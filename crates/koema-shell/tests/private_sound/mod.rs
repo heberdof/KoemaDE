@@ -15,6 +15,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "../die_with_parent/mod.rs"]
+mod die_with_parent;
+use die_with_parent::SpawnTied as _;
+
 /// What the server and the tests run.
 const PROGRAMS: [&str; 5] = ["pipewire", "pipewire-pulse", "pw-metadata", "pactl", "pacat"];
 
@@ -140,7 +144,7 @@ impl Sound {
         let mut sound = Self {
             pipewire: command(&dir, name, "pipewire")
                 .args(["-c", "pipewire.conf"])
-                .spawn()
+                .spawn_tied()
                 .unwrap(),
             name: name.to_owned(),
             dir,
@@ -174,7 +178,7 @@ impl Sound {
         self.pulse = Some(
             command(&self.dir, &self.name, "pipewire-pulse")
                 .args(["-c", "pipewire-pulse.conf"])
-                .spawn()
+                .spawn_tied()
                 .unwrap(),
         );
         self.came_up("pulse/native")
@@ -214,7 +218,7 @@ impl Sound {
             pacat.arg(format!("--property={property}"));
         }
         let silence = std::fs::File::open("/dev/zero").unwrap();
-        self.players.push(pacat.stdin(silence).spawn().unwrap());
+        self.players.push(pacat.stdin(silence).spawn_tied().unwrap());
         self.players.len() - 1
     }
 
@@ -233,8 +237,21 @@ impl Sound {
             pacat.arg(format!("--property={property}"));
         }
         let heard = std::fs::File::create("/dev/null").unwrap();
-        self.players.push(pacat.stdout(heard).spawn().unwrap());
+        self.players.push(pacat.stdout(heard).spawn_tied().unwrap());
         self.players.len() - 1
+    }
+
+    /// Kills pipewire-pulse and starts it again, with `app` recording from `mic` before this returns:
+    /// who holds its own connection back until then finds the program there.
+    pub fn come_back_recording(&mut self, app: &str) {
+        self.stop_pulse();
+        assert!(self.start_pulse());
+        self.record(app, "mic", &[]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !self.pactl(&["list", "source-outputs"]).contains("Corked: no") {
+            assert!(Instant::now() < deadline, "{app} does not record");
+            thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// Ends the program `player` (a number [`Sound::play`] gave), so its stream ends.
@@ -293,6 +310,45 @@ impl Sound {
             thread::sleep(Duration::from_millis(10));
         }
         true
+    }
+}
+
+/// What only the tests of a server that hangs use.
+#[allow(dead_code)]
+impl Sound {
+    /// Holds pipewire-pulse, as a server that hangs: it lives, its socket too, and it answers nothing until
+    /// [`Sound::thaw_pulse`].
+    pub fn freeze_pulse(&self) {
+        Self::signal(self.pulse.as_ref().unwrap(), "-STOP");
+    }
+
+    pub fn thaw_pulse(&self) {
+        Self::signal(self.pulse.as_ref().unwrap(), "-CONT");
+    }
+
+    /// [`Sound::freeze_pulse`] for PipeWire itself.
+    pub fn freeze_pipewire(&self) {
+        Self::signal(&self.pipewire, "-STOP");
+    }
+
+    pub fn thaw_pipewire(&self) {
+        Self::signal(&self.pipewire, "-CONT");
+    }
+
+    /// A script that is the system's `program` with only this server to reach.
+    pub fn script(&self, program: &str) -> String {
+        let command = command(&self.dir, &self.name, program);
+        let env: String = (command.get_envs())
+            .map(|(key, value)| format!(" '{}={}'", key.display(), value.unwrap().display()))
+            .collect();
+        format!("#!/bin/sh\nexec env -i{env} /usr/bin/{program} \"$@\"\n")
+    }
+
+    fn signal(child: &Child, signal: &str) {
+        let sent = Command::new("kill")
+            .args([signal, &child.id().to_string()])
+            .status();
+        assert!(sent.unwrap().success());
     }
 }
 

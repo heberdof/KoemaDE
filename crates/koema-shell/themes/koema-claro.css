@@ -18,6 +18,10 @@
 
 .taskbar {
   min-height: 52px;
+  /* o alvo, o Marcador e o limite dos ícones: a explicação está no Koema Escuro */
+  --taskbar-target: 44px;
+  --taskbar-marker: 3px;
+  --icon-limit: calc(var(--taskbar-target) - 4 * var(--taskbar-marker));
   background: rgba(243, 245, 248, 0.78);
   color: rgb(27, 31, 36);
   font-family: Inter, sans-serif;
@@ -72,7 +76,7 @@
 .taskbar-clock {
   border: none;
   margin: 4px;
-  min-height: 44px;
+  min-height: var(--taskbar-target);
   padding: 0 12px;
   border-radius: 4px;
   background: none;
@@ -599,6 +603,8 @@
    regras de base */
 .taskbar-small {
   min-height: 44px;
+  --taskbar-target: 36px;
+  --taskbar-marker: 2px;
 }
 
 .taskbar-small .taskbar-app,
@@ -608,14 +614,6 @@
 .taskbar-small .taskbar-clock,
 .taskbar-small .taskbar-workspace {
   margin: 4px 2px;
-  min-height: 36px;
-}
-
-.taskbar-small .taskbar-app,
-.taskbar-small .taskbar-start-button,
-.taskbar-small .taskbar-quick-settings,
-.taskbar-small .taskbar-tray-item {
-  min-width: 36px;
 }
 
 .taskbar-small .taskbar-app,
@@ -636,29 +634,9 @@
   margin-left: 8px;
 }
 
-.taskbar-small .taskbar-app-marker {
-  min-height: 2px;
-  margin-bottom: 2px;
-}
-
 .taskbar-large {
   min-height: 64px;
-}
-
-.taskbar-large .taskbar-app,
-.taskbar-large .taskbar-start-button,
-.taskbar-large .taskbar-quick-settings,
-.taskbar-large .taskbar-tray-item,
-.taskbar-large .taskbar-clock,
-.taskbar-large .taskbar-workspace {
-  min-height: 56px;
-}
-
-.taskbar-large .taskbar-app,
-.taskbar-large .taskbar-start-button,
-.taskbar-large .taskbar-quick-settings,
-.taskbar-large .taskbar-tray-item {
-  min-width: 56px;
+  --taskbar-target: 56px;
 }
 
 .taskbar-large .taskbar-app,
@@ -689,7 +667,7 @@
   border: none;
   margin: 4px;
   min-width: 36px;
-  min-height: 44px;
+  min-height: var(--taskbar-target);
   padding: 0;
   border-radius: 4px;
   background: none;
@@ -717,8 +695,8 @@
 .taskbar-app {
   border: none;
   margin: 4px;
-  min-width: 44px;
-  min-height: 44px;
+  min-width: var(--taskbar-target);
+  min-height: var(--taskbar-target);
   padding: 0;
   color: inherit;
   border-radius: 4px;
@@ -734,8 +712,8 @@
 /* o Marcador de aplicativo aberto: o que cada estado mostra está no Koema Escuro */
 .taskbar-app-marker {
   min-width: 8px;
-  min-height: 3px;
-  margin-bottom: 3px;
+  min-height: var(--taskbar-marker);
+  margin-bottom: var(--taskbar-marker);
   border-radius: 4px;
   background: rgb(91, 100, 114);
   transition: min-width 167ms cubic-bezier(0, 0, 0, 1), background 167ms cubic-bezier(0, 0, 0, 1),
@@ -822,8 +800,8 @@
 .taskbar-tray-item {
   border: none;
   margin: 4px;
-  min-width: 44px;
-  min-height: 44px;
+  min-width: var(--taskbar-target);
+  min-height: var(--taskbar-target);
   padding: 0;
   border-radius: 4px;
   color: inherit;
@@ -2329,8 +2307,8 @@ tooltip label {
 .taskbar-quick-settings {
   border: none;
   margin: 4px;
-  min-width: 44px;
-  min-height: 44px;
+  min-width: var(--taskbar-target);
+  min-height: var(--taskbar-target);
   padding: 0;
   border-radius: 4px;
   color: inherit;
@@ -2340,8 +2318,8 @@ tooltip label {
 .taskbar-start-button {
   border: none;
   margin: 4px;
-  min-width: 44px;
-  min-height: 44px;
+  min-width: var(--taskbar-target);
+  min-height: var(--taskbar-target);
   padding: 0;
   border-radius: 4px;
   -gtk-icon-size: 28px;
@@ -2561,8 +2539,12 @@ tooltip label {
 .start-menu-avatar {
   min-width: 32px;
   min-height: 32px;
-  margin-right: 12px;
-  border-radius: 16px;
+  border-radius: 999px;
+}
+
+/* o espaço é do nome: numa margem do círculo ele deixaria de ser redondo com o texto maior */
+.start-menu-user-name {
+  margin-left: 12px;
 }
 
 /* sem foto: a inicial, em um círculo da cor de destaque */
@@ -3466,7 +3448,7 @@ overlay:hover > .taskbar-preview-close,
   background: rgba(27, 31, 36, 0.14);
 }
 
-/* 16 px com o texto no tamanho de sempre, e cresce com ele: o ícone é a informação */
+/* 16 px com o texto no tamanho de sempre, e cresce com ele, até o limite dos ícones */
 .island-privacy-icon {
   margin: 0 3px;
   -gtk-icon-size: 1.3334em;

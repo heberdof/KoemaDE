@@ -2,7 +2,9 @@
 //! PipeWire offers as pipewire-pulse (and, for the Painel's Som page, its outputs, inputs and
 //! streams of sound: [`Source::mixer`]), through libpulse on the thread-default GLib main context,
 //! with no thread. Every call is asynchronous, so a server that does not answer never holds up
-//! the loop; a connection that fails or ends is made anew every second.
+//! the loop; a connection that fails or ends is made anew every second. A server that hangs keeps its
+//! connection, and says nothing just as one in which nothing changes: while someone watches the lists it
+//! is asked for one of them every few seconds, and [`Mixer::silent`] says when no answer comes.
 //!
 //! The server is the caller's: the shell passes none (libpulse's own lookup), tests a private
 //! one.
@@ -28,6 +30,12 @@ use super::{App, Device, Mixer, Output, Recorder, Stream};
 /// How long after a failed or ended connection the next one starts.
 const RETRY: Duration = Duration::from_secs(1);
 
+/// How long after an answer the server is asked again who records, and how many seconds it then has to
+/// say it. With the second that an answer may take to be seen, that is the time the privacy Widget waits
+/// before it says that it cannot tell.
+const ASK: Duration = Duration::from_secs(4);
+const ANSWER: u32 = 5;
+
 /// The default output of one server. Cloning gives the same source.
 #[derive(Clone)]
 pub struct Source(Rc<Inner>);
@@ -44,6 +52,9 @@ struct Inner {
     changed: Box<dyn Fn(&Source)>,
     /// What the Som page lists, read only once [`Source::watch`] is called.
     raw: RefCell<Raw>,
+    /// How many times the list of who records was read, and how many are asked for and not here yet.
+    heard: Cell<u64>,
+    asked: Cell<u32>,
     watcher: RefCell<Option<Watcher>>,
 }
 
@@ -60,6 +71,7 @@ struct Raw {
     default_output: Option<String>,
     default_input: Option<String>,
     server: Option<bool>,
+    silent: bool,
 }
 
 /// The default output as the server last told it.
@@ -83,6 +95,8 @@ impl Source {
             sink: RefCell::default(),
             changed: Box::new(changed),
             raw: RefCell::default(),
+            heard: Cell::new(0),
+            asked: Cell::new(0),
             watcher: RefCell::default(),
         }));
         source.connect();
@@ -130,6 +144,7 @@ impl Source {
         };
         Mixer {
             server: raw.server,
+            silent: raw.silent,
             outputs: marked(&raw.outputs, &raw.default_output),
             inputs: marked(&raw.inputs, &raw.default_input),
             apps: raw.apps.iter().map(|(app, _)| app.clone()).collect(),
@@ -141,9 +156,13 @@ impl Source {
     /// (the default output alone, for the Ilha, needs none of that). One watcher: a second
     /// call replaces the first.
     pub fn watch(&self, changed: impl Fn(&Source) + 'static) {
-        *self.0.watcher.borrow_mut() = Some(Rc::new(changed));
+        let first = self.0.watcher.replace(Some(Rc::new(changed))).is_none();
         let ready = (self.0.connection.borrow().as_ref()).is_some_and(|c| c.get_state() == State::Ready);
         if ready {
+            if first {
+                // it answers once the list of who records is read, as for who watched from the start
+                self.0.raw.borrow_mut().server = None;
+            }
             self.refresh(self.0.generation.get(), None);
         }
     }
@@ -293,7 +312,7 @@ impl Source {
                         source.edit_if_current(generation, |raw| raw.outputs = std::mem::take(&mut items));
                     }
                 }
-                ListResult::Error => {}
+                ListResult::Error => ask_again(&weak, generation, Facility::Sink),
             });
         }
         if all || facility == Some(Facility::Source) {
@@ -323,7 +342,7 @@ impl Source {
                         source.edit_if_current(generation, |raw| raw.inputs = std::mem::take(&mut items));
                     }
                 }
-                ListResult::Error => {}
+                ListResult::Error => ask_again(&weak, generation, Facility::Source),
             });
         }
         if all || facility == Some(Facility::SinkInput) {
@@ -356,11 +375,12 @@ impl Source {
                         source.edit_if_current(generation, |raw| raw.apps = std::mem::take(&mut items));
                     }
                 }
-                ListResult::Error => {}
+                ListResult::Error => ask_again(&weak, generation, Facility::SinkInput),
             });
         }
         if all || facility == Some(Facility::SourceOutput) {
             let (weak, mut items) = (Rc::downgrade(&self.0), Vec::new());
+            self.0.asked.set(self.0.asked.get() + 1);
             introspect.get_source_output_info_list(move |result| match result {
                 ListResult::Item(output) => {
                     let get = |key| output.proplist.get_str(key);
@@ -384,10 +404,23 @@ impl Source {
                 }
                 ListResult::End => {
                     if let Some(source) = upgrade(&weak) {
-                        source.edit_if_current(generation, |raw| raw.recorders = std::mem::take(&mut items));
+                        source.0.asked.set(source.0.asked.get().saturating_sub(1));
+                        source.0.heard.set(source.0.heard.get() + 1);
+                        // only now, with someone watching, does the server count as answering: before
+                        // the list, "nobody records" would be told of a program that never stopped
+                        source.edit_if_current(generation, |raw| {
+                            raw.recorders = std::mem::take(&mut items);
+                            raw.server = Some(true);
+                            raw.silent = false;
+                        });
                     }
                 }
-                ListResult::Error => {}
+                ListResult::Error => {
+                    if let Some(source) = upgrade(&weak) {
+                        source.0.asked.set(source.0.asked.get().saturating_sub(1));
+                    }
+                    ask_again(&weak, generation, Facility::SourceOutput);
+                }
             });
         }
         if all || facility == Some(Facility::Server) {
@@ -470,12 +503,60 @@ impl Source {
                     | InterestMaskSet::SERVER;
                 context.subscribe(mask, |_| {});
                 drop(connection);
-                self.edit_if_current(generation, |raw| raw.server = Some(true));
+                // with someone watching, once the list of who records is read
+                if self.0.watcher.borrow().is_none() {
+                    self.edit_if_current(generation, |raw| raw.server = Some(true));
+                }
                 self.read(generation);
                 self.refresh(generation, None);
+                self.keep_asking(generation);
             }
             State::Failed | State::Terminated => self.failed(generation),
             _ => {}
+        }
+    }
+
+    /// Asks the server of the connection `generation` who records, again and again, while someone
+    /// watches: it is silent when it does not say it in time. The seconds are counted one by one, so that
+    /// time in which this program does not run is not the server's.
+    fn keep_asking(&self, generation: u64) {
+        let weak = Rc::downgrade(&self.0);
+        self.0.context.spawn_local(async move {
+            loop {
+                glib::timeout_future(ASK).await;
+                let Some(source) = current(&weak, generation) else {
+                    return;
+                };
+                if source.0.watcher.borrow().is_none() {
+                    continue;
+                }
+                let before = source.0.heard.get();
+                source.ask(generation, Facility::SourceOutput);
+                drop(source);
+                let mut left = ANSWER;
+                loop {
+                    glib::timeout_future(Duration::from_secs(1)).await;
+                    let Some(source) = current(&weak, generation) else {
+                        return;
+                    };
+                    left -= 1;
+                    if source.0.heard.get() != before {
+                        break;
+                    }
+                    if left == 0 {
+                        source.edit_if_current(generation, |raw| raw.silent = true);
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    /// Asks for the list of `facility`; not for who records while an answer to that is still to come, or
+    /// the questions to a server that hangs would pile up.
+    fn ask(&self, generation: u64, facility: Facility) {
+        if facility != Facility::SourceOutput || self.0.asked.get() == 0 {
+            self.refresh(generation, Some(facility));
         }
     }
 
@@ -485,6 +566,7 @@ impl Source {
             return;
         }
         self.0.generation.set(generation + 1);
+        self.0.asked.set(0);
         self.show(None);
         self.edit_if_current(generation + 1, |raw| {
             *raw = Raw {
@@ -610,4 +692,24 @@ fn scale(volume: &mut ChannelVolumes, percent: u32) -> Option<()> {
 
 fn upgrade(weak: &Weak<Inner>) -> Option<Source> {
     weak.upgrade().map(Source)
+}
+
+/// [`upgrade`], if the connection `generation` still stands.
+fn current(weak: &Weak<Inner>, generation: u64) -> Option<Source> {
+    upgrade(weak).filter(|source| source.0.generation.get() == generation)
+}
+
+/// Asks once more, a second from now, for a list that ended in an error: the server did not give it in
+/// libpulse's time, or refused it. The connection may well stand, and nothing else would ask.
+fn ask_again(weak: &Weak<Inner>, generation: u64, facility: Facility) {
+    let Some(source) = current(weak, generation) else {
+        return;
+    };
+    let weak = weak.clone();
+    source.0.context.spawn_local(async move {
+        glib::timeout_future(RETRY).await;
+        if let Some(source) = current(&weak, generation) {
+            source.ask(generation, facility);
+        }
+    });
 }

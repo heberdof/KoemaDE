@@ -1,6 +1,6 @@
 # KoemaDE
 
-O ambiente gráfico do [KoemaOS](https://github.com/koemaos/KoemaOS), uma distribuição baseada no Arch Linux (site: <https://koemaos.com.br>). É escrito em Rust e roda em Wayland.
+O ambiente gráfico do [KoemaOS](https://github.com/heberdof/KoemaOS), uma distribuição baseada no Arch Linux (site: <https://koemaos.com.br>). É escrito em Rust e roda em Wayland.
 
 **Capturas de tela:** em breve, aqui.
 
@@ -19,7 +19,7 @@ Idiomas: português (Brasil), inglês e espanhol.
 
 ## Instalar
 
-O jeito mais simples é instalar o [KoemaOS](https://github.com/koemaos/KoemaOS), que já traz tudo.
+O jeito mais simples é instalar o [KoemaOS](https://github.com/heberdof/KoemaOS), que já traz tudo.
 
 ## Compilar e experimentar
 

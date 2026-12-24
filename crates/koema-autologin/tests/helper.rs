@@ -8,8 +8,9 @@ use std::{
 
 use koema_autologin::{Action, Error, System, apply, current_user, edit, parse_args, valid_login};
 
-const FILE: &str = "# the login screen\n[terminal]\nvt = 1\n\n[default_session]\ncommand = \"koema-comp --login -c koema-login\"\nuser = \"greeter\"\n";
-const ON_MARIA: &str = "[initial_session]\ncommand = \"koema-comp --real-session\"\nuser = \"maria\"\n";
+const FILE: &str = "# the login screen\n[terminal]\nvt = 1\n\n[default_session]\ncommand = \"/usr/bin/koema-comp --login -c /usr/bin/koema-login\"\nuser = \"greeter\"\n";
+const ON_MARIA: &str =
+    "[initial_session]\ncommand = \"/usr/bin/koema-comp --real-session\"\nuser = \"maria\"\n";
 
 fn folder(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("autologin-{name}"));

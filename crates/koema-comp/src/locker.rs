@@ -5,7 +5,6 @@
 //! A lock screen that died leaves the session locked; the next request starts another.
 
 use std::{
-    ffi::OsString,
     os::{
         fd::{AsRawFd, BorrowedFd},
         unix::{net::UnixStream, process::CommandExt},
@@ -46,21 +45,20 @@ impl Drop for Locker {
 /// Where the PAM service of `koema-lock` is configured (as `koema-lock` itself looks).
 pub const PAM_FILES: [&str; 2] = ["/etc/pam.d/koema-lock", "/usr/lib/pam.d/koema-lock"];
 
-/// The `koema-lock` next to Koema Comp's own executable `exe`, else the first in `path`. Whatever
-/// is found is safe to start: it gets the lock because Koema Comp starts it, not by its name. But
-/// none is found unless one of `pam_files` exists: a lock screen that cannot check a password
-/// (PAM falls back to denying everything) would lock the session for good.
-pub fn find_locker(exe: &Path, path: Option<OsString>, pam_files: &[&Path]) -> Option<PathBuf> {
+/// The lock screen at `program`, where [`koema_config::own_program`] says it is: never one of the
+/// `PATH`, which would be given the lock and the password. None is found unless one of
+/// `pam_files` exists: a lock screen that cannot check a password (PAM falls back to denying
+/// everything) would lock the session for good.
+pub fn find_locker(program: PathBuf, pam_files: &[&Path]) -> Option<PathBuf> {
     if !pam_files.iter().any(|file| file.is_file()) {
         return None;
     }
-    let beside = exe.with_file_name("koema-lock");
-    if beside.is_file() {
-        return Some(beside);
-    }
-    std::env::split_paths(&path?)
-        .map(|dir| dir.join("koema-lock"))
-        .find(|candidate| candidate.is_file())
+    Some(program).filter(|program| program.is_file())
+}
+
+/// The lock screen of the session: the `koema-lock` beside the running program, else the installed one.
+pub fn locker_of_the_session(pam_files: &[&Path]) -> Option<PathBuf> {
+    find_locker(koema_config::own_program::own_program("koema-lock"), pam_files)
 }
 
 impl State {

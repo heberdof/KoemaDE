@@ -528,7 +528,8 @@ fn a_file_with_a_syntax_error_is_never_overwritten() {
     let broken = "[keyboard]\nrepeat_rate = = 30\n";
     write(&file, broken);
     let error = set(&file, &["keyboard", "repeat_rate"], Some(value(45))).unwrap_err();
-    assert_eq!((&error.file, error.line), (&file, Some(2)));
+    // a change names the file it would have written: where a link points, resolved
+    assert_eq!((&error.file, error.line), (&std::fs::canonicalize(&file).unwrap(), Some(2)));
     assert_eq!(read(&file), broken);
     assert!(!dir.join("koema-comp.toml.new").exists());
 }

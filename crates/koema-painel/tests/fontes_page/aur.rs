@@ -33,8 +33,7 @@ fn world(runtime_dir: &Path, server: &Server, installed: &str, listed: &str, tom
     std::fs::create_dir_all(runtime_dir.join("pacman-local/coreutils-9.0-1")).unwrap();
     std::fs::write(runtime_dir.join("aur-local"), server.host(1)).unwrap();
     let loja = runtime_dir.join("loja");
-    std::fs::write(&loja, format!("#!/bin/sh\necho \"$@\" >> \"{}\"\n", runtime_dir.join("loja-asked").display())).unwrap();
-    std::fs::set_permissions(&loja, std::fs::Permissions::from_mode(0o755)).unwrap();
+    super::executable_file::write_executable(&loja, format!("#!/bin/sh\necho \"$@\" >> \"{}\"\n", runtime_dir.join("loja-asked").display()));
     if !toml.is_empty() {
         store_toml(runtime_dir, toml);
     }

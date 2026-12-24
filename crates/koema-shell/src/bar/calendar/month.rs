@@ -8,7 +8,7 @@ use std::{cell::RefCell, rc::Rc};
 use gettextrs::gettext;
 use gtk4::{self as gtk, gdk, glib, prelude::*};
 use koema_shell::{
-    accessibility::{length_follows_text, text_scale},
+    accessibility::{icon_follows_text, length_follows_text, text_scale},
     calendar::{
         month::{Key, Month},
         words,
@@ -58,7 +58,7 @@ pub struct MonthView {
 fn arrow(icon: &str, label: &str, action: Action, on: &Rc<dyn Fn(Action)>) -> gtk::Button {
     // the arrow and its target grow with the text, as the month's name beside it does
     let image = gtk::Image::from_icon_name(icon);
-    length_follows_text(&image, "pixel-size", 16);
+    icon_follows_text(&image, "pixel-size", 16);
     let button = gtk::Button::builder().child(&image).build();
     for property in ["width-request", "height-request"] {
         length_follows_text(&button, property, 32);

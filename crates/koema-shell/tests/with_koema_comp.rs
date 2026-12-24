@@ -533,6 +533,23 @@ fn real_shell(
     )
 }
 
+/// A socket of `runtime_dir` that answers the one question the Ilha asks of Koema Comp, the key
+/// `Mod` is, as a session of Koema's own does: Super. It lives as long as the test process.
+fn session_socket(runtime_dir: &std::path::Path) -> std::path::PathBuf {
+    use std::io::{BufRead as _, Write as _};
+    let path = runtime_dir.join("consultas.sock");
+    if let Ok(listener) = std::os::unix::net::UnixListener::bind(&path) {
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut line = String::new();
+                let _ = std::io::BufReader::new(&stream).read_line(&mut line);
+                let _ = (&stream).write_all(b"{\"ok\":{\"modifier\":\"super\"}}\n");
+            }
+        });
+    }
+    path
+}
+
 /// `command`, `env`'s, started as [`real_shell`] starts the shell, in the same environment.
 fn started_as_the_shell(
     runtime_dir: &std::path::Path,
@@ -617,11 +634,21 @@ fn started_as_the_shell(
         runtime_dir.join("weather-cache.json").display()
     ));
     // nor does the Ilha's privacy Widget read the graph of this machine's PipeWire (the camera): a
-    // program of this runtime folder stands for `pw-dump -m`, there only when the test puts it
+    // program of this runtime folder stands for `pw-dump -m`: the test's, or one with no camera (a
+    // folder without it is a test that wants none: the Widget then says that it cannot tell)
+    let dump = runtime_dir.join("pw-dump");
+    if !dump.exists() {
+        std::fs::create_dir(&dump).unwrap();
+        std::fs::write(dump.join("feed"), "[\n]\n").unwrap();
+        privacy_widget::stand_in(&dump);
+    }
     args.push(format!(
         "KOEMA_PW_DUMP={}",
         runtime_dir.join("pw-dump/pw-dump").display()
     ));
+    // nor is another program of the KoemaDE started (the Painel, the Loja), were it built beside the
+    // Shell: only one of the test's own, there only when the test puts it
+    args.push(format!("KOEMA_PROGRAMS={}", runtime_dir.join("bin").display()));
     // programs of the test's own that stand in for the ones the shell starts by name, in front of
     // the machine's, there only when the test makes the folder
     if runtime_dir.join("bin").is_dir() {
@@ -629,6 +656,9 @@ fn started_as_the_shell(
         args.push(format!("PATH={}:{path}", runtime_dir.join("bin").display()));
     }
     args.push(format!("XDG_RUNTIME_DIR={}", runtime_dir.display()));
+    // Koema Comp's canal de consultas, as far as the Ilha asks it (which key `Mod` is): the session
+    // is Koema's own, `Mod` is Super, and the Tiling's shortcut reads "Super+T" as it does there
+    args.push(format!("KOEMA_COMP_SOCKET={}", session_socket(runtime_dir).display()));
     // a private bus, or an address that leads nowhere: never the user's session bus
     args.push(match bus {
         Some(bus) => format!("DBUS_SESSION_BUS_ADDRESS={}", bus.address),
@@ -1221,6 +1251,44 @@ fn the_shell_waits_for_the_notifications_name_says_so_and_takes_it_when_the_othe
     });
 }
 
+/// A clean session, with a bus of its own and no program of the test posting anything, ends its
+/// start-up with an empty Histórico: none of the notices the Shell posts by itself (updates, disks,
+/// print jobs, captures) comes out with nobody asking. The count of the Ilha hides while the
+/// Histórico is empty, so its absence is the empty history. (The update notice is the only one on
+/// a timer, five minutes after start, and only when PackageKit lists updates.)
+#[test]
+fn a_clean_session_posts_no_notice_by_itself_and_the_count_stays_hidden() {
+    let runtime_dir = runtime_dir("clean-session-no-notice");
+    pin(&runtime_dir, &[]);
+    island(
+        &runtime_dir,
+        "[[bar]]\nname = \"main\"\nright = [\"quick_settings\", \"notifications\"]\n",
+    );
+    let bus = Bus::start("with-koema-comp-clean-session");
+    let probe = bus.connect();
+    let seen = Seen::start("shell-clean-session");
+    let mut koema_comp = KoemaComp::new();
+    koema_comp.add_monitor("1", (1280, 720));
+    let mut shell = real_shell(&runtime_dir, None, Some(&bus), Some(&seen));
+    let ilha = || island_window(&seen.screen(), "main", "headless-1");
+    koema_comp.run_until(&mut shell, "the Ilha drawn and the shell answering", |k, s| {
+        k.bars(s).iter().all(Option::is_some).then_some(())?;
+        owner(&probe, "org.freedesktop.Notifications")?;
+        ilha().find("button", "Ajustes rápidos").map(|_| ())
+    });
+    assert!(
+        ilha().find("button", "Notificações").is_none(),
+        "no count: the Histórico is empty: {}",
+        ilha().dump()
+    );
+    // the control: one notice from the test, and the count shows (so its absence above meant empty)
+    notify(&bus, "sonda", 0, 1).join().unwrap();
+    koema_comp.run_until(&mut shell, "the count with the probe", |_, _| {
+        let count = ilha().find("button", "Notificações").cloned()?;
+        (seen.description(&count).contains('1')).then_some(())
+    });
+}
+
 /// A shell born while the session bus is down stays up (no restart loop) and, when
 /// the bus comes back at the same address, ends so Koema Comp starts it again: the new one owns the
 /// notifications and the tray.
@@ -1332,7 +1400,9 @@ fn notify_as(
             Some(&args.to_variant()),
             None,
             gio::DBusCallFlags::NONE,
-            10_000,
+            // the shell answers once this thread has turned Koema Comp for it: on a loaded machine,
+            // late; the limit only bounds a shell that never answers
+            TIMEOUT.as_millis() as i32,
             None::<&gio::Cancellable>,
         );
         answer.unwrap().get::<(u32,)>().unwrap().0
@@ -4404,7 +4474,8 @@ fn roundtrip(
 ) {
     events.synced = false;
     conn.display().sync(&queue.handle(), ());
-    for _ in 0..100 {
+    let deadline = Instant::now() + TIMEOUT;
+    while Instant::now() < deadline {
         conn.flush().unwrap();
         koema_comp.turn(shell);
         if let Some(guard) = queue.prepare_read() {
@@ -4415,8 +4486,9 @@ fn roundtrip(
         if events.synced {
             return;
         }
+        thread::sleep(Duration::from_millis(1)); // pacing only: the answer is not a turn away
     }
-    panic!("roundtrip did not complete");
+    panic!("roundtrip did not complete within {TIMEOUT:?}");
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for WindowEvents {
@@ -10528,18 +10600,36 @@ fn mod_b_twice_at_any_pace_gives_the_window_the_next_key() {
     };
     for ms in [200, 500, 900, 1000, 1100, 1400, 1500, 1600, 2000] {
         koema_comp.chord(ALT_B);
+        // the pace runs from the moment the bar has the keyboard: on a loaded machine the shell
+        // takes more than 200 ms to answer, and a second chord before it did is another gesture
+        koema_comp.run_until(&mut shell, "the bar takes the keyboard", |k, s| {
+            k.taskbar_with_the_keyboard(s).map(drop)
+        });
         wait(&mut koema_comp, &mut shell, ms);
         koema_comp.chord(ALT_B);
-        wait(&mut koema_comp, &mut shell, 50);
-        app.sync(&mut koema_comp, &mut shell);
+        // the window has the keyboard again, and the bar has not
+        let deadline = Instant::now() + TIMEOUT;
+        while !(app.sync(&mut koema_comp, &mut shell).keyboard
+            && koema_comp.taskbar_with_the_keyboard(&shell).is_none())
+        {
+            assert!(Instant::now() < deadline, "{ms} ms apart: the window has the keyboard back");
+            thread::sleep(Duration::from_millis(5)); // pacing only
+        }
         app.events.keys.clear();
         koema_comp.type_key(KEY_X);
-        wait(&mut koema_comp, &mut shell, 100);
-        // the chord's Alt reaches the window, as any shortcut's
-        let keys: Vec<u32> = (app.sync(&mut koema_comp, &mut shell).keys.iter())
-            .copied()
-            .filter(|&key| key != KEY_LEFTALT)
-            .collect();
+        // the key is in the window once it says so; a key that went elsewhere never comes
+        let deadline = Instant::now() + TIMEOUT;
+        let keys = loop {
+            // the chord's Alt reaches the window, as any shortcut's
+            let keys: Vec<u32> = (app.sync(&mut koema_comp, &mut shell).keys.iter())
+                .copied()
+                .filter(|&key| key != KEY_LEFTALT)
+                .collect();
+            if !keys.is_empty() || Instant::now() > deadline {
+                break keys;
+            }
+            thread::sleep(Duration::from_millis(5)); // pacing only
+        };
         assert_eq!(keys, [KEY_X], "{ms} ms apart");
         wait(&mut koema_comp, &mut shell, 2000);
     }

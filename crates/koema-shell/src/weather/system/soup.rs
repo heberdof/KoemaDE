@@ -4,9 +4,9 @@
 //! deadline of its own and a limit on the size of the answer.
 //!
 //! What goes out is the request line, `Host`, the program's name and version, and the
-//! `Accept-Encoding` and `Connection` headers libsoup always adds: no cookie, no referrer, no
-//! identifier, nothing from the machine or the person. A redirect is not followed, so the
-//! address asked for is the only one that ever gets the coordinates or the typed name.
+//! `Connection` header libsoup always adds: no `Accept-Encoding`, no cookie, no referrer, no
+//! language, no identifier, nothing from the machine or the person. A redirect is not followed,
+//! so the address asked for is the only one that ever gets the coordinates or the typed name.
 //!
 //! One session is made for each request, on the thread's main context at that moment, and goes
 //! with it: nothing is kept between two requests, no connection, cookie or cache.

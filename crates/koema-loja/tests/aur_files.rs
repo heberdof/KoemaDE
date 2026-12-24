@@ -4,9 +4,13 @@
 //! the file's version, and hands the helper the hash and the path of each, after one more look.
 //! Never the machine's PackageKit nor pacman: the files are made up in the test's own folder.
 
+#[path = "../../koema-shell/tests/first_in_path/mod.rs"]
+mod first_in_path;
 #[allow(dead_code)]
 #[path = "../../koema-shell/tests/private_bus/mod.rs"]
 mod private_bus;
+#[path = "../../koema-shell/tests/executable_file/mod.rs"]
+mod executable_file;
 #[allow(dead_code)]
 #[path = "../../koema-shell/tests/private_objects/mod.rs"]
 mod private_objects;
@@ -14,7 +18,7 @@ mod private_objects;
 #[path = "../../koema-shell/tests/private_packagekit/mod.rs"]
 mod private_packagekit;
 
-use std::{os::unix::fs::PermissionsExt, path::{Path, PathBuf}, rc::Rc};
+use std::{path::{Path, PathBuf}, rc::Rc};
 
 use koema_aur::BuiltFile;
 use koema_loja::{
@@ -81,8 +85,7 @@ fn pacman(dir: &Path, plan: &str, exit: i32, said: &str) -> PathBuf {
     std::fs::write(dir.join("plan"), plan).unwrap();
     std::fs::write(dir.join("said"), said).unwrap();
     let script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{d}/args'\ncat '{d}/plan'\ncat '{d}/said' >&2\nexit {exit}\n", d = dir.display());
-    std::fs::write(&program, script).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable_file::write_executable(&program, script);
     program
 }
 
@@ -249,4 +252,12 @@ fn a_name_the_build_did_not_make_a_protected_name_and_a_conflict_are_refused_bef
         assert!(matches!(theirs.unwrap_err(), Refusal::Conflict { system: false, .. }));
     });
     assert!(!ran(&dir) && nothing_installed(&fake));
+}
+
+/// The command is only looked at, never run: it would ask for a password.
+#[test]
+fn a_pkexec_put_first_in_the_path_is_not_the_one_that_installs_a_recipe() {
+    let argv = koema_loja::aur_run::helper_argv();
+    first_in_path::a_fake_is_not_chosen("pkexec", argv[0].as_ref());
+    assert_eq!(argv[1..], ["/usr/lib/koema/koema-aur-instalar"]);
 }

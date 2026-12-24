@@ -6,7 +6,7 @@
      Koema's own password window asks the administrator's password and keeps it for a while. -->
 <policyconfig>
   <vendor>Koema Project</vendor>
-  <vendor_url>https://github.com/koemaos/KoemaDE</vendor_url>
+  <vendor_url>https://github.com/heberdof/KoemaDE</vendor_url>
   <action id="org.koema.painel.autologin">
     <description>Change the automatic login</description>
     <description xml:lang="pt_BR">Mudar o login automático</description>

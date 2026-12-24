@@ -380,7 +380,7 @@ proptest! {
         }
         prop_assert!(!out.contains('\r') && !out.contains('\0'));
         prop_assert!(out.lines().all(|l| !l.chars().any(|c| c.is_control())), "control in {out:?}");
-        let exec = format!("Exec=koema-appimage-abrir {}\n", id);
+        let exec = format!("Exec=/usr/bin/koema-appimage-abrir {}\n", id);
         prop_assert!(out.contains(&exec));
         let back = desktop::parse(&out.replace("\\\\", "\\"));
         prop_assert!(back.is_some_and(|e| !e.name.is_empty()));

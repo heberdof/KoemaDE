@@ -9,7 +9,7 @@ use gtk4::{self as gtk, cairo, prelude::*};
 use super::widget::Shown;
 use crate::{
     accessibility::length_follows_text,
-    usage::view::{drawn, growing, steady_label},
+    usage::view::{drawn, steady_label},
 };
 
 /// The widest the brightness reads.
@@ -18,7 +18,7 @@ const WIDEST: &str = "100%";
 /// The sun, drawn in the `color` of its node on the 16 px grid: a disc and eight rays. It grows
 /// with the text.
 pub fn glyph() -> gtk::DrawingArea {
-    let area = growing(drawn(draw));
+    let area = drawn(draw);
     area.add_css_class("brightness-glyph");
     area
 }

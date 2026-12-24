@@ -19,7 +19,7 @@ use crate::{
 
 /// Where the Loja looks for menu entries: this machine's, or a test's own folder.
 fn dirs() -> Vec<PathBuf> {
-    browsers::application_dirs(std::env::var_os("KOEMA_LOJA_APLICATIVOS").map(PathBuf::from))
+    browsers::application_dirs(koema_shell::test_var!("KOEMA_LOJA_APLICATIVOS").map(PathBuf::from))
 }
 
 /// The offer is state, not configuration (ADR 0008): a file in the state folder, written when the

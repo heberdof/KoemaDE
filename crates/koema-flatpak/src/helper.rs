@@ -20,7 +20,6 @@ use crate::{
     protocol::{Command as Job, Failure, MAX_LINE, Reply},
 };
 
-pub const HELPER: &str = "koema-flatpak-ajudante";
 pub const SYSTEM_HELPER: &str = "/usr/lib/koema/koema-flatpak-ajudante";
 /// After a cancel the helper has this long to end by itself before it is killed.
 pub const GRACE: Duration = Duration::from_secs(20);
@@ -28,7 +27,7 @@ pub const GRACE: Duration = Duration::from_secs(20);
 pub(crate) fn find() -> std::path::PathBuf {
     std::env::current_exe()
         .ok()
-        .and_then(|exe| Some(exe.parent()?.join(HELPER)))
+        .map(|exe| exe.with_file_name("koema-flatpak-ajudante"))
         .filter(|p| p.is_file())
         .unwrap_or_else(|| SYSTEM_HELPER.into())
 }

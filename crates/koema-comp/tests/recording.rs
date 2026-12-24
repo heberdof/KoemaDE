@@ -5,9 +5,10 @@
 //! only: no test here opens a sound device.
 
 mod common;
+#[path = "../../koema-shell/tests/executable_file/mod.rs"]
+mod executable_file;
 
 use std::{
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
@@ -85,8 +86,7 @@ impl Rig {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let script = root.join("encoder.sh");
-        std::fs::write(&script, STAND_IN).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        executable_file::write_executable(&script, STAND_IN);
         koema_comp.state.recording.program = script;
         koema_comp.state.recording.folder = Some(root.join("videos"));
         koema_comp.state.screenshots.folder = Some(root.join("pictures"));
@@ -639,7 +639,15 @@ fn the_child_is_gone_when_the_state_is_dropped_and_a_slow_one_never_holds_the_co
     let (_, dropped) = rig.koema_comp.state.recording.frames().unwrap();
     assert!(dropped > 20, "the frames that did not fit were dropped, and counted: {dropped}");
     assert!(slowest < Duration::from_millis(500), "a frame took {slowest:?}");
-    let pid: i32 = std::fs::read_to_string(rig.root.join("pid")).unwrap().trim().parse().unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    let pid: i32 = loop {
+        let said = std::fs::read_to_string(rig.root.join("pid")).ok();
+        if let Some(pid) = said.and_then(|p| p.trim().parse().ok()) {
+            break pid;
+        }
+        assert!(Instant::now() < until, "the encoder never said its number");
+        thread::sleep(Duration::from_millis(20));
+    };
     assert!(Path::new(&format!("/proc/{pid}")).exists(), "the encoder runs");
     drop(shell);
     let old = std::mem::replace(&mut rig.koema_comp, Headless::new());

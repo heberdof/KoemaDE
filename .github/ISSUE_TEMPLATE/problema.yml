@@ -8,7 +8,7 @@ body:
 
         **Não cole senhas, chaves nem dados pessoais.** Se um registro tiver algo assim (um nome de rede Wi-Fi, um endereço de e-mail, um caminho com o seu nome), apague essa parte antes de colar.
 
-        Problema na instalação, na imagem ou num pacote é da distribuição: abra a issue no [KoemaOS](https://github.com/koemaos/KoemaOS/issues/new/choose).
+        Problema na instalação, na imagem ou num pacote é da distribuição: abra a issue no [KoemaOS](https://github.com/heberdof/KoemaOS/issues/new/choose).
   - type: input
     id: versao
     attributes:

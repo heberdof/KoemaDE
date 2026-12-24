@@ -135,3 +135,8 @@ fn a_monitor_is_called_by_its_model_and_by_its_connector_too_when_two_are_alike(
     );
     assert_eq!(labels(&[]), Vec::<String>::new());
 }
+
+#[test]
+fn a_ddcutil_put_first_in_the_path_is_not_the_one_that_speaks_to_the_monitors() {
+    crate::first_in_path::a_fake_is_not_chosen("ddcutil", &koema_shell::brightness::ddc::program());
+}

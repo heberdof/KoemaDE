@@ -43,5 +43,5 @@ pub fn schedule_text(light: &NightLight) -> String {
 pub fn set(dir: &Path, mode: NightLightMode) -> Result<(), String> {
     let file = koema_config::file_in(dir, KoemaComp::FILE);
     koema_config::set(&file, &["night_light", "mode"], Some(value(mode.name())))
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.shown())
 }

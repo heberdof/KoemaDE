@@ -13,6 +13,7 @@ use crate::{
 };
 use gettextrs::gettext;
 use gtk4::{self as gtk, prelude::*};
+use koema_shell::accessibility::icon_follows_text;
 use std::{cell::Cell, rc::Rc};
 
 /// The Tema's name for the card.
@@ -32,7 +33,7 @@ fn said(known: &Cell<Option<bool>>, now: Option<bool>, silenced: bool) -> Option
 pub fn follow(koema_comp: &Rc<KoemaComp>) {
     let card = Card::new(CLASS, gettext("Indicador do Caps Lock"), || {
         let icon = gtk::Image::from_icon_name("input-keyboard-symbolic");
-        icon.set_pixel_size(32);
+        icon_follows_text(&icon, "pixel-size", 32);
         icon.add_css_class("key-indicator-icon");
         icon.upcast()
     });

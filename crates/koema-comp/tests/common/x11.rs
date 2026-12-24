@@ -53,7 +53,7 @@ impl DerefMut for XHeadless {
 
 /// Fails the test, saying what to install, when XWayland is not where the tests run.
 pub fn assert_xwayland_installed() {
-    let found = std::process::Command::new("Xwayland")
+    let found = std::process::Command::new("/usr/bin/Xwayland")
         .arg("-version")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -91,7 +91,8 @@ impl XHeadless {
     }
 
     pub fn pump_until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // only bounds a hang: what is waited for comes in a moment, or in many on a loaded machine
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !done(self) {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             self.pump();

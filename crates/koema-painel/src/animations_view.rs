@@ -4,7 +4,7 @@
 //! asked; between plays nothing ticks. The shape at each instant is [`Demo::at`]: this only
 //! draws it, so no compositor is needed.
 //!
-//! `KOEMA_MOTION_PREVIEW_AT` (ms), for the pictures the tests take: the preview is stopped at that
+//! `KOEMA_MOTION_PREVIEW_AT` (ms), read only in the tests' build, for their pictures: the preview is stopped at that
 //! instant of its run and does not play.
 
 use std::{
@@ -80,9 +80,8 @@ pub fn attach(column: &gtk::Box, after: &gtk::Widget, dir: &Path) {
     root.append(&under);
     column.insert_child_after(&root, Some(after));
 
-    let frozen = std::env::var("KOEMA_MOTION_PREVIEW_AT")
-        .ok()
-        .and_then(|ms| ms.parse().ok())
+    let frozen = koema_shell::test_var!("KOEMA_MOTION_PREVIEW_AT")
+        .and_then(|ms| ms.to_str()?.parse().ok())
         .map(Duration::from_millis);
     let preview = Rc::new(Preview {
         area,

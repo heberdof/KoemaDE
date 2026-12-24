@@ -214,13 +214,9 @@ pub fn build(dir: &Path, cache: &Path, catalog: &Path, setup: &FlatSetup) -> Pat
     fs::write(flat.join("reply-refresh.json"), serde_json::to_string(&Reply::Refreshed(koema_flatpak::Catalogue { changed: false, dir: active })).unwrap()).unwrap();
     fs::write(flat.join("plan-install.json"), plan_json(operations("org.lagoa.Faisca", Action::Install, METADATA, true))).unwrap();
     fs::write(flat.join("plan-remove.json"), plan_json(operations("org.lagoa.Chama", Action::Remove, METADATA, true))).unwrap();
-    fs::write(flat.join("helper"), HELPER).unwrap();
+    crate::executable_file::write_executable(flat.join("helper"), HELPER);
     for (name, text) in &setup.files {
         fs::write(flat.join(name), text).unwrap();
-    }
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(flat.join("helper"), fs::Permissions::from_mode(0o755)).unwrap();
     }
     // the day of the last refresh
     let stamp = cache.join("koema-loja/flathub-refreshed");

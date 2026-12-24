@@ -430,22 +430,75 @@ fn the_lock_screen_is_found_only_with_its_pam_service_file() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("find-locker");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let exe = dir.join("koema-comp");
     let locker = dir.join("koema-lock");
     std::fs::write(&locker, "").unwrap();
     let (first, second) = (dir.join("etc-koema-lock"), dir.join("usr-koema-lock"));
-    let find = || koema_comp::locker::find_locker(&exe, None, &[&first, &second]);
+    let find = || koema_comp::locker::find_locker(locker.clone(), &[&first, &second]);
     assert_eq!(find(), None, "the program is there, the PAM file is not");
     std::fs::write(&second, "").unwrap();
     assert_eq!(find(), Some(locker.clone()), "the second place counts");
     std::fs::remove_file(&locker).unwrap();
     assert_eq!(find(), None, "the PAM file is there, the program is not");
-    // in PATH, not beside the executable
-    std::fs::write(&locker, "").unwrap();
-    let path = Some(dir.clone().into_os_string());
-    let elsewhere = dir.join("sub/koema-comp");
-    let found = koema_comp::locker::find_locker(&elsewhere, path, &[&first, &second]);
-    assert_eq!(found, Some(locker));
+}
+
+/// A `koema-lock` anywhere else, first in the `PATH` too, is given neither the lock nor the password.
+#[test]
+fn a_lock_screen_put_first_in_the_path_is_not_the_one_that_locks() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("find-locker-path");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("koema-lock"), "").unwrap();
+    std::fs::write(dir.join("pam"), "").unwrap();
+    // in a process of its own: the `PATH` of this one is every test's
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "find_a_lock_screen_with_only_a_fake_in_the_path",
+            "--ignored",
+        ])
+        .env("PATH", &dir)
+        .status();
+    assert!(status.unwrap().success(), "the fake is found");
+}
+
+/// What the real session asks: the `koema-lock` beside the program that runs, with another in the `PATH`.
+#[test]
+fn the_session_locks_with_the_koema_lock_beside_its_program() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("session-locker");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("path")).unwrap();
+    for file in ["koema-lock", "path/koema-lock", "pam"] {
+        std::fs::write(dir.join(file), "").unwrap();
+    }
+    let program = dir.join("session");
+    std::fs::hard_link(std::env::current_exe().unwrap(), &program).unwrap();
+    let status = std::process::Command::new(&program)
+        .args(["--exact", "find_the_lock_screen_of_the_session", "--ignored"])
+        .env("PATH", dir.join("path"))
+        .status();
+    assert!(status.unwrap().success(), "it is not found, or it is another");
+}
+
+#[test]
+#[ignore = "run by the test above"]
+fn find_the_lock_screen_of_the_session() {
+    let program = std::env::current_exe().unwrap();
+    let pam = program.with_file_name("pam");
+    let locker = koema_comp::locker::locker_of_the_session(&[&pam]);
+    assert_eq!(locker, Some(program.with_file_name("koema-lock")));
+}
+
+#[test]
+#[ignore = "run by the test above"]
+fn find_a_lock_screen_with_only_a_fake_in_the_path() {
+    let dir = std::path::PathBuf::from(std::env::var_os("PATH").unwrap());
+    assert!(dir.join("koema-lock").is_file(), "run by the test above");
+    // none beside this executable: the installed one, by its full path, if there is one
+    let installed = std::path::PathBuf::from("/usr/bin/koema-lock");
+    let program = koema_config::own_program::own_program("koema-lock");
+    assert_eq!(program, installed);
+    let found = koema_comp::locker::find_locker(program, &[&dir.join("pam")]);
+    assert_eq!(found, Some(installed).filter(|program| program.is_file()));
 }
 
 #[test]

@@ -43,13 +43,13 @@ struct Inner {
 #[derive(Clone)]
 pub struct Weathers(Rc<Inner>);
 
-/// The settings of the Shell, but for the two that a test gives: the address of a server of its
+/// The settings of the Shell, but for the two that a test gives in the tests' build: the address of a server of its
 /// own on this machine (`http://127.0.0.1:<port>`; any other is not taken), which stands for both
 /// hosts of the service (and is spoken to without a proxy), and a file
 /// for the last forecast in place of the user's own. Without them, what a person has.
 fn settings() -> Settings {
     let mut settings = Settings::for_shell();
-    let given = std::env::var("KOEMA_WEATHER_SERVER").unwrap_or_default();
+    let given = koema_shell::test_var!("KOEMA_WEATHER_SERVER").and_then(|given| given.into_string().ok()).unwrap_or_default();
     if let Some(server) = koema_shell::weather::local_server(&given) {
         settings.endpoints = Endpoints {
             forecast: format!("{server}/v1/forecast"),
@@ -57,7 +57,7 @@ fn settings() -> Settings {
         };
         settings.client = Rc::new(Client::new().with_proxy(None));
     }
-    if let Some(file) = std::env::var_os("KOEMA_WEATHER_CACHE").filter(|file| !file.is_empty()) {
+    if let Some(file) = koema_shell::test_var!("KOEMA_WEATHER_CACHE").filter(|file| !file.is_empty()) {
         settings.cache_file = Some(file.into());
     }
     settings

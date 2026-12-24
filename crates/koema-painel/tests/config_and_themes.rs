@@ -3,6 +3,9 @@
 //! sheet. No window, graphical session or D-Bus: GTK only parses CSS here. Each case gets its own
 //! directory standing for `~/.config/koema/`.
 
+#[path = "../../koema-shell/tests/first_in_path/mod.rs"]
+mod first_in_path;
+
 use std::path::{Path, PathBuf};
 
 use gtk4::gio;
@@ -1429,4 +1432,13 @@ fn an_option_is_written_to_the_file_the_open_session_reads() {
     change(&dir, option(&page, &["animations", "duration_factor"]), Some(value(0.5))).unwrap();
     assert_eq!(std::fs::read_to_string(&old).unwrap(), "[animations]\nduration_factor = 0.5\n");
     assert!(!dir.join("koema-comp.toml").exists());
+}
+
+/// The command is only looked at, never run: it would ask for a password.
+#[test]
+fn a_pkexec_put_first_in_the_path_is_not_the_one_of_the_automatic_login() {
+    let command = koema_painel::usuarios::autologin_command(&koema_autologin::Action::Off);
+    first_in_path::a_fake_is_not_chosen("pkexec", command.get_program());
+    let words: Vec<_> = command.get_args().collect();
+    assert_eq!(words, [koema_painel::usuarios::AUTOLOGIN_HELPER, "off"]);
 }

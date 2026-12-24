@@ -376,8 +376,9 @@ pub fn key_state(
     });
     let dimmed = document.as_ref().err().map(|error| Dimmed {
         why: format!(
-            "{} {error}",
-            gettext("O arquivo tem um erro e não é mudado até ser corrigido:")
+            "{} {}",
+            gettext("O arquivo tem um erro e não é mudado até ser corrigido:"),
+            error.shown()
         ),
         leads_to: Some(Lead::File(file.to_owned())),
     });

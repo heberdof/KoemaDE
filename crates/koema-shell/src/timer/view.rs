@@ -11,7 +11,7 @@ use super::{
     pomodoro::Phase,
     session::{Glance, Mode},
 };
-use crate::usage::view::{Icon, still_glyph};
+use crate::usage::view::{Icon, glyph};
 
 /// The Tema's name for the Widget.
 const CLASS: &str = "island-timer";
@@ -22,7 +22,7 @@ pub fn island_timer(glance: &Glance) -> gtk::Button {
     let icon = gtk::Image::new();
     icon.add_css_class("island-timer-icon");
     // the stopwatch's own: no icon theme has one, and the despertador would say a countdown
-    let stopwatch = still_glyph(Icon::Stopwatch);
+    let stopwatch = glyph(Icon::Stopwatch);
     stopwatch.add_css_class("island-timer-icon");
     let time = gtk::Label::new(None);
     time.add_css_class("island-timer-time");

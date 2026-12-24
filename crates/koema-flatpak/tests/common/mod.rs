@@ -5,6 +5,9 @@
 //! nothing reaches this machine's flatpak or the internet.
 #![allow(dead_code)]
 
+#[path = "../../../koema-shell/tests/executable_file/mod.rs"]
+mod executable_file;
+
 use std::{
     fs,
     io::Read,
@@ -341,10 +344,8 @@ impl Drop for Env {
 
 /// A script that stands in for the helper.
 pub fn fake_helper(dir: &Path, name: &str, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let path = dir.join(name);
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    executable_file::write_executable(&path, format!("#!/bin/sh\n{body}\n"));
     path
 }
 

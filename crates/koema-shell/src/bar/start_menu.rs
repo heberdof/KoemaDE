@@ -15,6 +15,7 @@ use gettextrs::gettext;
 use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::LayerShell;
 use koema_shell::{
+    accessibility::icon_follows_text,
     accounts,
     error_strip::Source,
     loja_index::{self, Record},
@@ -608,7 +609,7 @@ impl Menu {
             Some(icon) => gtk::Image::from_gicon(&icon),
             None => gtk::Image::from_icon_name("application-x-executable"),
         };
-        image.set_pixel_size(size);
+        icon_follows_text(&image, "pixel-size", size);
         image
     }
 
@@ -937,7 +938,8 @@ impl Menu {
         let panels = self.parts.panels.clone();
         move |id: &str| {
             if loja_index::valid_id(id) {
-                let started = accounts::parental::launch_command(&format!("koema-loja --aplicativo {id}"));
+                let command = koema_shell::own_program::command("koema-loja", &format!("--aplicativo {id}"));
+                let started = accounts::parental::launch_command(&command);
                 if let Err(error) = started {
                     eprintln!("{} {error}", gettext("Koema Shell: não abriu a Loja:"));
                 }
@@ -1348,11 +1350,15 @@ fn user_face(source: &accounts::dbus::Source) -> (String, gtk::Box) {
     let avatar: gtk::Widget = match &photo {
         Some(photo) => {
             let image = gtk::Image::from_paintable(Some(photo));
-            image.set_pixel_size(AVATAR);
+            icon_follows_text(&image, "pixel-size", AVATAR);
             image.upcast()
         }
         None => gtk::Label::new(Some(&start_menu::initial(&name))).upcast(),
     };
+    // the photo and the circle of the initial alike
+    for property in ["width-request", "height-request"] {
+        icon_follows_text(&avatar, property, AVATAR);
+    }
     avatar.add_css_class("start-menu-avatar");
     avatar.set_valign(gtk::Align::Center);
     // a photo takes the circle's shape

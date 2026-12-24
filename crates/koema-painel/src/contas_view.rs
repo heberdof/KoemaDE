@@ -14,6 +14,7 @@
 //! What the services say is shown as plain text, already cut by the model. The initial password of
 //! a new account is the entries' text and nothing else, as the page's other passwords are.
 
+use koema_shell::accessibility::icon_follows_text;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -426,7 +427,7 @@ impl View {
         let row = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         let picture = gtk::Image::from_icon_name("avatar-default-symbolic");
-        picture.set_pixel_size(PHOTO);
+        icon_follows_text(&picture, "pixel-size", PHOTO);
         if let Some(texture) = who
             .icon_file
             .as_deref()
