@@ -4,7 +4,10 @@ use crate::{State, grabs::resize_grab, state::ClientState};
 use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
-        renderer::{BufferType, buffer_type, utils::on_commit_buffer_handler},
+        renderer::{
+            BufferType, buffer_type,
+            utils::{on_commit_buffer_handler, with_renderer_surface_state},
+        },
     },
     reexports::wayland_server::{
         Client,
@@ -129,7 +132,13 @@ impl CompositorHandler for State {
         if buffer_kinds_said() {
             say_buffer_kinds(surface);
         }
+        let drawn = || with_renderer_surface_state(surface, |s| s.buffer().is_some()).unwrap_or(false);
+        let was_drawn = drawn();
         on_commit_buffer_handler::<Self>(surface);
+        self.toplevel_drawn(surface, was_drawn, drawn());
+        if !was_drawn && drawn() {
+            self.first_picture(surface);
+        }
         if let Some(import) = &mut self.early_import {
             import(surface);
         }

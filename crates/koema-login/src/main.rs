@@ -1,5 +1,9 @@
 use std::{ffi::OsString, path::PathBuf};
 
+#[macro_use]
+#[path = "../../koema-comp/src/out.rs"]
+mod out;
+
 use gettextrs::{LocaleCategory, gettext};
 use gtk4::glib;
 use koema_config::own_program::own_program;

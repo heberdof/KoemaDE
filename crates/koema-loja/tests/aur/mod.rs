@@ -7,9 +7,8 @@
 
 use super::*;
 
-#[allow(dead_code)]
 #[path = "../../../koema-aur/tests/common/mod.rs"]
-mod aurcommon;
+pub mod aurcommon;
 
 use aurcommon::{Resp, Server, TOY_PKGBUILD, snapshot, srcinfo};
 use serde_json::json;
@@ -1088,6 +1087,109 @@ fn the_page_of_an_installed_package_offers_the_update_after_what_changed_and_onl
         }
         only_reads(fake(&world));
     }
+}
+
+const AUR_SUSPENDED: &str = "As atualizações do AUR também estão suspensas por enquanto. Elas voltam quando as do sistema forem liberadas.";
+
+/// The Loja with `toyaur` 2-1 in the AUR and 1-1 installed, on its page. `build` is what the recipe
+/// needs to be built, if anything.
+pub fn with_an_update(server: &Server, name: &str, language: Option<&'static str>, build: &str) -> (KoemaComp, Loja, World) {
+    let pkgbuild = toy("toyaur", &format!("makedepends=({build})\n"), "");
+    serve(server, "toyaur", &pkgbuild, "");
+    let needs = if build.is_empty() { String::new() } else { format!("\tmakedepends = {build}") };
+    let info = srcinfo("toyaur", "2-1", &needs);
+    server.set("/cgit/aur.git/snapshot/toyaur.tar.gz", Resp::ok(snapshot("toyaur", &[("PKGBUILD", &pkgbuild), (".SRCINFO", &info)])));
+    server.set("/rpc/v5/info?arg%5B%5D=toyaur", Resp::json(json!({"version": 5, "type": "multiinfo", "resultcount": 1, "results": [pkg("toyaur", "toyaur", "2-1", json!("someone"), 1_700_000_000)]})));
+    let mut list = packages(true);
+    list.push(private_packagekit::Package::listed("toyaur", "1-1", 1_000, true));
+    let (mut koema_comp, mut loja, world) = open(name, &Setup {
+        packages: Some(list),
+        session: true,
+        locale: if language.is_none() { Setup::default().locale } else { "en_US.UTF-8" },
+        language,
+        ..setup(server)
+    });
+    crate::installing::put_state(&world, &suspension_state::suspended([suspension_state::REASON; 3]));
+    crate::appimages::second_start(&mut koema_comp, &mut loja, &world, &["--aur".to_owned(), "toyaur".to_owned()]);
+    (koema_comp, loja, world)
+}
+
+/// The hook holds back every change of what is installed, the AUR's too: nobody builds one, and gives
+/// a password, for nothing.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn during_a_suspension_the_update_of_an_aur_package_is_not_offered_nor_built() {
+    let server = Server::start();
+    let (mut koema_comp, mut loja, world) = with_an_update(&server, "aur-suspensao", None, "");
+    let page = koema_comp.until(&mut loja, &world.seen, "the sentence", |s| s.says(AUR_SUSPENDED));
+    assert!(page.find("button", "Atualizar").is_none() && page.find("button", "Remover").is_some(), "{}", page.dump());
+
+    crate::installing::put_state(&world, &suspension_state::released());
+    let page = koema_comp.until(&mut loja, &world.seen, "the button", |s| s.find("button", "Atualizar").is_some());
+    assert!(!page.says(AUR_SUSPENDED), "{}", page.dump());
+    // a suspension that comes with the window of the recipe open
+    open_window(&mut koema_comp, &mut loja, &world, "Atualizar");
+    crate::installing::put_state(&world, &suspension_state::suspended([suspension_state::REASON; 3]));
+    say_yes(&mut koema_comp, &mut loja, &world, "Atualizar");
+    koema_comp.until(&mut loja, &world.seen, "why it was not done", refused_by_the_suspension);
+    assert!(helper_calls(&world).is_empty() && leftovers(&world).is_empty(), "{:?}", leftovers(&world));
+}
+
+/// Said twice: in the place of the button, and by the request that ended there.
+fn refused_by_the_suspension(screen: &seen::Screen) -> bool {
+    screen.all("label").iter().filter(|label| label.name == AUR_SUSPENDED).count() == 2
+}
+
+/// What the build needs is not installed either, for an update that would be held.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn during_a_suspension_an_aur_update_installs_nothing_of_what_its_build_needs() {
+    let server = Server::start();
+    let (mut koema_comp, mut loja, world) = with_an_update(&server, "aur-suspensao-antes", None, "coreutils");
+    crate::installing::put_state(&world, &suspension_state::released());
+    koema_comp.until(&mut loja, &world.seen, "the button", |s| s.find("button", "Atualizar").is_some());
+    open_window(&mut koema_comp, &mut loja, &world, "Atualizar");
+    crate::installing::put_state(&world, &suspension_state::suspended([suspension_state::REASON; 3]));
+    say_yes(&mut koema_comp, &mut loja, &world, "Atualizar");
+    koema_comp.until(&mut loja, &world.seen, "why it was not done", refused_by_the_suspension);
+    assert!(real_calls(&world).is_empty() && helper_calls(&world).is_empty(), "{:?}", real_calls(&world));
+}
+
+/// A suspension this machine did not know of is found out before the build, as the Painel's click does.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn an_aur_update_fetches_the_state_before_the_build() {
+    use crate::private_pkexec::{Fetch, Pkexec};
+    let server = Server::start();
+    let (mut koema_comp, mut loja, world) = with_an_update(&server, "aur-suspensao-busca", None, "");
+    crate::installing::put_state(&world, &suspension_state::released());
+    let state = world.config.parent().unwrap().parent().unwrap().join("suspensao/estado");
+    let fetch = Fetch::Ends(Box::new(move || suspension_state::write(&state, suspension_state::suspended([suspension_state::REASON; 3]))));
+    let pkexec = Pkexec::start(&world.config.parent().unwrap().parent().unwrap().join("bin"), fetch);
+    koema_comp.until(&mut loja, &world.seen, "the button", |s| s.find("button", "Atualizar").is_some());
+    open_window(&mut koema_comp, &mut loja, &world, "Atualizar");
+    assert!(pkexec.asked().is_empty());
+    say_yes(&mut koema_comp, &mut loja, &world, "Atualizar");
+    koema_comp.until(&mut loja, &world.seen, "why it was not done", refused_by_the_suspension);
+    assert_eq!(pkexec.asked(), [["--disable-internal-agent", "/usr/lib/koema-suspensao/pedir"]]);
+    assert!(helper_calls(&world).is_empty() && leftovers(&world).is_empty(), "{:?}", leftovers(&world));
+}
+
+/// A new one changes nothing that is installed: the hook lets it pass, and so does the Loja.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn during_a_suspension_a_new_aur_package_installs() {
+    let server = Server::start();
+    serve(&server, "toyaur", &toy("toyaur", "", ""), "");
+    let (mut koema_comp, mut loja, world) = open("aur-suspensao-novo", &setup(&server));
+    crate::installing::put_state(&world, &suspension_state::suspended([suspension_state::REASON; 3]));
+    open_page(&mut koema_comp, &mut loja, &world, "toyaur");
+    koema_comp.until(&mut loja, &world.seen, "the review", ready);
+    accept(&mut koema_comp, &mut loja, &world);
+    koema_comp.run_until(&mut loja, "the files are installing", |_| running(&world));
+    release(&world, &["toyaur"]);
+    let page = koema_comp.until(&mut loja, &world.seen, "installed", installed_here);
+    assert!(!page.says(AUR_SUSPENDED), "{}", page.dump());
 }
 
 #[test]

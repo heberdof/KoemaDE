@@ -13,7 +13,7 @@ use std::{
 };
 
 use gettextrs::gettext;
-use glib::{Variant, variant::ToVariant};
+use glib::{Variant, prelude::Cast, variant::ToVariant};
 
 use super::{
     Action, Avisos, Closed, Image, MAX_ACTIONS, MAX_BODY, MAX_NAME, MAX_SUMMARY, Notification, Notifications,
@@ -22,9 +22,37 @@ use super::{
 
 pub const NAME: &str = "org.freedesktop.Notifications";
 pub const PATH: &str = "/org/freedesktop/Notifications";
+
+/// The `Notify` calls of one place of the Shell, sent one at a time: the id a Notificação replaces
+/// is known only once the server answered for the one before. None waits longer than the call
+/// ahead of it does.
+#[derive(Default)]
+pub struct InTurn(std::cell::Cell<Option<glib::JoinHandle<()>>>);
+
+impl InTurn {
+    /// Runs `post` on the thread's default context once what was given before it has ended.
+    pub fn then(&self, post: impl std::future::Future<Output = ()> + 'static) {
+        let ahead = self.0.take();
+        self.0.set(Some(glib::spawn_future_local(async move {
+            if let Some(ahead) = ahead {
+                // its end only
+                let _ = ahead.await;
+            }
+            post.await;
+        })));
+    }
+}
 /// What the Koema Shell says it does with a Notificação, and nothing else: each one is a promise
-/// to the apps.
-pub const CAPABILITIES: [&str; 5] = ["actions", "body", "body-markup", "icon-static", "persistence"];
+/// to the apps. The last is Koema's own: a click on the card of an app that has left opens it, if the
+/// notification had the `default` action and the `desktop-entry` hint, so the app need not wait for it.
+pub const CAPABILITIES: [&str; 6] = [
+    "actions",
+    "body",
+    "body-markup",
+    "icon-static",
+    "persistence",
+    "x-koema-opens-gone-apps",
+];
 /// How long the other owner has to say who it is.
 const TIMEOUT_MS: i32 = 2000;
 
@@ -139,7 +167,13 @@ impl Service {
                     } else if !owner.is_empty() {
                         this.other_owns();
                     }
-                } else if owner.is_empty() && this.0.notifications.borrow_mut().sender_left(&name) {
+                } else if owner.is_empty()
+                    && this
+                        .0
+                        .notifications
+                        .borrow_mut()
+                        .sender_left(&name, |entry| super::program(entry).is_some())
+                {
                     this.changed();
                 }
             },
@@ -220,7 +254,7 @@ impl Service {
         }
         self.quiet();
         if on {
-            let gone = self.0.avisos.borrow_mut().silence();
+            let gone = self.0.avisos.borrow_mut().silence(self.now());
             for id in gone {
                 let closed = self.0.notifications.borrow_mut().left_screen(id);
                 self.tell(closed);
@@ -259,15 +293,22 @@ impl Service {
     /// The user chose the action `key` of the Notificação `id` (`default` for a click on it):
     /// its app is told, first the activation `token` by which it may bring its window to the
     /// user. The Notificação then goes, unless it is `resident`. Nothing for an action the app
-    /// does not offer, or no longer does.
-    pub fn invoke(&self, id: u32, key: &str, token: Option<&str>) {
-        let Some((to, closed)) = self.0.notifications.borrow_mut().invoked(id, key) else {
-            return;
+    /// does not offer, or no longer does. Of an app that left the bus nothing is told: the
+    /// program to open in its place is returned, and nothing happens when it is gone too.
+    pub fn invoke(&self, id: u32, key: &str, token: Option<&str>) -> Option<gio::AppInfo> {
+        let program = match self.0.notifications.borrow().get(id) {
+            Some(notification) if notification.sender.is_empty() => {
+                let entry = notification.desktop_entry.as_deref()?;
+                Some(super::program(entry)?.upcast::<gio::AppInfo>())
+            }
+            _ => None,
         };
+        let (to, closed) = self.0.notifications.borrow_mut().invoked(id, key)?;
         let token = token.map(|token| ("ActivationToken", (id, token).to_variant()));
         for (signal, said) in token
             .into_iter()
             .chain([("ActionInvoked", (id, key).to_variant())])
+            .filter(|_| !to.is_empty())
         {
             if let Err(error) = self
                 .0
@@ -282,12 +323,37 @@ impl Service {
             self.tell(closed);
         }
         self.changed();
+        program
     }
 
     /// The pointer came over the Aviso of `id` or left it: its time stops meanwhile.
     pub fn hover(&self, id: u32, over: bool) {
+        let before = self.0.avisos.borrow().on_screen();
         self.0.avisos.borrow_mut().hover(id, over, self.now());
+        // an urgent one may have taken a place. Whoever follows is told when idle: the pointer
+        // may be leaving the very surface they would destroy, from inside their own update
+        if self.0.avisos.borrow().on_screen() != before {
+            let this = self.clone();
+            glib::idle_add_local_once(move || this.changed());
+        }
         self.wake_for_the_next();
+    }
+
+    /// The Aviso of `id` has no surface, or has one again.
+    pub fn set_aside(&self, id: u32, aside: bool) {
+        let before = self.0.avisos.borrow().on_screen();
+        self.0.avisos.borrow_mut().set_aside(id, aside, self.now());
+        // an urgent one may have taken its place; the borrow ends before whoever follows comes in
+        let same = self.0.avisos.borrow().on_screen() == before;
+        match same {
+            true => self.wake_for_the_next(),
+            false => self.changed(),
+        }
+    }
+
+    /// Whether `id` has an Aviso, or waits for one.
+    pub fn has_aviso(&self, id: u32) -> bool {
+        self.0.avisos.borrow().has(id)
     }
 
     fn now(&self) -> Duration {
@@ -499,7 +565,8 @@ impl Service {
 
     /// Tells each app that one of its Notificações ended.
     fn tell(&self, closed: impl IntoIterator<Item = Closed>) {
-        for closed in closed {
+        // none to tell of one whose app left the bus
+        for closed in closed.into_iter().filter(|closed| !closed.to.is_empty()) {
             let told = self.0.connection.emit_signal(
                 Some(&closed.to),
                 PATH,

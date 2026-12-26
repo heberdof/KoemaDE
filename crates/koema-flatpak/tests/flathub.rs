@@ -2,13 +2,53 @@
 //! other remotes alone. And that nothing of this machine's own flatpak is touched.
 mod common;
 
-use std::{fs, path::{Path, PathBuf}, process::Command, time::SystemTime};
+use std::{fs, io::Write, path::{Path, PathBuf}, process::Command, time::SystemTime};
 
 use common::*;
 use koema_flatpak::{Error, FlathubState, Request};
 
 fn remote<'a>(state: &'a koema_flatpak::State, name: &str) -> &'a koema_flatpak::Remote {
     state.remotes.iter().find(|r| r.name == name).unwrap()
+}
+
+#[test]
+fn a_run_leaves_nothing_in_the_persons_folders() {
+    // the run that is counted: this same test, started below
+    if std::env::var_os("KOEMA_TEST_COUNTED").is_some() {
+        let env = Env::new("contado");
+        env.publish_here(&App::default());
+        env.add_test_remote();
+        let flatpak = env.flatpak();
+        flatpak.add_flathub(&cancel()).unwrap();
+        let (remote, id, branch) = ("tr".into(), "org.test.App".into(), "stable".into());
+        let request = Request::Install { remote, id, branch };
+        let plan = flatpak.plan(&request, &cancel()).unwrap();
+        flatpak.run(&plan, &mut |_| {}, &cancel()).unwrap();
+        return;
+    }
+    let var_tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("contado-{}", std::process::id()));
+    let (mut bwrap, sockets) = match shut_in(&var_tmp) {
+        Ok(ok) => ok,
+        Err(why) => {
+            // written past the harness's capture, so that a skip is seen
+            let _ = writeln!(std::io::stderr(), "skipped: what a run leaves behind was not counted: {why}");
+            let _ = fs::remove_dir(&var_tmp);
+            return;
+        }
+    };
+    // this `bwrap`'s empty folders stand for the person's: all that is in them afterwards, the run left
+    let script = r#""$0" --exact a_run_leaves_nothing_in_the_persons_folders >&2 || exit
+        echo "$(ls "$1" | wc -l) $(ls -d /var/tmp/flatpak-cache-* 2>/dev/null | wc -l)""#;
+    let exe = std::env::current_exe().unwrap();
+    bwrap.args(["sh", "-c", script]).arg(exe).arg(sockets).env("KOEMA_TEST_COUNTED", "1").env_remove(WRAPPED);
+    let out = bwrap.output().unwrap();
+    let _ = fs::remove_dir_all(&var_tmp);
+    let inner = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{inner}");
+    // a name in the script that is no longer this test's runs nothing, and nothing leaves nothing
+    assert!(inner.contains("test result: ok. 1 passed"), "the run to count did not happen: {inner}");
+    let left = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(left.trim(), "0 0", "gpg socket folders and flatpak cache folders left");
 }
 
 #[test]

@@ -29,7 +29,7 @@ use smithay::{
     wayland::{Dispatch2, GlobalDispatch2},
 };
 
-use crate::{State, workspaces::WorkspaceId};
+use crate::{State, focus::By, workspaces::WorkspaceId};
 
 /// The bound Áreas de Trabalho lists and what each was told.
 #[derive(Default)]
@@ -283,7 +283,7 @@ impl State {
             match action {
                 Action::Activate(id) => {
                     if let Some((output, index)) = self.place_of(id) {
-                        self.show_workspace_at(&output, index, time);
+                        self.show_workspace_at(&output, index, time, By::User);
                     }
                 }
                 Action::Remove(id) => {

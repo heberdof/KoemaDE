@@ -45,9 +45,19 @@ impl Painel {
         if self.updating.get() {
             return;
         }
-        if let Err(error) = shortcuts::apply(&self.dir, mode, changes) {
-            // shortcut: only logged, as `Painel::write` does; show it in the window when a write
-            // the Painel cannot redo by itself fails for users
+        // several with no value: all go back to their default. Two, the first with one: the last takes the
+        // keys of the first
+        let all = changes.len() > 1 && changes.iter().all(|(_, value)| value.is_none());
+        // the line of the action, or of all of them
+        let place = self.place_of(|setting| match changes {
+            [.., (path, _)] if !all => setting.path == *path,
+            _ => matches!(setting.control, Control::ResetShortcuts { .. }),
+        });
+        if let (Some((page, _)), true) = (place, all) {
+            // all go back: none of them is left as it was
+            self.refused.borrow_mut().retain(|(p, _), _| *p != page);
+        }
+        if let Err(error) = self.saving(place, || shortcuts::apply(&self.dir, mode, changes)) {
             eprintln!(
                 "{} {error}",
                 gettext("Painel de Configurações: o atalho não foi gravado:")

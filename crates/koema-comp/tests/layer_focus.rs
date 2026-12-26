@@ -126,6 +126,36 @@ fn a_menu_of_the_bar_takes_the_keyboard_and_gives_it_back_to_the_window_when_it_
     );
 }
 
+/// The bar draws again with its menu open, as at each change of the clock: the menu keeps the
+/// keyboard, and gives it back to the window as it closes.
+#[test]
+fn the_bar_drawn_again_with_its_menu_open_leaves_the_keyboard_to_the_menu() {
+    let mut koema_comp = Headless::new();
+    let (mut app, mut shell, seat, bar, serial) = bar_and_window_under_its_menu(&mut koema_comp);
+    let menu = open_menu(
+        &mut koema_comp,
+        &mut shell,
+        &bar,
+        &seat,
+        serial,
+        BUTTON,
+        MENU_SIZE,
+    );
+    bar.surface.commit();
+    koema_comp.roundtrip(&mut shell);
+    koema_comp.type_key(KEY_A);
+    koema_comp.roundtrip(&mut shell);
+    koema_comp.sync(&mut [&mut app]);
+    assert!(app.client.events.keys.is_empty(), "not the window under it");
+    assert_eq!(shell.events.keys, vec![KEY_A]);
+
+    menu.destroy();
+    koema_comp.roundtrip(&mut shell);
+    koema_comp.type_key(KEY_B);
+    koema_comp.sync(&mut [&mut app]);
+    assert_eq!(app.client.events.keys, vec![KEY_B]);
+}
+
 #[test]
 fn a_click_outside_a_menu_of_the_bar_closes_only_it_and_the_window_gets_the_keyboard_back() {
     let mut koema_comp = Headless::new();
@@ -323,6 +353,43 @@ fn a_menu_of_the_bar_gone_with_the_shell_gives_the_keyboard_back_to_the_window()
 
     assert_eq!(app.client.events.keyboard_focus.as_ref(), Some(&app.surface));
     assert_eq!(app.client.events.keys, vec![KEY_A]);
+}
+
+/// A panel that stops asking for the keyboard with its menu open: the menu keeps it, and once that
+/// closes, however it does, the window has it at the panel's next drawing at the latest.
+#[test]
+fn a_panel_that_let_the_keyboard_go_with_its_menu_open_does_not_keep_it() {
+    for how in ["the menu goes", "a click on the panel", "a click on the desktop"] {
+        let mut koema_comp = Headless::new();
+        let (mut app, mut shell, seat, _bar, _) = bar_and_window_under_its_menu(&mut koema_comp);
+        let panel = open_panel(
+            &mut koema_comp,
+            &mut shell,
+            Layer::Top,
+            KeyboardInteractivity::OnDemand,
+        );
+        koema_comp.click(100.0, 500.0);
+        koema_comp.roundtrip(&mut shell);
+        let (serial, _) = *shell.events.button_presses.last().unwrap();
+        let (at, size) = ((50, 100, 40, 20), (100, 80));
+        let menu = open_menu(&mut koema_comp, &mut shell, &panel, &seat, serial, at, size);
+        panel.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        panel.surface.commit();
+        koema_comp.roundtrip(&mut shell);
+        match how {
+            "the menu goes" => {}
+            "a click on the panel" => koema_comp.click(20.0, 700.0),
+            _ => koema_comp.click(1200.0, 20.0),
+        }
+        koema_comp.roundtrip(&mut shell);
+        menu.destroy();
+        koema_comp.roundtrip(&mut shell);
+        panel.surface.commit();
+        koema_comp.roundtrip(&mut shell);
+        koema_comp.type_key(KEY_A);
+        koema_comp.sync(&mut [&mut app]);
+        assert_eq!(app.client.events.keys, vec![KEY_A], "{how}");
+    }
 }
 
 #[test]

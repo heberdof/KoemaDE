@@ -2,6 +2,8 @@
 //! surfaces are shown and hear the user, over black, whether it lives or not.
 
 mod common;
+#[path = "../../koema-shell/tests/executable_file/mod.rs"]
+mod executable_file;
 
 /// The key of the shortcut that closes a window.
 const KEY_Q: Keycode = Keycode::new(16 + 8);
@@ -10,10 +12,15 @@ use common::{
     lock::{LockScreen, told},
     *,
 };
-use koema_comp::{query::answer, render::BackgroundEffects};
+use koema_comp::{
+    animation::{Clock, monotonic_now},
+    query::answer,
+    render::BackgroundEffects,
+};
 use serde_json::Value;
 use smithay::input::keyboard::Keycode;
 use smithay::{reexports::wayland_server::Resource, wayland::seat::WaylandFocus};
+use std::time::{Duration, Instant};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1};
 
 /// The colour the test lock screen paints its surface.
@@ -236,11 +243,21 @@ fn a_live_lock_screen_is_not_taken_over_and_a_dead_one_leaves_the_session_black_
     assert!(is_on_lock_screen(&koema_comp, &screen));
 
     // the lock screen dies: locked still, black, nobody with the keyboard
+    let its_surface = koema_comp.server_surface(&screen.client, screen.surface.as_ref().unwrap());
     drop(screen);
-    koema_comp.dispatch();
-    koema_comp.dispatch();
+    // the end of its connection may come a moment later: a program that another test starts at that
+    // instant has a copy of the socket until it runs
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while let Some(focus) = koema_comp.state.seat.get_keyboard().unwrap().current_focus() {
+        assert_eq!(
+            focus.wl_surface().as_deref(),
+            Some(&its_surface),
+            "nobody else has it"
+        );
+        assert!(koema_comp.state.is_locked() && Instant::now() < deadline);
+        koema_comp.dispatch();
+    }
     assert!(koema_comp.state.is_locked());
-    assert_eq!(keyboard_on(&koema_comp), None);
     let image = frame(&mut koema_comp);
     assert_eq!(at(&image, 200, 200), (0, 0, 0));
     koema_comp.chord(&[KEY_LEFTALT, KEY_LEFTSHIFT, KEY_E]);
@@ -254,6 +271,135 @@ fn a_live_lock_screen_is_not_taken_over_and_a_dead_one_leaves_the_session_black_
     assert!(is_on_lock_screen(&koema_comp, &second));
     second.lock.unlock_and_destroy();
     koema_comp.roundtrip(&mut second.client);
+    assert!(!koema_comp.state.is_locked());
+}
+
+/// A lock screen that ends as it starts, and how many were started.
+fn that_ends_at_once(koema_comp: &mut Headless, name: &str) -> impl Fn() -> usize + use<> {
+    that_does(koema_comp, name, "")
+}
+
+/// A lock screen that does `what` and never locks, and how many were started.
+fn that_does(koema_comp: &mut Headless, name: &str, what: &str) -> impl Fn() -> usize + use<> {
+    let dir = config_dir(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let starts = dir.join("starts");
+    let program = dir.join("lock-that-ends.sh");
+    let script = format!("#!/bin/sh\necho one >> '{}'\n{what}\n", starts.display());
+    executable_file::write_executable(&program, script);
+    koema_comp.configure(name, "[shortcuts]\nlock = \"Mod+F9\"\n");
+    koema_comp.state.set_locker(Some(program));
+    move || std::fs::read_to_string(&starts).map_or(0, |text| text.lines().count())
+}
+
+/// The session's loop for `seconds`, `each` time after a turn.
+fn turns(koema_comp: &mut Headless, seconds: u64, mut each: impl FnMut(&mut Headless)) {
+    let until = Instant::now() + Duration::from_secs(seconds);
+    while Instant::now() < until {
+        koema_comp.dispatch();
+        koema_comp.state.tick_session(Instant::now());
+        each(koema_comp);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The lock screen dies, and so does each one started in its place: three, and no more until the
+/// lock is asked for again. All along the session is locked, black, and no window hears a key.
+#[test]
+fn a_lock_screen_that_dies_every_time_is_started_three_times_and_the_session_stays_locked() {
+    let mut koema_comp = Headless::new();
+    let mut app = koema_comp.open_app(400, 300);
+    koema_comp.place(&app, 100, 100);
+    koema_comp.type_key(KEY_A);
+    koema_comp.sync(&mut [&mut app]);
+    assert!(!app.client.events.keys.is_empty(), "unlocked, the window hears");
+    assert_ne!(at(&frame(&mut koema_comp), 200, 200), (0, 0, 0), "and is drawn");
+    let screen = koema_comp.lock_session();
+    frame(&mut koema_comp);
+    let started = that_ends_at_once(&mut koema_comp, "lock-dies");
+    koema_comp.roundtrip(&mut app.client);
+    app.client.events.keys.clear();
+    drop(screen);
+    turns(&mut koema_comp, 3, |koema_comp| {
+        assert!(koema_comp.state.is_locked());
+        assert_eq!(at(&frame(koema_comp), 200, 200), (0, 0, 0));
+        koema_comp.type_key(KEY_A);
+        koema_comp.sync(&mut [&mut app]);
+        assert!(app.client.events.keys.is_empty(), "a window hears nothing");
+        let picture = command(koema_comp, r#"{"query":"picture","path":"/tmp/x.ppm"}"#);
+        assert_eq!(picture["error"], koema_comp::query::LOCKED, "no picture is taken");
+    });
+    assert_eq!(started(), 3);
+    koema_comp.chord(&[KEY_LEFTALT, KEY_F9]);
+    turns(&mut koema_comp, 1, |_| {});
+    assert!(started() > 3, "asked for, another is started");
+    assert!(koema_comp.state.is_locked());
+}
+
+/// One started in the place of a dead one that hangs, and never asks for the lock, is ended and
+/// counts as dead: three, and the lock asked for again starts another.
+#[test]
+fn a_lock_screen_that_hangs_before_it_asks_for_the_lock_is_ended_and_replaced() {
+    let mut koema_comp = Headless::new();
+    let screen = koema_comp.lock_session();
+    frame(&mut koema_comp);
+    let started = that_does(&mut koema_comp, "lock-hangs", "exec sleep 600");
+    let start = monotonic_now();
+    koema_comp.state.clock = Clock::Fixed(start);
+    drop(screen);
+    turns(&mut koema_comp, 1, |_| {});
+    for (seconds, starts) in [(9, 1), (11, 2), (22, 3), (33, 3), (60, 3)] {
+        let hung = koema_comp.state.locker_pid();
+        koema_comp.state.clock = Clock::Fixed(start + Duration::from_secs(seconds));
+        turns(&mut koema_comp, 1, |_| {});
+        assert_eq!(started(), starts, "at {seconds} s");
+        assert!(koema_comp.state.is_locked());
+        if let Some(hung) = hung.filter(|_| seconds > 9) {
+            assert!(
+                !std::path::Path::new(&format!("/proc/{hung}")).exists(),
+                "{seconds} s: it is ended"
+            );
+        }
+    }
+    koema_comp.chord(&[KEY_LEFTALT, KEY_F9]);
+    turns(&mut koema_comp, 1, |_| {});
+    assert_eq!(started(), 4, "asked for, another is started");
+}
+
+/// The same with the session unlocked, where the lock was asked for once: others are started by
+/// themselves, three, or the session would stay open with nobody told; then the shortcut works again.
+#[test]
+fn a_first_lock_screen_that_hangs_is_replaced_with_the_session_unlocked() {
+    let mut koema_comp = Headless::new();
+    let started = that_does(&mut koema_comp, "lock-hangs-unlocked", "exec sleep 600");
+    let start = monotonic_now();
+    koema_comp.state.clock = Clock::Fixed(start);
+    koema_comp.chord(&[KEY_LEFTALT, KEY_F9]);
+    for (seconds, starts) in [(0, 1), (9, 1), (11, 2), (22, 3), (33, 4), (44, 4), (60, 4)] {
+        koema_comp.state.clock = Clock::Fixed(start + Duration::from_secs(seconds));
+        if seconds == 9 {
+            // it still has time: asked for again, no second one is started
+            koema_comp.chord(&[KEY_LEFTALT, KEY_F9]);
+        }
+        turns(&mut koema_comp, 1, |_| {});
+        assert_eq!(started(), starts, "at {seconds} s");
+        assert!(!koema_comp.state.is_locked());
+    }
+    koema_comp.chord(&[KEY_LEFTALT, KEY_F9]);
+    turns(&mut koema_comp, 1, |_| {});
+    assert_eq!(started(), 5, "asked for, another is started");
+}
+
+/// One that ends before it locked, the session not locked: nothing is locked nor started again.
+#[test]
+fn a_lock_screen_that_ends_with_the_session_unlocked_is_not_started_again() {
+    let mut koema_comp = Headless::new();
+    let started = that_ends_at_once(&mut koema_comp, "lock-ends-unlocked");
+    turns(&mut koema_comp, 1, |_| {});
+    assert_eq!(started(), 0);
+    koema_comp.chord(&[KEY_LEFTALT, KEY_F9]);
+    turns(&mut koema_comp, 2, |_| {});
+    assert_eq!(started(), 1);
     assert!(!koema_comp.state.is_locked());
 }
 

@@ -13,7 +13,7 @@
     <description xml:lang="es">Cambiar el inicio de sesión automático</description>
     <message>Authentication is required to change which account logs in automatically</message>
     <message xml:lang="pt_BR">É preciso se autenticar para mudar qual conta entra sozinha ao ligar o computador</message>
-    <message xml:lang="es">Se requiere autenticación para cambiar qué cuenta inicia sesión automáticamente al encender la computadora</message>
+    <message xml:lang="es">Se requiere autenticación para cambiar qué cuenta inicia sesión automáticamente al encender el equipo</message>
     <defaults>
       <allow_any>auth_admin_keep</allow_any>
       <allow_inactive>auth_admin_keep</allow_inactive>

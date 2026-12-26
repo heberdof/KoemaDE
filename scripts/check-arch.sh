@@ -26,12 +26,15 @@ docker build -t "$image" --build-arg UID="$(id -u)" --build-arg GID="$(id -g)" -
 # namespaces (bwrap, pasta) or the user's systemd: the sandboxes of the AppImage reader, of the AUR
 # builds and of the Flatpak helper. A Docker container allows neither without privileges; those
 # tests run in the host's suite and on the installed system.
+# nofile: the Shell's window tests hold many whole sessions in one process, more open files than the
+# soft limit a container gets from the Docker daemon (2048 on a machine where they fell).
 # PATH is the installed system's (/etc/profile): Docker's puts /usr/sbin, a link to /usr/bin on
 # Arch, first, and a program found there has another path than on the KoemaOS.
 exec docker run --rm \
     --user "$(id -u):$(id -g)" \
     --device /dev/udmabuf \
     --group-add "$(stat -c %g /dev/udmabuf)" \
+    --ulimit nofile=1048576:1048576 \
     -e KOEMA_ARCH_CONTAINER=1 \
     -e RUSTFLAGS="--cfg arch_container" \
     -e PATH=/usr/local/sbin:/usr/local/bin:/usr/bin \

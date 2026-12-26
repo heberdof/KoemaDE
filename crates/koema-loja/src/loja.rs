@@ -58,7 +58,7 @@ pub enum Catalog {
     Loading,
     Ready(Rc<Loaded>),
     Missing,
-    Unreadable(String),
+    Unreadable,
 }
 
 /// What PackageKit said of the installed packages, by name.
@@ -66,7 +66,7 @@ pub enum Packages {
     Loading,
     Ready(HashMap<String, Package>),
     Absent,
-    Failed(String),
+    Failed,
 }
 
 /// Where the files the Loja reads outside its own are (a test points them at its own).
@@ -100,6 +100,8 @@ pub struct Loja {
     reading: Cell<bool>,
     read_again: Cell<bool>,
     changes: RefCell<Option<packagekit::Changes>>,
+    /// The Suspensão das atualizações, which changes what a request that waits for them says.
+    suspension: RefCell<Option<koema_shell::updates::suspension::Follow>>,
     pub config_dir: PathBuf,
     pub pk: packagekit::Client,
     pub textures: Rc<Textures>,
@@ -206,6 +208,7 @@ impl Loja {
             reading: Cell::new(false),
             read_again: Cell::new(false),
             changes: RefCell::new(None),
+            suspension: RefCell::new(None),
             config_dir: koema_config::dir(),
             pk,
             textures: Rc::default(),
@@ -235,7 +238,7 @@ impl Loja {
         loja.show(Route::Home);
         loja.window.present();
         // the old screenshots of the cache go, away from the window's loop
-        let _ = gio::spawn_blocking(crate::shots::prune);
+        drop(gio::spawn_blocking(crate::shots::prune));
         // the limits of the account: nothing is shown until they have been read, and a change
         // while the window is open is followed
         let weak = Rc::downgrade(&loja);
@@ -809,12 +812,12 @@ impl Loja {
                 }
                 Ok(Err(catalog::Error::Unreadable(why))) => {
                     eprintln!("koema-loja: {} {why}", gettext("não consegui ler o catálogo:"));
-                    *loja.catalog.borrow_mut() = Catalog::Unreadable(why);
+                    *loja.catalog.borrow_mut() = Catalog::Unreadable;
                     loja.build_nav();
                     loja.refresh();
                 }
                 Err(_) => {
-                    *loja.catalog.borrow_mut() = Catalog::Unreadable(String::new());
+                    *loja.catalog.borrow_mut() = Catalog::Unreadable;
                     loja.build_nav();
                     loja.refresh();
                 }
@@ -840,7 +843,7 @@ impl Loja {
                 Err(packagekit::Failure::Absent) => Packages::Absent,
                 Err(packagekit::Failure::Failed(why)) => {
                     eprintln!("koema-loja: {} {why}", gettext("o serviço de pacotes deu um erro:"));
-                    Packages::Failed(why)
+                    Packages::Failed
                 }
             };
             if let Packages::Ready(installed) = &next {
@@ -856,7 +859,7 @@ impl Loja {
             }
             let same = match (&*loja.packages.borrow(), &next) {
                 (Packages::Ready(before), Packages::Ready(now)) => before == now,
-                (Packages::Absent, Packages::Absent) | (Packages::Failed(_), Packages::Failed(_)) => true,
+                (Packages::Absent, Packages::Absent) | (Packages::Failed, Packages::Failed) => true,
                 _ => false,
             };
             *loja.packages.borrow_mut() = next;
@@ -897,6 +900,13 @@ impl Loja {
                 loja.read_packages();
             }
         });
+        let weak = Rc::downgrade(self);
+        let state = koema_shell::updates::suspension::state_path();
+        *self.suspension.borrow_mut() = Some(koema_shell::updates::suspension::follow(&state, move || {
+            if let Some(loja) = weak.upgrade() {
+                loja.queue_changed();
+            }
+        }));
         self.sync_queue_row();
     }
 

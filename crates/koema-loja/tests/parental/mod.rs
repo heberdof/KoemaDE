@@ -168,7 +168,7 @@ fn without_the_right_to_install_every_instalar_is_out_of_reach_with_the_reason_a
     let account = Account { interface: true, cannot_install: true, ..Account::default() };
     let (mut koema_comp, mut loja, world) = open("parental-instalar", &setup(account));
     // the app with no age limit is shown; this account only does not install
-    let page = open_page(&mut koema_comp, &mut loja, &world, "compilador", "Compilador Fácil");
+    open_page(&mut koema_comp, &mut loja, &world, "compilador", "Compilador Fácil");
     let page = koema_comp.until(&mut loja, &world.seen, "the reason", |s| s.says("Quem administra o computador escolheu que esta conta não instala aplicativos."));
     let install = page.find("button", "Instalar").unwrap_or_else(|| panic!("{}", page.dump()));
     assert!(!install.sensitive, "{}", page.dump());
@@ -181,7 +181,7 @@ fn without_the_right_to_install_every_instalar_is_out_of_reach_with_the_reason_a
     assert!(world.packagekit.as_ref().unwrap().asked().iter().all(|call| call.method != "InstallPackages"));
     // what is installed can still be taken off
     koema_comp.type_key(&mut loja, ESC);
-    let page = open_page(&mut koema_comp, &mut loja, &world, "cantiga", "Cantiga");
+    open_page(&mut koema_comp, &mut loja, &world, "cantiga", "Cantiga");
     let page = koema_comp.until(&mut loja, &world.seen, "Remover", |s| s.find("button", "Remover").is_some());
     assert!(page.find("button", "Instalar").is_none(), "{}", page.dump());
 }
@@ -196,7 +196,7 @@ fn an_account_without_the_malcontent_files_or_an_administrator_has_no_limit() {
         let found = search(&mut koema_comp, &mut loja, &world, "sangrento", true);
         assert!(found.find("list item", "Jogo Sangrento").is_some(), "{name}: {}", found.dump());
         clear_search(&mut koema_comp, &mut loja);
-        let page = open_page(&mut koema_comp, &mut loja, &world, "compilador", "Compilador Fácil");
+        open_page(&mut koema_comp, &mut loja, &world, "compilador", "Compilador Fácil");
         let page = koema_comp.until(&mut loja, &world.seen, "Instalar", |s| s.find("button", "Instalar").is_some_and(|b| b.sensitive));
         assert!(!page.says("Quem administra o computador"), "{name}: {}", page.dump());
     }

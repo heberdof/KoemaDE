@@ -17,7 +17,10 @@ use koema_shell::{
 };
 
 use super::Usages;
-use crate::bar::panel::{self, Panels};
+use crate::bar::{
+    panel::{self, Panels},
+    widget_panel,
+};
 
 /// How wide the Painel is, with its padding.
 const WIDTH: i32 = 320;
@@ -254,7 +257,15 @@ impl Usages {
         axis.set_margin_top(4);
         root.append(&axis);
         root.append(&rule());
-        root.append(&footer(panels));
+        let footer = widget_panel::footer(
+            panels,
+            "preferences-system-symbolic",
+            &gettext("Configurações de rede"),
+            usage::network::PAGE,
+            gettext("Koema Shell: velocidade da rede:"),
+        );
+        footer.add_css_class("usage-footer");
+        root.append(&footer);
 
         self.follows(&root, move |sampler, primary| {
             let network = shown::network_panel(sampler, primary);
@@ -285,30 +296,4 @@ impl Usages {
         });
         root.upcast()
     }
-}
-
-/// The button that opens the network's page of the Painel de Configurações, with the icon in a
-/// column of 32 px and the words where the rest of the Painel's text starts.
-fn footer(panels: &Panels) -> gtk::Button {
-    let icon = gtk::Image::from_icon_name("preferences-system-symbolic");
-    icon.set_size_request(32, -1);
-    let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    line.append(&icon);
-    let text = gettext("Configurações de rede");
-    line.append(&label(&text, "usage-footer-text"));
-    let button = gtk::Button::builder().child(&line).build();
-    button.update_property(&[gtk::accessible::Property::Label(&text)]);
-    button.add_css_class("flat");
-    button.add_css_class("usage-footer");
-    let panels = panels.clone();
-    button.connect_clicked(move |_| {
-        let command =
-            koema_shell::own_program::command("koema-painel", &format!("--pagina {}", usage::network::PAGE));
-        let launched = koema_shell::accounts::parental::launch_command(&command);
-        if let Err(error) = launched {
-            eprintln!("{} {error}", gettext("Koema Shell: velocidade da rede:"));
-        }
-        panels.close();
-    });
-    button
 }

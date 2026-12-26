@@ -1033,6 +1033,9 @@ pub fn media_buttons(shown: &crate::media::Shown) -> [(bool, &'static str, Strin
 /// monitor: two fifths of the 40 a title may have ([`crate::media::MAX_LENGTH`]), which keeps the
 /// start of a song's name readable (“Águas de Março –…”). After it the last Widgets give way.
 pub const MEDIA_TITLE_FLOOR: u32 = crate::media::MAX_LENGTH * 2 / 5;
+/// The class of the media title's label while the lyrics take its place, followed by the letters
+/// they are given.
+pub const VERSES: &str = "verses-";
 
 /// Shows `shown` in a [`island_media`]: the text cut, whole in the tooltip, and a button the
 /// player cannot answer dimmed.
@@ -1077,6 +1080,21 @@ pub fn show_media(media: &gtk::Box, shown: Option<&crate::media::Shown>) {
             Some((_, style)) if in_title => lyric_letters(style.width),
             _ => -1,
         });
+        // the room the Ilha keeps for the title while verses take its place: the letters chosen for them
+        // or the name's, which is back between two verses; not what each verse takes
+        for class in label.css_classes() {
+            if class.starts_with(VERSES) {
+                label.remove_css_class(&class);
+            }
+        }
+        // lyrics with no times are never in the title
+        if let Some(lyrics) = shown.lyrics.as_ref().filter(|lyrics| lyrics.style.in_title)
+            && lyrics.lyrics.as_ref().is_some_and(|lyrics| lyrics.synced)
+        {
+            let name = i32::try_from(shown.text.shown.chars().count()).unwrap_or_default();
+            let letters = lyric_letters(lyrics.style.width).max(name);
+            label.add_css_class(&format!("{VERSES}{letters}"));
+        }
         // down to its floor, and no further: a shorter title is not made wider
         let letters = shown.text.shown.chars().count().min(MEDIA_TITLE_FLOOR as usize);
         label.set_width_chars(i32::try_from(letters).unwrap_or_default());

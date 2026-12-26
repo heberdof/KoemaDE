@@ -10,7 +10,7 @@
 
 use smithay::{input::keyboard::ModifiersState, output::Output, utils::IsAlive};
 
-use crate::{State, window::WindowElement};
+use crate::{State, focus::By, window::WindowElement};
 
 /// How many windows the history of use keeps.
 const HISTORY: usize = 256;
@@ -82,7 +82,7 @@ impl State {
         // before at each press, with no list; upgrade if someone wants the list there too
         if !held.contains(&true) {
             let to = windows[selected].clone();
-            return self.activate_window(&to);
+            return self.activate_window(&to, By::User);
         }
         self.switcher = Some(Switcher {
             windows,
@@ -114,7 +114,7 @@ impl State {
         };
         let window = open.windows.get(open.selected).filter(|w| w.alive()).cloned();
         if let Some(window) = window {
-            self.followed_by_the_pointer(|state| state.activate_window(&window));
+            self.followed_by_the_pointer(|state| state.activate_window(&window, By::User));
         }
         self.tell_switcher_gone();
     }

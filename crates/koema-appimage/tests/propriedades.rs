@@ -32,8 +32,10 @@ use proptest::prelude::*;
 
 /// The default number of cases, or `PROPTEST_CASES`, but never a literal that would hide it.
 fn config(default: u32) -> ProptestConfig {
-    let mut config = ProptestConfig::default();
-    config.failure_persistence = None;
+    let mut config = ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    };
     if std::env::var_os("PROPTEST_CASES").is_none() {
         config.cases = default;
     }
@@ -509,9 +511,9 @@ fn json_value(depth: u32) -> BoxedStrategy<serde_json::Value> {
     let leaf = prop_oneof![
         Just(Value::Null),
         any::<bool>().prop_map(Value::Bool),
-        any::<i64>().prop_map(|n| Value::from(n)),
-        any::<u64>().prop_map(|n| Value::from(n)),
-        proptest::num::f64::NORMAL.prop_map(|n| Value::from(n)),
+        any::<i64>().prop_map(Value::from),
+        any::<u64>().prop_map(Value::from),
+        proptest::num::f64::NORMAL.prop_map(Value::from),
         odd_text().prop_map(Value::String),
     ];
     if depth == 0 {

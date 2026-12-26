@@ -611,6 +611,39 @@ fn a_song_left_during_the_wait_is_never_asked_about_and_waits_anew_when_it_comes
 }
 
 #[test]
+fn a_player_that_leaves_during_the_wait_is_never_asked_about() {
+    in_own_context(|context| {
+        let server = Server::start(|_, _| json(GOT));
+        let r = waiting_rig(&server, on(), "Canção Inventada");
+        until(context, "the song", || r.source.shown().is_some());
+        pump(context, Duration::from_millis(200));
+        r.player.quit();
+        until(context, "no player", || r.source.shown().is_none());
+        pump(context, WAIT * 2);
+        assert_eq!(server.count(), 0, "its title stays here");
+    });
+}
+
+#[test]
+fn a_second_player_with_the_same_song_has_a_wait_of_its_own() {
+    in_own_context(|context| {
+        let server = Server::start(|_, _| json(GOT));
+        let r = waiting_rig(&server, on(), "Canção Inventada");
+        until(context, "the song", || r.source.shown().is_some());
+        pump(context, WAIT * 2 / 3);
+        r.player.set(|s| s.status = "Paused");
+        let other = FakePlayer::start(&r._bus.address, "org.mpris.MediaPlayer2.other", unread("Canção Inventada"));
+        // past the end of the first one's wait, well inside the second one's
+        pump(context, WAIT * 2 / 3);
+        assert_eq!(server.count(), 0, "the second one has not read its file yet");
+        read_at_last(&other, true);
+        until(context, "the words", || state_of(&r.source) == Some(LyricsState::Found));
+        pump(context, WAIT);
+        assert_eq!(server.count(), 0);
+    });
+}
+
+#[test]
 fn a_song_without_a_length_is_not_asked_about_with_the_search_off() {
     in_own_context(|context| {
         let server = Server::start(|_, _| json(GOT));

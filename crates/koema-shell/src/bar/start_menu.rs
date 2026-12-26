@@ -29,7 +29,7 @@ mod store;
 
 use super::{
     apps::{self, OpenApps},
-    panel::{Panels, Place},
+    panel::{self, Panels, Place},
     power_menu::PowerMenus,
 };
 
@@ -111,9 +111,13 @@ pub fn button(parts: &Parts, open_apps: Option<OpenApps>) -> gtk::Button {
     button.add_css_class("taskbar-start-button");
     let (panels, menu_parts) = (parts.panels.clone(), parts.clone());
     button.connect_clicked(move |button| {
-        panels.toggle_at(button.upcast_ref(), "start-menu", &label, Place::Monitor, || {
-            content(&menu_parts, open_apps.clone(), button.upcast_ref())
-        });
+        panels.toggle_at(
+            button.upcast_ref(),
+            panel::START_MENU,
+            &label,
+            Place::Monitor,
+            || content(&menu_parts, open_apps.clone(), button.upcast_ref()),
+        );
     });
     button
 }
@@ -150,7 +154,7 @@ impl Buttons {
             let name = gettext("Menu Iniciar");
             parts
                 .panels
-                .toggle_at(button, "start-menu", &name, Place::Monitor, || {
+                .toggle_at(button, panel::START_MENU, &name, Place::Monitor, || {
                     content(parts, open_apps.clone(), button)
                 });
         }

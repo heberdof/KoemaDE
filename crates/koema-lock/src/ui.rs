@@ -224,6 +224,10 @@ impl Lock {
                 from.entry.set_text("");
                 return glib::Propagation::Stop;
             }
+            // the field is the one control: GTK's Tab would take the keyboard from it to nothing
+            if matches!(key, gdk::Key::Tab | gdk::Key::KP_Tab | gdk::Key::ISO_Left_Tab) {
+                return glib::Propagation::Stop;
+            }
             glib::Propagation::Proceed
         });
         let from = card.clone();
@@ -286,7 +290,6 @@ impl Lock {
         self.clear_fields();
         self.set_sensitive(false);
         let this = self.clone();
-        let from = card.clone();
         glib::spawn_future_local(async move {
             let authenticator = this.authenticator.clone();
             let user = this.user.clone();
@@ -305,21 +308,24 @@ impl Lock {
                 Ok(verdict) => {
                     let (notices, error) = texts(&verdict);
                     this.show_refusal(&notices, error.as_deref());
-                    this.finish(&from);
+                    this.finish();
                 }
                 Err(_) => {
                     let error = gettext("Não foi possível conferir a senha.");
                     this.show_refusal(&[], Some(&error));
-                    this.finish(&from);
+                    this.finish();
                 }
             }
         });
     }
 
-    fn finish(&self, card: &Card) {
+    fn finish(&self) {
         self.busy.set(false);
         self.set_sensitive(true);
-        card.entry.grab_focus();
+        // every monitor's: the keyboard goes where the pointer is, and each field lost its own
+        for card in self.cards.borrow().iter() {
+            card.entry.grab_focus();
+        }
     }
 
     fn show_refusal(&self, notices: &[String], error: Option<&str>) {

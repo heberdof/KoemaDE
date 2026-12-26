@@ -150,11 +150,79 @@ fn a_file_that_is_not_readable_is_never_overwritten() {
     let case = case("aplicativos-broken");
     app(&case, "alfa.desktop", "Alfa", "MimeType=application/pdf;");
     write(&case.env.user_list(), "isto nao e um arquivo de chaves\n");
-    assert!(aplicativos::choose(&case.dir, &case.env, "pdf", "alfa.desktop").is_err());
+    let error = aplicativos::choose(&case.dir, &case.env, "pdf", "alfa.desktop").unwrap_err();
+    assert_eq!(error, "Não foi possível gravar a mudança.");
     assert_eq!(
         std::fs::read_to_string(case.env.user_list()).unwrap(),
         "isto nao e um arquivo de chaves\n"
     );
+    // an empty one is no trouble
+    std::fs::write(case.env.user_list(), "").unwrap();
+    aplicativos::choose(&case.dir, &case.env, "pdf", "alfa.desktop").unwrap();
+}
+
+/// The file is the whole desktop's: another program's line that is not UTF-8 keeps its bytes, and the
+/// file who may read it.
+#[test]
+fn a_choice_leaves_the_lines_of_others_as_they_are() {
+    use std::os::unix::fs::PermissionsExt;
+    let case = case("aplicativos-of-others");
+    app(&case, "alfa.desktop", "Alfa", "MimeType=application/pdf;");
+    let list = case.env.user_list();
+    write(&list, "");
+    let theirs = b"[Added Associations]\ntext/plain=edi\xe7\xe3o.desktop;\n";
+    std::fs::write(&list, theirs).unwrap();
+    std::fs::set_permissions(&list, PermissionsExt::from_mode(0o600)).unwrap();
+    aplicativos::choose(&case.dir, &case.env, "pdf", "alfa.desktop").unwrap();
+    let text = std::fs::read(&list).unwrap();
+    assert!(text.starts_with(theirs), "{}", text.escape_ascii());
+    let ours = b"application/pdf=alfa.desktop;\n";
+    assert!(text.ends_with(ours), "{}", text.escape_ascii());
+    assert_eq!(list.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+/// The reason is the one of the other options, with no path and nothing of the system's own text.
+#[test]
+fn what_the_disk_refuses_is_said_in_plain_words() {
+    use std::os::unix::fs::PermissionsExt;
+    let case = case("aplicativos-refused");
+    app(&case, "alfa.desktop", "Alfa", "MimeType=application/pdf;");
+    let list = case.env.user_list();
+    let before = "[Added Associations]\ntext/plain=editor.desktop;\n";
+    write(&list, before);
+    let choose = || aplicativos::choose(&case.dir, &case.env, "pdf", "alfa.desktop").unwrap_err();
+    let folder = list.parent().unwrap();
+    let open = |mode| std::fs::set_permissions(folder, PermissionsExt::from_mode(mode)).unwrap();
+    open(0o555);
+    let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(choose));
+    open(0o755);
+    let said = "Não foi possível gravar: a pasta das configurações está protegida contra gravação.";
+    assert_eq!(error.unwrap(), said);
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), before);
+}
+
+/// Each error of GLib's own save; a full disk cannot be made here, for a temporary file of any name.
+#[test]
+fn each_refusal_of_the_disk_has_its_sentence() {
+    use gtk4::glib::{Error, FileError};
+    let full = "Não foi possível gravar: o disco está cheio.";
+    let protected = "Não foi possível gravar: a pasta das configurações está protegida contra gravação.";
+    for (kind, said) in [
+        (FileError::Nospc, full),
+        (FileError::Acces, protected),
+        (FileError::Perm, protected),
+        (FileError::Rofs, protected),
+        (FileError::Io, "Não foi possível gravar a mudança."),
+        // a quota used up, which GLib has no name for
+        (FileError::Failed, "Não foi possível gravar a mudança."),
+    ] {
+        let error = Error::new(kind, "/a/path: the system's text");
+        assert_eq!(
+            aplicativos::not_saved(Path::new("mimeapps.list"), error),
+            said,
+            "{kind:?}"
+        );
+    }
 }
 
 #[test]

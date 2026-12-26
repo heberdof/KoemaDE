@@ -51,6 +51,7 @@ const GREEN_RGBA: [u8; 4] = [0, 200, 0, 255];
 const SAVED: u32 = 0;
 const FAILED: u32 = 1;
 const DISK_FULL: u32 = 2;
+const CANCELLED: u32 = 3;
 
 /// The stand-in for the encoder: it logs its arguments, and writes what it reads to the file it
 /// is given last; asked to remux (`-c copy`) it copies the input to the output; asked to probe a
@@ -62,15 +63,20 @@ echo "$@" >> "$dir/args.log"
 for last; do :; done
 case "$*" in
   *"-c copy"*)
+    [ -e "$dir/noremux" ] && exit 1
+    [ -e "$dir/slowremux" ] && { echo $$ > "$dir/remux"; exec sleep 300; }
     prev=""; in=""
     for a in "$@"; do [ "$prev" = "-i" ] && in="$a"; prev="$a"; done
     cp "$in" "$last"; exit 0;;
-  *"-f null"*) exit 0;;
+  *"-f null"*) [ -e "$dir/mute" ] && exec sleep 300; exit 0;;
 esac
 echo $$ > "$dir/pid"
+while [ -e "$dir/stall" ]; do sleep 0.05; done
 if [ -e "$dir/null" ]; then cat > /dev/null; exit 0; fi
 if [ -e "$dir/slow" ]; then exec sleep 300; fi
+if [ -e "$dir/stuck" ]; then head -c 8000000 > "$last"; exec sleep 300; fi
 if [ -e "$dir/die" ]; then exit 3; fi
+if [ -e "$dir/linger" ]; then trap '' INT; cat > "$last"; exec sleep 300; fi
 cat > "$last"
 "#;
 
@@ -145,6 +151,20 @@ impl Rig {
             self.koema_comp.dispatch();
             self.draw();
             thread::sleep(Duration::from_millis(35));
+        }
+    }
+
+    /// Draws, as the compositor does on its own, until the encoder has the first frame of the
+    /// recording and `shell` is told it started.
+    fn draw_until_told(&mut self, shell: &mut TestClient) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let recording = |rig: &Self| rig.koema_comp.state.recording.frames().is_some_and(|(n, _)| n == 0);
+        while recording(self) || shell.events.recordings_started.is_empty() {
+            assert!(Instant::now() < deadline, "the Koema Shell was never told");
+            let target = self.koema_comp.state.recording.target().map(|(output, _)| output.clone());
+            self.draw_on(&target.unwrap_or_else(|| self.output.clone()));
+            self.koema_comp.roundtrip(shell);
+            thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -334,7 +354,7 @@ fn a_recording_of_the_monitor_starts_with_the_key_runs_and_stops_with_it_and_is_
     rig.koema_comp.motion(100.0, 100.0);
     rig.koema_comp.chord(&[CTRL, PRINT]);
     assert!(rig.koema_comp.state.recording.is_recording());
-    rig.koema_comp.roundtrip(&mut shell);
+    rig.draw_until_told(&mut shell);
     assert_eq!(shell.events.recordings_started, [(outputs[0].clone(), 0)]);
     rig.draw_for(400);
     // Print stops it and does not open the bar
@@ -373,6 +393,7 @@ fn a_video_chosen_on_the_bar_records_the_dragged_area_at_an_even_size_until_the_
     assert_eq!(shell.events.capture_bar_hides, 1);
     let (_, area) = rig.koema_comp.state.recording.target().unwrap();
     assert_eq!((area.loc.x, area.loc.y, area.size.w, area.size.h), (100, 100, 300, 150), "301x151 made even");
+    rig.draw_until_told(&mut shell);
     rig.draw_for(300);
     proxy.stop_recording();
     shell.conn.flush().unwrap();
@@ -401,6 +422,7 @@ fn at(frame: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
 /// the frames the encoder was given.
 fn record_the_monitor(rig: &mut Rig, shell: &mut TestClient, millis: u64) -> Vec<Vec<u8>> {
     rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.draw_until_told(shell);
     rig.draw_for(millis);
     rig.koema_comp.chord(&[CTRL, PRINT]);
     rig.wait(shell, |c| !c.events.recordings_stopped.is_empty());
@@ -434,6 +456,7 @@ fn the_frames_have_the_pointer_and_not_the_bar_the_dimming_the_crosshair_or_the_
     rig.koema_comp.roundtrip(&mut shell);
     assert!(rig.koema_comp.state.recording.is_recording());
     // the Shell has not taken its bar down yet: the video must not have it
+    rig.draw_until_told(&mut shell);
     rig.draw_for(250);
     // a choice for a picture is dimming the monitor meanwhile
     rig.koema_comp.chord(&[SHIFT, PRINT]);
@@ -460,7 +483,9 @@ fn the_size_the_count_and_the_pace_are_a_frame_for_each_thirtieth_of_a_second() 
     let mut rig = Rig::new("pace");
     let (mut shell, _, _) = rig.shell();
     rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.draw_until_told(&mut shell);
     let started = Instant::now();
+    let (_, waiting) = rig.koema_comp.state.recording.frames().unwrap();
     // the screen moves for a second and a half, then stands still for another second
     rig.draw_for(1500);
     let still = Instant::now();
@@ -473,7 +498,7 @@ fn the_size_the_count_and_the_pace_are_a_frame_for_each_thirtieth_of_a_second() 
     let seconds = started.elapsed().as_secs_f64();
     assert_eq!(rig.koema_comp.state.recording.taken(), taken, "a still screen is not read again");
     rig.koema_comp.chord(&[CTRL, PRINT]);
-    assert_eq!(dropped, 0);
+    assert_eq!(dropped, waiting, "none is dropped once the encoder reads");
     let wanted = seconds * 30.0;
     assert!(
         (written as f64 - wanted).abs() <= 6.0,
@@ -490,6 +515,7 @@ fn each_way_of_stopping_saves_the_file_and_tells_why() {
     let mut rig = Rig::new("stop-lock");
     let (mut shell, proxy, _) = rig.shell();
     rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.draw_until_told(&mut shell);
     rig.draw_for(200);
     let _lock = rig.koema_comp.lock_session();
     assert!(!rig.koema_comp.state.recording.is_recording());
@@ -516,7 +542,13 @@ fn each_way_of_stopping_saves_the_file_and_tells_why() {
     rig.koema_comp.motion(1400.0, 100.0);
     rig.koema_comp.chord(&[CTRL, PRINT]);
     assert_eq!(rig.koema_comp.state.recording.target().unwrap().0, &second);
-    rig.draw_on(&second);
+    // the Koema Shell here has not bound that monitor: wait for the frame, not for the message
+    let until = Instant::now() + Duration::from_secs(20);
+    while rig.koema_comp.state.recording.frames().unwrap().0 == 0 {
+        assert!(Instant::now() < until, "the encoder never read");
+        rig.draw_on(&second);
+        thread::sleep(Duration::from_millis(10));
+    }
     rig.koema_comp.state.remove_output(&second);
     assert!(!rig.koema_comp.state.recording.is_recording());
     rig.wait(&mut shell, |c| !c.events.recordings_stopped.is_empty());
@@ -526,6 +558,7 @@ fn each_way_of_stopping_saves_the_file_and_tells_why() {
     let mut rig = Rig::new("stop-disk");
     let (mut shell, _, _) = rig.shell();
     rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.draw_until_told(&mut shell);
     rig.draw_for(100);
     rig.koema_comp.state.recording.free_space = Box::new(|_| Some(100 << 20));
     let until = Instant::now() + Duration::from_secs(8);
@@ -551,10 +584,28 @@ fn each_way_of_stopping_saves_the_file_and_tells_why() {
     let mut rig = Rig::new("stop-exit");
     let (mut shell, _, _) = rig.shell();
     rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.draw_until_told(&mut shell);
     rig.draw_for(200);
     rig.koema_comp.state.finish_recordings(Duration::from_secs(10));
     assert_eq!(rig.videos().len(), 1, "the file is whole when Koema Comp is done");
     rig.wait(&mut shell, |c| !c.events.recordings_stopped.is_empty());
+}
+
+#[test]
+fn with_the_disk_nearly_full_a_recording_is_refused_before_it_starts() {
+    let mut rig = Rig::new("refuse-disk");
+    let (mut shell, _, _) = rig.shell();
+    // as the real one: nothing to say of a folder that is not there yet
+    rig.koema_comp.state.recording.free_space = Box::new(|path| path.exists().then_some(100 << 20));
+
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+
+    assert!(!rig.koema_comp.state.recording.is_recording());
+    assert!(!rig.root.join("videos").exists(), "nothing is created");
+    rig.wait(&mut shell, |c| !c.events.recordings_stopped.is_empty());
+    assert_eq!(shell.events.recordings_stopped, [(String::new(), DISK_FULL)]);
+    assert!(shell.events.recordings_started.is_empty());
+    assert!(rig.args().is_empty(), "no encoder is started");
 }
 
 #[test]
@@ -568,6 +619,7 @@ fn an_area_is_recorded_with_its_outline_outside_the_video_and_a_whole_monitor_ha
     rig.koema_comp.motion(520.0, 380.0);
     rig.koema_comp.release(0x110);
     assert!(rig.koema_comp.state.recording.is_recording());
+    rig.draw_until_told(&mut shell);
     rig.draw_for(300);
     let shown = rig.draw();
     // the outline is on the screen, just outside the area, in white
@@ -585,6 +637,7 @@ fn an_area_is_recorded_with_its_outline_outside_the_video_and_a_whole_monitor_ha
     }
     // a whole monitor has no outline
     rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.draw_until_told(&mut shell);
     rig.draw_for(100);
     let whole = rig.draw();
     assert_eq!(at(&whole, 1280, 0, 100), at(&before, 1280, 0, 100));
@@ -597,6 +650,7 @@ fn the_sounds_asked_for_go_to_the_encoder_and_with_no_pulse_server_the_video_has
     let mut rig = Rig::new("silent");
     let (mut shell, _, _) = rig.shell();
     rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.draw_until_told(&mut shell);
     rig.draw_for(200);
     rig.koema_comp.chord(&[CTRL, PRINT]);
     rig.wait(&mut shell, |c| !c.events.recordings_stopped.is_empty());
@@ -611,6 +665,7 @@ fn the_sounds_asked_for_go_to_the_encoder_and_with_no_pulse_server_the_video_has
     rig.koema_comp.state.recording.pulse_socket = Some(socket);
     let (mut shell, _, _) = rig.shell();
     rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.draw_until_told(&mut shell);
     rig.draw_for(200);
     rig.koema_comp.chord(&[CTRL, PRINT]);
     rig.wait(&mut shell, |c| !c.events.recordings_stopped.is_empty());
@@ -661,6 +716,272 @@ fn the_child_is_gone_when_the_state_is_dropped_and_a_slow_one_never_holds_the_co
         assert!(Instant::now() < until, "the encoder outlived the state");
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// An audio server that takes the connection and never answers: the recording starts anyway.
+#[test]
+fn a_sound_that_never_answers_does_not_keep_the_recording_from_starting() {
+    let mut rig = Rig::new("mute");
+    let socket = rig.root.join("pulse");
+    let _server = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    rig.koema_comp.state.recording.pulse_socket = Some(socket);
+    std::fs::write(rig.root.join("mute"), "").unwrap();
+    let (mut shell, _, _) = rig.shell();
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.draw_until_told(&mut shell);
+    let args = rig.args().join("\n");
+    assert!(!args.contains("-f pulse -name"), "with no sound: {args}");
+}
+
+/// An encoder that never reads: the start is given up and told as failed, with no file left.
+#[test]
+fn a_start_that_hangs_is_given_up_and_told() {
+    let mut rig = Rig::new("hung");
+    let (mut shell, _, _) = rig.shell();
+    std::fs::write(rig.root.join("slow"), "").unwrap();
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    let started = Instant::now();
+    let mut slowest = Duration::ZERO;
+    while shell.events.recordings_stopped.is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(20), "the person is never told");
+        let frame = Instant::now();
+        rig.draw();
+        rig.koema_comp.roundtrip(&mut shell);
+        slowest = slowest.max(frame.elapsed());
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(shell.events.recordings_stopped[0], (String::new(), FAILED));
+    assert!(shell.events.recordings_started.is_empty());
+    // far above a frame drawn by software on a loaded machine, far below waiting for the encoder
+    assert!(slowest < Duration::from_secs(5), "a frame took {slowest:?}");
+    assert!(rig.videos().is_empty(), "{:?}", rig.videos());
+}
+
+/// The key again before the encoder has a frame: nothing was recorded, so nothing is saved.
+#[test]
+fn stopped_before_it_began_leaves_no_file_and_is_not_told_as_saved() {
+    // "mute": the key again while the sound is still being looked for, with no child to end yet
+    for stand_in in ["slow", "stall", "mute"] {
+        let mut rig = Rig::new(&format!("early-{stand_in}"));
+        let (mut shell, _, _) = rig.shell();
+        std::fs::write(rig.root.join(stand_in), "").unwrap();
+        let socket = rig.root.join("pulse");
+        let _server = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        if stand_in == "mute" {
+            rig.koema_comp.state.recording.pulse_socket = Some(socket);
+        }
+        rig.koema_comp.chord(&[CTRL, PRINT]);
+        rig.draw_for(200);
+        rig.koema_comp.chord(&[CTRL, PRINT]);
+        rig.wait(&mut shell, |c| !c.events.recordings_stopped.is_empty());
+        assert_eq!(shell.events.recordings_stopped[0], (String::new(), FAILED), "{stand_in}");
+        assert!(rig.videos().is_empty(), "{stand_in}: {:?}", rig.videos());
+    }
+}
+
+/// Leaving while the sound is being looked for waits no longer than the look may take.
+#[test]
+fn a_state_dropped_while_the_sound_never_answers_does_not_hang() {
+    let mut rig = Rig::new("mute-drop");
+    let socket = rig.root.join("pulse");
+    let _server = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    rig.koema_comp.state.recording.pulse_socket = Some(socket);
+    std::fs::write(rig.root.join("mute"), "").unwrap();
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    let started = Instant::now();
+    drop(std::mem::replace(&mut rig.koema_comp, Headless::new()));
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+}
+
+/// A Koema Shell of version 22 tells a cancel from a failure.
+#[test]
+fn a_shell_of_version_22_is_told_that_the_person_cancelled() {
+    let mut rig = Rig::new("cancelled");
+    let (mut shell, _, _) = rig.koema_comp.connect_shell_with_outputs_and_proxy_at(22);
+    std::fs::write(rig.root.join("slow"), "").unwrap();
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.draw_for(200);
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.wait(&mut shell, |c| !c.events.recordings_stopped.is_empty());
+    assert_eq!(shell.events.recordings_stopped[0], (String::new(), CANCELLED));
+}
+
+/// An encoder that hears the stop and does not finish is killed: the file may lack its end.
+#[test]
+fn an_encoder_killed_for_not_finishing_is_not_told_as_saved() {
+    let mut rig = Rig::new("linger");
+    let (mut shell, _, _) = rig.shell();
+    std::fs::write(rig.root.join("linger"), "").unwrap();
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.draw_until_told(&mut shell);
+    rig.draw_for(200);
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    let until = Instant::now() + Duration::from_secs(30);
+    while shell.events.recordings_stopped.is_empty() {
+        assert!(Instant::now() < until, "the Koema Shell was never told");
+        rig.koema_comp.roundtrip(&mut shell);
+        thread::sleep(Duration::from_millis(50));
+    }
+    let (path, reason) = shell.events.recordings_stopped[0].clone();
+    assert_eq!((std::fs::metadata(path).is_ok(), reason), (true, FAILED));
+}
+
+/// The disk fills while the encoder is still starting: told for what it is.
+#[test]
+fn a_disk_that_fills_before_the_first_frame_is_told_as_full() {
+    let mut rig = Rig::new("full-wait");
+    let (mut shell, _, _) = rig.shell();
+    std::fs::write(rig.root.join("slow"), "").unwrap();
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.koema_comp.state.recording.free_space = Box::new(|_| Some(100 << 20));
+    let until = Instant::now() + Duration::from_secs(8);
+    while shell.events.recordings_stopped.is_empty() {
+        assert!(Instant::now() < until, "the Koema Shell was never told");
+        rig.draw_for(100);
+        rig.koema_comp.roundtrip(&mut shell);
+    }
+    assert_eq!(shell.events.recordings_stopped, [(String::new(), DISK_FULL)]);
+}
+
+/// A disk that fills after minutes and leaves no room for the remux is not a recording that never
+/// began.
+#[test]
+fn a_full_disk_with_no_room_for_the_video_is_told_as_not_saved() {
+    let mut rig = Rig::new("full-noremux");
+    let (mut shell, _, _) = rig.shell();
+    std::fs::write(rig.root.join("noremux"), "").unwrap();
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.draw_until_told(&mut shell);
+    rig.draw_for(200);
+    rig.koema_comp.state.recording.free_space = Box::new(|_| Some(100 << 20));
+    let until = Instant::now() + Duration::from_secs(8);
+    while shell.events.recordings_stopped.is_empty() {
+        assert!(Instant::now() < until, "the Koema Shell was never told");
+        rig.draw_for(100);
+        rig.koema_comp.roundtrip(&mut shell);
+    }
+    assert_eq!(shell.events.recordings_stopped, [(String::new(), FAILED)]);
+}
+
+/// A video finished after the fact is told as saved, and never takes down the sign of another.
+#[test]
+fn a_recovered_video_is_told_once_nothing_is_being_recorded() {
+    let mut rig = Rig::new("recovered");
+    let (mut shell, _, _) = rig.shell();
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.draw_until_told(&mut shell);
+    rig.koema_comp.state.recording_recovered(PathBuf::from("/v/old.mp4"));
+    rig.draw_for(200);
+    rig.koema_comp.roundtrip(&mut shell);
+    assert!(shell.events.recordings_stopped.is_empty(), "the sign is another recording's");
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.wait(&mut shell, |c| c.events.recordings_stopped.len() == 2);
+    assert_eq!(shell.events.recordings_stopped[1], ("/v/old.mp4".to_owned(), SAVED));
+    // and at once with nothing being recorded
+    rig.koema_comp.state.recording_recovered(PathBuf::from("/v/other.mp4"));
+    rig.wait(&mut shell, |c| c.events.recordings_stopped.len() == 3);
+}
+
+/// The frames that do not fit while the encoder is behind are lost, the last image is not: a
+/// screen that stands still afterwards is read again.
+#[test]
+fn the_last_image_reaches_a_video_whose_queue_was_full() {
+    let mut rig = Rig::new("full-queue");
+    let (mut shell, _, _) = rig.shell();
+    let app = orange_window(&mut rig.koema_comp, (100, 100));
+    std::fs::write(rig.root.join("stall"), "").unwrap();
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    for i in 0..10 {
+        rig.koema_comp.motion(20.0 + f64::from(i) * 5.0, 650.0);
+        rig.draw();
+        thread::sleep(Duration::from_millis(40));
+    }
+    rig.koema_comp.place(&app, 700, 300);
+    rig.draw();
+    let (_, dropped) = rig.koema_comp.state.recording.frames().unwrap();
+    assert!(dropped > 0, "the queue was full");
+    std::fs::remove_file(rig.root.join("stall")).unwrap();
+    rig.draw_until_told(&mut shell);
+    rig.draw_for(300);
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.wait(&mut shell, |c| !c.events.recordings_stopped.is_empty());
+    let frames = frames_of(Path::new(&shell.events.recordings_stopped[0].0), 1280, 720);
+    assert_eq!(at(frames.last().unwrap(), 1280, 900, 500), ORANGE_RGBA, "where the window went");
+}
+
+/// A video that lacks a sound asked for is never told as just saved.
+#[test]
+fn a_sound_that_did_not_go_in_is_told_before_the_end() {
+    for mute in [true, false] {
+        let mut rig = Rig::new(&format!("missing-{mute}"));
+        let socket = rig.root.join("pulse");
+        let _server = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        rig.koema_comp.state.recording.pulse_socket = Some(socket);
+        if mute {
+            std::fs::write(rig.root.join("mute"), "").unwrap();
+        }
+        let (mut shell, _, _) = rig.koema_comp.connect_shell_with_outputs_and_proxy_at(22);
+        rig.koema_comp.chord(&[CTRL, PRINT]);
+        rig.draw_until_told(&mut shell);
+        rig.koema_comp.chord(&[CTRL, PRINT]);
+        rig.wait(&mut shell, |c| !c.events.recordings_stopped.is_empty());
+        assert_eq!(shell.events.recordings_stopped[0].1, SAVED);
+        assert_eq!(shell.events.sounds_missing, usize::from(mute));
+    }
+}
+
+/// An encoder that stops reading after the start: the stop is not waited for for ever.
+#[test]
+fn a_recording_whose_encoder_stops_reading_can_still_be_ended() {
+    let mut rig = Rig::new("stuck");
+    let (mut shell, _, _) = rig.shell();
+    std::fs::write(rig.root.join("stuck"), "").unwrap();
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.draw_until_told(&mut shell);
+    rig.draw_for(1000);
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    let asked = Instant::now();
+    while shell.events.recordings_stopped.is_empty() {
+        assert!(asked.elapsed() < Duration::from_secs(60), "the end is never told");
+        rig.koema_comp.roundtrip(&mut shell);
+        thread::sleep(Duration::from_millis(20));
+    }
+    // what it had taken is a video
+    let (path, reason) = shell.events.recordings_stopped[0].clone();
+    assert_eq!((std::fs::metadata(path).is_ok(), reason), (true, FAILED));
+}
+
+/// Leaving while the file is being remuxed does not wait for the remux: the hidden file is kept.
+#[test]
+fn a_state_dropped_during_the_remux_does_not_wait_for_it() {
+    let mut rig = Rig::new("remux");
+    let (mut shell, _, _) = rig.shell();
+    std::fs::write(rig.root.join("slowremux"), "").unwrap();
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.draw_until_told(&mut shell);
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    let asked = Instant::now();
+    let pid = loop {
+        let said = std::fs::read_to_string(rig.root.join("remux")).ok();
+        if let Some(pid) = said.and_then(|pid| pid.trim().parse::<i32>().ok()) {
+            break pid;
+        }
+        assert!(asked.elapsed() < Duration::from_secs(20), "no remux");
+        rig.koema_comp.dispatch();
+        thread::sleep(Duration::from_millis(20));
+    };
+    // the remux ends by itself in any case, so that a failure here does not take five minutes
+    let end = thread::spawn(move || {
+        thread::sleep(Duration::from_secs(15));
+        let _ = std::process::Command::new("/usr/bin/kill").arg(pid.to_string()).status();
+    });
+    drop(shell);
+    let started = Instant::now();
+    drop(std::mem::replace(&mut rig.koema_comp, Headless::new()));
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    end.join().unwrap();
+    let hidden = |file: &PathBuf| file.extension().is_some_and(|extension| extension == "mkv");
+    assert!(rig.videos().iter().any(hidden), "{:?}", rig.videos());
 }
 
 #[test]
@@ -813,6 +1134,9 @@ fn the_real_encoder_makes_an_h264_mp4_of_the_area_at_thirty_frames_with_its_inde
     rig.koema_comp.motion(471.0, 331.0);
     rig.koema_comp.release(0x110);
     assert!(rig.koema_comp.state.recording.is_recording());
+    // the video begins when the encoder takes the first frame, which is when the Shell is told:
+    // from the key, a loaded machine gave less than the time drawn (the encoder was still loading)
+    rig.draw_until_told(&mut shell);
     rig.draw_for(2500);
     rig.koema_comp.chord(&[CTRL, PRINT]);
     rig.wait(&mut shell, |c| !c.events.recordings_stopped.is_empty());
@@ -835,12 +1159,62 @@ fn the_real_encoder_makes_an_h264_mp4_of_the_area_at_thirty_frames_with_its_inde
         .unwrap()
         .parse()
         .unwrap();
-    assert!((1.8..3.6).contains(&seconds), "{seconds} s for 2.5 s of recording");
+    assert!(
+        (2.3..3.6).contains(&seconds),
+        "{seconds} s for 2.5 s of recording"
+    );
     let bytes = std::fs::read(&path).unwrap();
     let order = boxes(&bytes);
-    let (moov, mdat) = (order.iter().position(|b| b == "moov"), order.iter().position(|b| b == "mdat"));
+    let (moov, mdat) = (
+        order.iter().position(|b| b == "moov"),
+        order.iter().position(|b| b == "mdat"),
+    );
     assert!(moov < mdat && moov.is_some(), "the index first: {order:?}");
     assert_eq!(rig.videos().len(), 1, "no hidden file is left");
+}
+
+/// An encoder that takes a second to start: the recording is said to have started only once it
+/// reads, and the video lasts as long as it was said to.
+#[test]
+fn an_encoder_slow_to_start_does_not_make_the_video_shorter_than_the_recording() {
+    let ffprobe = Path::new("/usr/bin/ffprobe");
+    if !Path::new(koema_comp::recording::FFMPEG).exists() || !ffprobe.exists() {
+        eprintln!("no ffmpeg on this machine: nothing to prove here");
+        return;
+    }
+    let mut rig = Rig::new("slow-start");
+    let wrapper = rig.root.join("slow-ffmpeg");
+    executable_file::write_executable(&wrapper, "#!/bin/sh\nsleep 1\nexec /usr/bin/ffmpeg \"$@\"\n");
+    rig.koema_comp.state.recording.program = wrapper;
+    let (mut shell, _, _) = rig.shell();
+    let _window = orange_window(&mut rig.koema_comp, (100, 100));
+    let asked = Instant::now();
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.draw_until_told(&mut shell);
+    let waited = asked.elapsed();
+    assert!(
+        waited >= Duration::from_secs(1),
+        "told before the encoder read: {waited:?}"
+    );
+    rig.draw_for(2000);
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.wait(&mut shell, |c| !c.events.recordings_stopped.is_empty());
+    let (path, reason) = shell.events.recordings_stopped[0].clone();
+    assert_eq!(reason, SAVED, "{path}");
+    let probe = std::process::Command::new(ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=nw=1:nk=1",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let seconds: f64 = String::from_utf8_lossy(&probe.stdout).trim().parse().unwrap();
+    assert!((1.8..3.0).contains(&seconds), "{seconds} s for 2 s of recording");
 }
 
 /// Measures what a frame costs to take, headless, on the software renderer, which is an upper
@@ -907,6 +1281,7 @@ fn bar_video(name: &str, rates: &[u32], millis: u64) -> (Vec<String>, u64, f64) 
     shell.conn.flush().unwrap();
     rig.koema_comp.roundtrip(&mut shell);
     assert!(rig.koema_comp.state.recording.is_recording());
+    rig.draw_until_told(&mut shell);
     let started = Instant::now();
     rig.draw_for(millis);
     let (written, _) = rig.koema_comp.state.recording.frames().unwrap();
@@ -943,6 +1318,7 @@ fn the_rate_of_the_bar_is_60_or_30_starts_at_30_each_time_and_the_direct_keys_ar
     proxy.capture_target(CaptureTarget::Screen);
     shell.conn.flush().unwrap();
     rig.koema_comp.roundtrip(&mut shell);
+    rig.draw_until_told(&mut shell);
     rig.draw_for(100);
     proxy.stop_recording();
     shell.conn.flush().unwrap();
@@ -952,6 +1328,7 @@ fn the_rate_of_the_bar_is_60_or_30_starts_at_30_each_time_and_the_direct_keys_ar
     let mut rig = Rig::new("rate-key");
     let (mut shell, _, _) = rig.shell();
     rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.draw_until_told(&mut shell);
     rig.draw_for(100);
     rig.koema_comp.chord(&[CTRL, PRINT]);
     rig.wait(&mut shell, |c| !c.events.recordings_stopped.is_empty());
@@ -976,6 +1353,7 @@ fn the_real_encoder_reads_a_recording_at_60_as_60() {
     rig.koema_comp.press(0x110);
     rig.koema_comp.motion(470.0, 330.0);
     rig.koema_comp.release(0x110);
+    rig.draw_until_told(&mut shell);
     rig.draw_for(2000);
     rig.koema_comp.chord(&[CTRL, PRINT]);
     rig.wait(&mut shell, |c| !c.events.recordings_stopped.is_empty());

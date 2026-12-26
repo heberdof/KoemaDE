@@ -3,6 +3,7 @@
 //! `themes/koema-escuro.css`.
 
 mod apps;
+pub(crate) use apps::open;
 mod battery;
 mod bluetooth;
 mod brightness;
@@ -258,6 +259,7 @@ impl Sources {
                 system_bus.as_ref(),
                 koema_shell::updates::notice::Timing::DEFAULT,
                 koema_shell::updates::notice::memory_path(),
+                &koema_shell::updates::suspension::state_path(),
                 open_updates_page,
             )
             .map(Rc::new)

@@ -31,7 +31,7 @@ pub(crate) struct Idle {
     /// Apps hold the screen on over D-Bus (see [`crate::screensaver`]).
     pub(crate) dbus_inhibited: bool,
     /// Keeps the `org.freedesktop.ScreenSaver` thread alive.
-    pub(crate) screensaver: Option<crate::screensaver::Link>,
+    pub(crate) screensaver: Option<crate::session_bus::Link>,
     /// The user did something since the last dispatch.
     active: bool,
     /// When the user last did something, or an app last held the screen on.
@@ -129,13 +129,13 @@ impl State {
 
     /// Once a second in the real session, with `now` passed in so the tests control time: the
     /// lock screen is reaped, a sleep that waited too long goes on, and the `[idle]` times run.
-    /// Without a lock screen to start, the computer neither goes dark nor suspends unlocked.
+    /// Without a lock screen to start, the computer neither goes dark nor suspends unlocked; one that
+    /// came since is looked for when a time runs out.
     pub fn tick_session(&mut self, now: Instant) {
         self.reap_locker();
         self.release_sleep_when_due(now);
         let times = self.config.idle;
-        let can_lock = self.can_lock();
-        let Some(idle) = self.idle.as_mut().filter(|_| can_lock) else {
+        let Some(idle) = &mut self.idle else {
             return;
         };
         if idle.inhibited {
@@ -143,14 +143,23 @@ impl State {
         }
         let idle_for = now.saturating_duration_since(idle.last_activity);
         let after = |seconds: u32| seconds > 0 && idle_for >= Duration::from_secs(seconds.into());
-        let lock = after(times.lock_after) && !std::mem::replace(&mut idle.lock_done, true);
+        let mut lock = after(times.lock_after) && !std::mem::replace(&mut idle.lock_done, true);
         let suspend =
             after(times.suspend_on_battery_after) && !std::mem::replace(&mut idle.suspend_done, true);
-        if lock {
-            self.ask_for_lock();
-            let _ = self.power_off_monitors();
+        if (lock || suspend) && !self.can_lock() {
+            self.find_locker_again();
+            // found only at the suspend time, which on mains does nothing: the lock is overdue
+            lock = after(times.lock_after);
         }
-        if suspend {
+        // with none still, a request would say so again
+        if lock && self.can_lock() {
+            self.ask_for_lock();
+            // the lock screen may be gone since
+            if self.can_lock() {
+                let _ = self.power_off_monitors();
+            }
+        }
+        if suspend && self.can_lock() {
             self.suspend_on_battery();
         }
     }

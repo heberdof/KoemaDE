@@ -12,6 +12,7 @@ use std::{
 };
 
 use gettextrs::gettext;
+use gtk4::pango;
 use koema_config::{
     FileError, Model,
     koema_comp::{Arrangement, KoemaComp, Mode, Monitor, MonitorId, logical_size, turned},
@@ -38,8 +39,8 @@ fn confirmation() -> Duration {
 const ARRANGEMENT: &[&str] = &["arrangement"];
 /// The drawing's room around the monitors, in its pixels.
 const MARGIN: f64 = 16.0;
-/// How far down a monitor's drawing its own two lines of text (its name and its resolution, from
-/// 22 and 40 px down, in 13 px type) reach, with a little room under them.
+/// How far down a monitor's drawing its own two lines of text (its name and its resolution, in
+/// 13 px type) reach, with a little room under them. The view gives [`Fit::label`] its own.
 pub const LABEL_HEIGHT: f64 = 52.0;
 
 pub fn page() -> Page {
@@ -164,6 +165,11 @@ impl Screen {
         }
     }
 
+    /// Its connector, unless its name is that already.
+    fn connector_line(&self) -> Option<String> {
+        Some(self.output.connector.clone()).filter(|connector| *connector != self.name())
+    }
+
     /// The mode chosen, of those it offers: width, height and refresh rate in mHz.
     pub fn mode(&self) -> (i32, i32, i32) {
         let modes = &self.output.modes;
@@ -279,6 +285,8 @@ pub struct Fit {
     pub factor: f64,
     pub dx: f64,
     pub dy: f64,
+    /// How far down a monitor its text reaches, in the drawing's pixels: a mirror starts under it.
+    pub label: f64,
 }
 
 /// A monitor in the drawing, in its pixels.
@@ -290,11 +298,30 @@ pub struct Drawn {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// How far down it there is room for its text: a mirror covers the rest.
+    pub text: f64,
+    /// Its connector, over its name; none when the name is the connector already.
+    pub connector: Option<String>,
     pub name: String,
     /// For a mirror, which monitor it mirrors.
     pub resolution: String,
     /// A mirror is drawn inside its source's rectangle: it has no place of its own.
     pub mirror: bool,
+}
+
+impl Drawn {
+    /// Its lines from the top, each with whether it is a connector (see [`lay_out`]).
+    pub fn lines(&self) -> Vec<(&str, bool)> {
+        let connector = self.connector.as_deref().map(|connector| (connector, true));
+        connector
+            .into_iter()
+            // a monitor without make and model is named by its connector
+            .chain([
+                (self.name.as_str(), self.connector.is_none()),
+                (self.resolution.as_str(), false),
+            ])
+            .collect()
+    }
 }
 
 /// The page: the monitors plugged in, the set's arrangement and the change waiting for
@@ -327,6 +354,12 @@ impl Monitors {
     /// The page for `dir`, with Koema Comp's `session` and `outputs` answers (`None` without one).
     pub fn read(dir: &Path, session: Option<Value>, outputs: Option<Value>) -> Self {
         Self::asked(dir, session, outputs, &[])
+    }
+
+    /// The arrangements of the file, as it writes them.
+    pub fn in_the_file(&self) -> Option<String> {
+        let document = koema_config::document(&koema_config::file_in(&self.dir, KoemaComp::FILE)).ok()?;
+        Some(document.get("arrangement")?.to_string())
     }
 
     /// Takes Koema Comp's new answers, asked again: monitors plugged in or out, a change applied.
@@ -511,6 +544,7 @@ impl Monitors {
                 factor: 1.0,
                 dx: 0.0,
                 dy: 0.0,
+                label: LABEL_HEIGHT,
             };
         };
         let (w, h) = (f64::from(right - left), f64::from(bottom - top));
@@ -521,7 +555,54 @@ impl Monitors {
             factor,
             dx: (width - w * factor) / 2.0 - f64::from(left) * factor,
             dy: (height - h * factor) / 2.0 - f64::from(top) * factor,
+            label: LABEL_HEIGHT,
         }
+    }
+
+    /// The fit while a monitor is dragged: `began`, the one the drag began with, for as long as
+    /// every monitor is whole in the drawing with it.
+    pub fn fit_dragging(&self, began: Fit, width: f64, height: f64) -> Fit {
+        let whole = self.rects().iter().all(|(_, r)| {
+            let (x, y) = (
+                f64::from(r.x) * began.factor + began.dx,
+                f64::from(r.y) * began.factor + began.dy,
+            );
+            let (w, h) = (f64::from(r.w) * began.factor, f64::from(r.h) * began.factor);
+            x >= 0.0 && y >= 0.0 && x + w <= width && y + h <= height
+        });
+        if whole { began } else { self.fit(width, height) }
+    }
+
+    /// Whether another monitor plugged in is of the same make and model.
+    fn same_name(&self, monitor: usize) -> bool {
+        let name = self.layout[monitor].name();
+        self.layout.iter().filter(|other| other.name() == name).count() > 1
+    }
+
+    /// The monitor's name, with its connector when another has the same name.
+    pub fn title(&self, monitor: usize) -> String {
+        let screen = &self.layout[monitor];
+        match self.same_name(monitor) {
+            true => format!("{} ({})", screen.name(), screen.output.connector),
+            false => screen.name(),
+        }
+    }
+
+    /// What is said of `monitor` after it was moved: where it is beside the one it touches.
+    pub fn moved_to(&self, monitor: usize) -> Option<String> {
+        let rects = self.rects();
+        let moved = rects.iter().find(|(index, _)| *index == monitor)?.1;
+        let (side, other) = beside(&moved, rects.iter().filter(|(index, _)| *index != monitor))?;
+        let said = match side {
+            Side::Left => gettext("{monitor}: agora à esquerda de {outro}"),
+            Side::Right => gettext("{monitor}: agora à direita de {outro}"),
+            Side::Above => gettext("{monitor}: agora acima de {outro}"),
+            Side::Below => gettext("{monitor}: agora abaixo de {outro}"),
+        };
+        Some(
+            said.replace("{monitor}", &self.title(monitor))
+                .replace("{outro}", &self.title(other)),
+        )
     }
 
     /// The monitors that are on, drawn by `fit`, with their name and resolution.
@@ -539,6 +620,8 @@ impl Monitors {
                     y: f64::from(r.y) * fit.factor + fit.dy,
                     width: f64::from(r.w) * fit.factor,
                     height: f64::from(r.h) * fit.factor,
+                    text: f64::from(r.h) * fit.factor,
+                    connector: screen.connector_line(),
                     name: screen.name(),
                     resolution: resolution_label((width, height)),
                     mirror: false,
@@ -554,21 +637,32 @@ impl Monitors {
             else {
                 continue;
             };
-            let Some(over) = drawn.iter().find(|d| d.monitor == source && !d.mirror).cloned() else {
+            let Some(place) = drawn.iter().position(|d| d.monitor == source && !d.mirror) else {
                 continue;
             };
-            // the top edge never crosses the two lines of the source's text; a source too short for
+            let over = drawn[place].clone();
+            // the top edge never crosses the lines of the source's text; a source too short for
             // that gives the text half of it at most
-            let top = (over.y + over.height / 10.0).max(over.y + LABEL_HEIGHT.min(over.height / 2.0));
+            let top = (over.y + over.height / 10.0).max(over.y + fit.label.min(over.height / 2.0));
             let bottom = over.y + over.height * 0.9;
+            let height = (bottom - top).max(1.0);
+            drawn[place].text = top - over.y;
             drawn.push(Drawn {
                 monitor: index,
                 x: over.x + over.width / 10.0,
                 y: top,
                 width: over.width * 0.8,
-                height: (bottom - top).max(1.0),
+                height,
+                text: height,
+                connector: self.layout[index].connector_line(),
                 name: self.layout[index].name(),
-                resolution: gettext("espelho de {name}").replace("{name}", &over.name),
+                resolution: gettext("espelho de {name}").replace(
+                    "{name}",
+                    match self.same_name(source) {
+                        true => &self.layout[source].output.connector,
+                        false => &over.name,
+                    },
+                ),
                 mirror: true,
             });
         }
@@ -582,6 +676,29 @@ impl Monitors {
             .filter(|d| !d.mirror)
             .find(|d| (d.x..d.x + d.width).contains(&x) && (d.y..d.y + d.height).contains(&y))
             .map(|d| d.monitor)
+    }
+
+    /// Where an arrow (`dx`, `dy` one of them -1 or 1) asks `monitor` to be: of two, on that side of
+    /// the other, aligned by the top beside it and by the left above or below, and `None` when it is
+    /// there already or there is no other. With three or more, its own size that way, and
+    /// [`Self::snap`] places it.
+    pub fn arrow(&self, monitor: usize, dx: i32, dy: i32) -> Option<(i32, i32)> {
+        let rects = self.rects();
+        let of = self.layout[monitor].rect();
+        if rects.len() < 2 {
+            return None;
+        }
+        let mut others = rects.iter().filter(|(index, _)| *index != monitor);
+        let (Some((_, other)), 2) = (others.next(), rects.len()) else {
+            return Some((of.x + dx * of.w, of.y + dy * of.h));
+        };
+        let to = match (dx, dy) {
+            (-1, _) => (other.x - of.w, other.y),
+            (1, _) => (other.x + other.w, other.y),
+            (_, -1) => (other.x, other.y - of.h),
+            _ => (other.x, other.y + other.h),
+        };
+        (to != (of.x, of.y)).then_some(to)
     }
 
     /// Where the monitor dropped at `x`, `y` goes: the nearest place where it touches another
@@ -886,6 +1003,30 @@ impl Monitors {
         self.pending = None;
     }
 
+    /// After the disk refused a save: with the set's entry still the one from before the change
+    /// waiting, that change never was, and there is nothing to confirm.
+    pub fn refused(&mut self) {
+        let entry = |table: &Option<Table>| table.as_ref().map(Table::to_string);
+        if let Some(pending) = &self.pending
+            && self
+                .entry()
+                .is_ok_and(|now| entry(&now) == entry(&pending.previous))
+        {
+            self.pending = None;
+        }
+    }
+
+    /// The set's `[[arrangement]]` in the file as it is now.
+    fn entry(&self) -> Result<Option<Table>, FileError> {
+        let file = koema_config::file_in(&self.dir, KoemaComp::FILE);
+        let document = koema_config::document(&file)?;
+        let ids: Vec<MonitorId> = self.layout.iter().map(|s| s.monitor.id.clone()).collect();
+        let loaded = koema_config::load(&self.dir, &KoemaComp::default());
+        let index = loaded.config.arrangement.iter().position(|set| set.is_of(&ids));
+        let tables = document.get(ARRANGEMENT[0]).and_then(Item::as_array_of_tables);
+        Ok(index.and_then(|i| tables?.get(i).cloned()))
+    }
+
     /// Writes back the set's entry from before the change waiting, if any, in the file as it is
     /// now: by the user, at the end of the time, or when the Painel closes.
     pub fn undo(&mut self) -> Result<(), FileError> {
@@ -896,6 +1037,30 @@ impl Monitors {
         self.reload();
         Ok(())
     }
+}
+
+/// Lays `line` out as one line of a monitor's text, `width` drawing's pixels wide at most: a longer
+/// one ends in `…`, never in half a letter. A `connector` is bold, and loses its beginning, as
+/// "HDMI-A-1" and "HDMI-A-2" differ at their ends.
+pub fn lay_out(line: &pango::Layout, width: f64, connector: bool) {
+    // a name comes from the monitor, line breaks and all; below zero is no limit for Pango
+    line.set_single_paragraph_mode(true);
+    let width = width.max(0.0);
+    if connector {
+        let bold = pango::AttrList::new();
+        bold.insert(pango::AttrInt::new_weight(pango::Weight::Bold));
+        line.set_attributes(Some(&bold));
+        // not Pango's `…`, which leaves a gap of any width between it and the end
+        let whole = line.text();
+        let mut starts = whole.char_indices().skip(1);
+        while f64::from(line.pixel_size().0) > width
+            && let Some((start, _)) = starts.next()
+        {
+            line.set_text(&format!("…{}", &whole[start..]));
+        }
+    }
+    line.set_width((width * f64::from(pango::SCALE)) as i32);
+    line.set_ellipsize(pango::EllipsizeMode::End);
 }
 
 /// `"1920 × 1080"`.
@@ -942,6 +1107,40 @@ struct Rect {
     y: i32,
     w: i32,
     h: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Side {
+    Left,
+    Right,
+    Above,
+    Below,
+}
+
+/// The side `moved` is on of the one of `others` it shares the most edge with, and which that is;
+/// the first of them when two share as much.
+fn beside<'a>(moved: &Rect, others: impl Iterator<Item = &'a (usize, Rect)>) -> Option<(Side, usize)> {
+    let shared = |a: i32, a_long: i32, b: i32, b_long: i32| (a + a_long).min(b + b_long) - a.max(b);
+    let mut best: Option<(i32, Side, usize)> = None;
+    for (index, other) in others {
+        let tall = shared(moved.y, moved.h, other.y, other.h);
+        let wide = shared(moved.x, moved.w, other.x, other.w);
+        let (edge, side) = if moved.x + moved.w == other.x {
+            (tall, Side::Left)
+        } else if other.x + other.w == moved.x {
+            (tall, Side::Right)
+        } else if moved.y + moved.h == other.y {
+            (wide, Side::Above)
+        } else if other.y + other.h == moved.y {
+            (wide, Side::Below)
+        } else {
+            continue;
+        };
+        if edge > 0 && best.is_none_or(|(most, ..)| edge > most) {
+            best = Some((edge, side, *index));
+        }
+    }
+    best.map(|(_, side, index)| (side, index))
 }
 
 fn overlaps(a: &Rect, b: &Rect) -> bool {
@@ -1009,4 +1208,24 @@ fn nearest(
             let (dx, dy) = (i64::from(rect.x - x), i64::from(rect.y - y));
             dx * dx + dy * dy
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Rect, Side, beside};
+
+    #[test]
+    fn against_two_monitors_the_one_with_the_longer_edge_shared_is_named() {
+        let rect = |x, y| Rect { x, y, w: 100, h: 100 };
+        // under the first by 30 and under the second by 70
+        let others = [(0, rect(0, 0)), (1, rect(100, 0))];
+        assert_eq!(beside(&rect(70, 100), others.iter()), Some((Side::Below, 1)));
+        // as much of each: the first
+        assert_eq!(beside(&rect(50, 100), others.iter()), Some((Side::Below, 0)));
+        // beside one, a corner of the other: the edge is what counts
+        assert_eq!(beside(&rect(200, 0), others.iter()), Some((Side::Right, 1)));
+        // to the right of one and under the other
+        let corner = [(0, rect(0, 100)), (1, rect(100, 0))];
+        assert_eq!(beside(&rect(100, 100), corner.iter()), Some((Side::Right, 0)));
+    }
 }

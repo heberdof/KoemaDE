@@ -217,7 +217,7 @@ fn the_texts_of_the_weather_are_in_english_and_in_spanish() {
             "Respuesta no válida del servicio del clima",
             "Se alcanzó el límite de consultas al servicio del clima",
             "Clima",
-            "Elija una ciudad para ver el clima",
+            "Elige una ciudad para ver el clima",
             "--°",
             "Buscando el clima…",
             "20°",

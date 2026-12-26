@@ -107,6 +107,8 @@ struct Inner {
     report: Box<dyn Fn(Option<String>)>,
     waiting: RefCell<VecDeque<Waiting>>,
     current: RefCell<Option<Current>>,
+    /// The cookie of the last request shown that polkitd ended by itself.
+    withdrawn: RefCell<Option<String>>,
     tries: Cell<u32>,
     export: RefCell<Option<gio::RegistrationId>>,
     subscription: RefCell<Option<gio::SignalSubscription>>,
@@ -147,6 +149,7 @@ impl Source {
             report: Box::new(report),
             waiting: RefCell::default(),
             current: RefCell::default(),
+            withdrawn: RefCell::default(),
             tries: Cell::new(0),
             export: RefCell::default(),
             subscription: RefCell::default(),
@@ -251,6 +254,13 @@ impl Source {
         self.finish(Err(CANCELLED));
     }
 
+    /// Whether the request of `cookie`, shown until now, was ended by polkitd and not by the
+    /// person; said once.
+    pub fn take_withdrawn(&self, cookie: &str) -> bool {
+        let withdrawn = &mut *self.0.withdrawn.borrow_mut();
+        withdrawn.take_if(|withdrawn| withdrawn == cookie).is_some()
+    }
+
     fn notify(&self) {
         (self.0.changed)(self);
     }
@@ -284,6 +294,7 @@ impl Source {
         let shown =
             (self.0.current.borrow().as_ref()).is_some_and(|current| current.request.cookie == cookie);
         if shown {
+            *self.0.withdrawn.borrow_mut() = Some(cookie.to_owned());
             return self.finish(Err(CANCELLED));
         }
         let waiting = {
@@ -592,8 +603,8 @@ fn later(then: impl FnOnce() + 'static) {
     });
 }
 
-/// Zeros `answer`, which no try took.
-fn wipe(answer: &mut String) {
+/// Zeros `answer`, which nobody needs any more.
+pub fn wipe(answer: &mut String) {
     let mut bytes = std::mem::take(answer).into_bytes();
     bytes.fill(0);
     std::hint::black_box(&bytes);

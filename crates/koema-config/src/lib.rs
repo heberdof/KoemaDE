@@ -12,6 +12,7 @@ pub mod appearance;
 pub mod island;
 pub mod koema_comp;
 pub mod language;
+mod later;
 pub mod media;
 pub mod layout_shapes;
 pub mod movement;
@@ -24,13 +25,14 @@ pub mod weather;
 
 use std::{
     fmt,
-    io::Read as _,
+    io::{Read as _, Write as _},
     ops::RangeInclusive,
     path::{Path, PathBuf},
 };
 
 use gettextrs::gettext;
 use serde::de::DeserializeOwned;
+pub use later::{Written, anything_to_write, changes, write_later, write_next};
 pub use toml_edit;
 use toml_edit::{DocumentMut, Item, TableLike};
 
@@ -112,6 +114,10 @@ impl FileError {
 /// Reads `file`; `None` when there is no such file. A file that is not text, or bigger than any
 /// configuration needs, is an error.
 pub fn read_text(file: &Path) -> Result<Option<String>, FileError> {
+    later::text(file)
+}
+
+fn disk_text(file: &Path) -> Result<Option<String>, FileError> {
     let error = |reason: String| FileError {
         file: file.to_owned(),
         line: None,
@@ -442,20 +448,19 @@ pub fn set(file: &Path, path: &[&str], value: Option<Item>) -> Result<(), FileEr
 /// [`set`] for several keys, in order, written in one step: no reader ever sees the file with
 /// only some of them changed.
 pub fn set_all(file: &Path, changes: &[(&[&str], Option<Item>)]) -> Result<(), FileError> {
-    // a linked file stays linked: the file it points to is the one written
-    let file = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_owned());
-    let mut text = read_text(&file)?.unwrap_or_default();
-    let mut changed = false;
-    for (path, value) in changes {
-        if let Some(new) = set_in(&file, &text, path, value.clone())? {
-            text = new;
-            changed = true;
+    let changes: Vec<(Vec<String>, Option<Item>)> = (changes.iter())
+        .map(|(path, value)| (path.iter().map(|name| name.to_string()).collect(), value.clone()))
+        .collect();
+    let of = file.to_owned();
+    later::change(file, move |text| {
+        let mut new = None;
+        for (path, value) in &changes {
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            let changed = set_in(&of, new.as_deref().unwrap_or(text), &path, value.clone())?;
+            new = changed.or(new);
         }
-    }
-    match changed {
-        true => write(&file, &text),
-        false => Ok(()),
-    }
+        Ok(new)
+    })
 }
 
 /// Changes the TOML file `file` by `change`, made on the document of the file as it is now on
@@ -463,17 +468,14 @@ pub fn set_all(file: &Path, changes: &[(&[&str], Option<Item>)]) -> Result<(), F
 /// written when `change` gives an error, and the old file is replaced in one step.
 pub fn edit(
     file: &Path,
-    change: impl FnOnce(&mut DocumentMut) -> Result<(), FileError>,
+    change: impl Fn(&mut DocumentMut) -> Result<(), FileError> + Send + Sync + 'static,
 ) -> Result<(), FileError> {
-    let file = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_owned());
-    let text = read_text(&file)?.unwrap_or_default();
-    let mut document: DocumentMut = text.parse().map_err(|error| syntax_error(&file, &text, &error))?;
-    change(&mut document)?;
-    let new = document.to_string();
-    match new == text {
-        true => Ok(()),
-        false => write(&file, &new),
-    }
+    let of = file.to_owned();
+    later::change(file, move |text| {
+        let mut document: DocumentMut = text.parse().map_err(|error| syntax_error(&of, text, &error))?;
+        change(&mut document)?;
+        Ok(Some(document.to_string()).filter(|new| new != text))
+    })
 }
 
 /// `text`, the file `file`, with [`set`]'s change; `None` when there is nothing to change.
@@ -559,7 +561,7 @@ pub fn fold(text: &str) -> String {
 }
 
 /// Writes `text` as `file`, making its folder if needed: through `<file>.new`, renamed over the
-/// old file once it is on disk.
+/// old file once it is on disk, with the old one's permissions.
 fn write(file: &Path, text: &str) -> Result<(), FileError> {
     let new = file.with_file_name(format!(
         "{}.new",
@@ -567,15 +569,37 @@ fn write(file: &Path, text: &str) -> Result<(), FileError> {
     ));
     file.parent()
         .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&new, text))
-        .and_then(|()| std::fs::File::open(&new)?.sync_all())
+        .and_then(|()| {
+            let mut to = std::fs::File::create(&new)?;
+            // before anything is in it, and without fail: a disk with no permissions has none to keep
+            if let Ok(old) = file.metadata()
+                && to.metadata()?.is_file()
+            {
+                let _ = to.set_permissions(old.permissions());
+            }
+            to.write_all(text.as_bytes())?;
+            to.sync_all()
+        })
         .and_then(|()| std::fs::rename(&new, file))
         .map_err(|error| {
             let _ = std::fs::remove_file(&new);
-            FileError {
-                file: file.to_owned(),
-                line: None,
-                reason: format!("{} {error}", gettext("não foi possível gravar o arquivo:")),
-            }
+            refused(file, &error)
         })
+}
+
+/// Why `error` keeps `file` from being saved, for whoever asked; what the system said goes to the log.
+pub fn refused(file: &Path, error: &std::io::Error) -> FileError {
+    use std::io::ErrorKind::{PermissionDenied, QuotaExceeded, ReadOnlyFilesystem, StorageFull};
+    eprintln!("{}: {error}", file.display());
+    FileError {
+        file: file.to_owned(),
+        line: None,
+        reason: match error.kind() {
+            StorageFull | QuotaExceeded => gettext("Não foi possível gravar: o disco está cheio."),
+            PermissionDenied | ReadOnlyFilesystem => {
+                gettext("Não foi possível gravar: a pasta das configurações está protegida contra gravação.")
+            }
+            _ => gettext("Não foi possível gravar a mudança."),
+        },
+    }
 }

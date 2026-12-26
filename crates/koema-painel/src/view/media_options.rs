@@ -2,22 +2,31 @@
 //! (which go to the internet) and how the sung line looks. They are `media.toml`, which this
 //! writes a key at a time and the Shell, which watches it, reads again.
 
-use std::{cell::{Cell, RefCell}, rc::Rc};
+use std::{cell::{Cell, RefCell}, rc::{Rc, Weak}};
 
 use gettextrs::gettext;
 use gtk4::{self as gtk, gdk, prelude::*};
 use koema_config::{
+    FileError,
     Model,
     media::{self, Color, Options, Size, Width},
 };
 
-use crate::layout;
+use crate::{
+    layout,
+    network_view::{note, note_refused, wrapped},
+    saving::asking,
+};
 
 struct State {
     options: RefCell<Options>,
     /// Set while the controls take the file's values, which their handlers must not write back.
     showing: Cell<bool>,
     apps: gtk::Box,
+    /// Why what was chosen was not saved, in the line it was chosen in.
+    why: gtk::Label,
+    /// Puts the file's values in the controls.
+    show: RefCell<Option<Weak<dyn Fn()>>>,
 }
 
 fn read() -> Options {
@@ -25,14 +34,36 @@ fn read() -> Options {
 }
 
 impl State {
-    fn write(&self) {
+    /// Saves the options, changed by `control`.
+    fn write(self: &Rc<Self>, control: &impl IsA<gtk::Widget>) {
         if self.showing.get() {
             return;
         }
+        note(&self.why, None);
         let file = koema_config::dir().join(Options::FILE);
         let options = self.options.borrow().clone();
-        if let Err(error) = media::save(&file, &options) {
+        let (state, control) = (self.clone(), control.upcast_ref::<gtk::Widget>().downgrade());
+        let refused = move |answer: Result<(), &FileError>| {
+            let Err(error) = answer else { return };
+            let line = control.upgrade().and_then(|control| {
+                std::iter::successors(control.parent(), |widget| widget.parent())
+                    .find(|widget| widget.has_css_class(layout::LINE))
+            });
+            let show = state.show.borrow().as_ref().and_then(Weak::upgrade);
+            if let Some(show) = show {
+                show();
+            }
+            if let Some(line) = line.and_downcast::<gtk::Box>() {
+                state.why.unparent();
+                line.append(&state.why);
+            }
+            note_refused(&state.why, &error.reason);
+        };
+        let (result, _) = asking(|| media::save(&file, &options), refused.clone());
+        if let Err(error) = result {
             eprintln!("{error}");
+            // not from inside the switch's own signal: it would end on the value it was turned to
+            gtk::glib::idle_add_local_once(move || refused(Err(&error)));
         }
     }
 }
@@ -61,6 +92,8 @@ pub fn section() -> gtk::Box {
         options: RefCell::new(read()),
         showing: Cell::new(false),
         apps: gtk::Box::new(gtk::Orientation::Vertical, 0),
+        why: wrapped(),
+        show: RefCell::default(),
     });
 
     let line = layout::line(
@@ -141,8 +174,12 @@ pub fn section() -> gtk::Box {
         );
         Rc::new(move || {
             state.showing.set(true);
-            *state.options.borrow_mut() = read();
-            let o = state.options.borrow().clone();
+            let o = read();
+            if *state.options.borrow() != o {
+                // the file has something else since: why that change was refused is of no use any more
+                note(&state.why, None);
+            }
+            *state.options.borrow_mut() = o.clone();
             cover.set_active(o.cover);
             lyrics.set_active(o.lyrics);
             search.set_active(o.lyrics_search);
@@ -191,7 +228,7 @@ pub fn section() -> gtk::Box {
                             options.apps_off.push(app.clone());
                         }
                     }
-                    writer.write();
+                    writer.write(on);
                 });
                 row.append(&name);
                 row.append(&on);
@@ -201,14 +238,15 @@ pub fn section() -> gtk::Box {
         })
     };
     show();
-    let again = show.clone();
-    root.connect_map(move |_| again());
+    let read_again: Rc<dyn Fn()> = show.clone();
+    *state.show.borrow_mut() = Some(Rc::downgrade(&read_again));
+    root.connect_map(move |_| read_again());
 
     let on_switch = |f: fn(&mut Options, bool)| {
         let state = state.clone();
         move |switch: &gtk::Switch| {
             f(&mut state.options.borrow_mut(), switch.is_active());
-            state.write();
+            state.write(switch);
         }
     };
     let on = on_switch(|o, v| o.cover = v);
@@ -225,14 +263,14 @@ pub fn section() -> gtk::Box {
     size.connect_selected_notify(move |d| {
         if let Some((size, _)) = Size::VALUES.get(d.selected() as usize) {
             s.options.borrow_mut().size = *size;
-            s.write();
+            s.write(d);
         }
     });
     let s = state.clone();
     width.connect_selected_notify(move |d| {
         if let Some((width, _)) = Width::VALUES.get(d.selected() as usize) {
             s.options.borrow_mut().width = *width;
-            s.write();
+            s.write(d);
         }
     });
     let (s, p) = (state.clone(), picker.clone());
@@ -244,13 +282,13 @@ pub fn section() -> gtk::Box {
         };
         p.set_visible(matches!(chosen, Color::Custom(_)));
         s.options.borrow_mut().color = chosen;
-        s.write();
+        s.write(d);
     });
     let s = state.clone();
     picker.connect_rgba_notify(move |p| {
         if matches!(s.options.borrow().color, Color::Custom(_)) {
             s.options.borrow_mut().color = Color::Custom(hex(&p.rgba()));
-            s.write();
+            s.write(p);
         }
     });
     root

@@ -13,6 +13,7 @@ use crate::notifications::cut;
 
 pub mod dbus;
 pub mod notice;
+pub mod suspension;
 
 /// The most letters of a package's name, of its version and of its repository: they come from
 /// the service.

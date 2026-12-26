@@ -20,8 +20,14 @@ use smithay::{
     input::keyboard::Keycode,
     reexports::rustix::process::{Pid, Signal, kill_process},
 };
+use wayland_client::protocol::wl_compositor;
+use wayland_protocols::xdg::shell::client::xdg_wm_base;
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+};
 
 const KEY_S: Keycode = Keycode::new(31 + 8);
+const SHIFT: Keycode = Keycode::new(42 + 8);
 
 const POLICY: RestartPolicy = RestartPolicy {
     delay: Duration::from_secs(1),
@@ -948,4 +954,548 @@ fn a_key_after_the_lock_never_reaches_the_window_the_reader_took_the_keyboard_fr
 #[test]
 fn nor_does_it_as_the_lock_is_confirmed_with_the_monitors_off() {
     key_after_the_lock(true);
+}
+
+/// A session whose reader runs, with an app's window for each of `count`; the keyboard is away from
+/// the last one, for the reader to hear of it.
+fn away_from_a_new_window(name: &str, count: usize) -> (Headless, Vec<App>) {
+    let dir = dir(name);
+    let on = "[accessibility]\nscreen_reader = true\n";
+    std::fs::write(dir.join("appearance.toml"), on).unwrap();
+    let mut koema_comp = Headless::new();
+    koema_comp.state.screen_reader = Some(reader("sleep", &["30"]));
+    koema_comp.state.load_config(&dir);
+    koema_comp.state.poll_screen_reader(Instant::now());
+    let apps = (0..count).map(|_| koema_comp.open_app(200, 100)).collect();
+    assert!(focus(&koema_comp));
+    koema_comp.state.key(SHIFT, KeyState::Pressed, time());
+    koema_comp.state.poll_screen_reader(due());
+    assert!(!focus(&koema_comp), "away for the reader to hear of the window");
+    (koema_comp, apps)
+}
+
+/// The window the keyboard was taken from closes in the gap: the next one has the keyboard at once,
+/// with the modifiers as they are, and gets none of the keys typed to the one that closed.
+#[test]
+fn a_window_that_closes_in_the_gap_leaves_the_keyboard_to_the_next_one() {
+    let (mut koema_comp, mut apps) = away_from_a_new_window("gap-close", 2);
+    koema_comp.type_key(KEY_A);
+    koema_comp.state.key(SHIFT, KeyState::Released, time());
+    drop(apps.pop());
+    koema_comp.sync(&mut [&mut apps[0]]);
+    assert_eq!(
+        apps[0].client.events.keyboard_focus.as_ref(),
+        Some(&apps[0].surface)
+    );
+    apps[0].client.events.keys.clear();
+    koema_comp.type_key(KEY_B);
+    koema_comp
+        .state
+        .poll_screen_reader(due() + Duration::from_secs(60));
+    koema_comp.sync(&mut [&mut apps[0]]);
+    assert_eq!(apps[0].client.events.keys, [KEY_B]);
+    assert_eq!(apps[0].client.events.modifiers_held, 0, "Shift is up");
+}
+
+/// The same while a program that is starting, as another test's stand-in reader, still holds a copy
+/// of the closed window's socket.
+#[test]
+fn a_dropped_client_is_gone_at_once_whoever_holds_its_socket() {
+    let (mut koema_comp, mut apps) = away_from_a_new_window("gap-close-held", 2);
+    let _copy = apps[1].client.socket.0.try_clone().unwrap();
+    drop(apps.pop());
+    koema_comp.sync(&mut [&mut apps[0]]);
+    assert_eq!(koema_comp.stacking().len(), 1);
+    assert_eq!(
+        apps[0].client.events.keyboard_focus.as_ref(),
+        Some(&apps[0].surface)
+    );
+}
+
+/// Only a guard: a window that opens takes the keyboard whatever the gap did.
+#[test]
+fn with_no_other_window_the_next_to_open_has_the_keyboard() {
+    let (mut koema_comp, mut apps) = away_from_a_new_window("gap-close-alone", 1);
+    koema_comp.state.key(SHIFT, KeyState::Released, time());
+    drop(apps.pop());
+    koema_comp.dispatch();
+    assert!(koema_comp.stacking().is_empty(), "it closed");
+    assert!(!focus(&koema_comp));
+    let mut next = koema_comp.open_app(200, 100);
+    koema_comp.type_key(KEY_B);
+    koema_comp.sync(&mut [&mut next]);
+    assert_eq!(next.client.events.keys, [KEY_B]);
+}
+
+/// Asks Koema Comp what `koemactl` asks: no key is typed, for one typed in the gap waits.
+fn command(koema_comp: &mut Headless, name: &str) {
+    let request = format!(r#"{{"command":"{name}"}}"#);
+    let answer = koema_comp::query::answer(&mut koema_comp.state, request.as_bytes());
+    let answer = String::from_utf8(answer).unwrap();
+    assert!(!answer.contains("error"), "{answer}");
+}
+
+/// The keys typed from now on are `apps[index]`'s alone, in the gap if there is one still and after
+/// it, and Shift, let go in the gap, is up.
+fn the_keys_go_to(koema_comp: &mut Headless, apps: &mut [App], index: usize) {
+    koema_comp.state.key(SHIFT, KeyState::Released, time());
+    koema_comp.sync(&mut apps.iter_mut().collect::<Vec<_>>());
+    for app in &mut *apps {
+        app.client.events.keys.clear();
+    }
+    koema_comp.type_key(KEY_B);
+    koema_comp
+        .state
+        .poll_screen_reader(due() + Duration::from_secs(60));
+    koema_comp.type_key(KEY_S.raw() - 8);
+    koema_comp.sync(&mut apps.iter_mut().collect::<Vec<_>>());
+    for (i, app) in apps.iter().enumerate() {
+        let keys: &[u32] = if i == index {
+            &[KEY_B, KEY_S.raw() - 8]
+        } else {
+            &[]
+        };
+        assert_eq!(app.client.events.keys, keys, "window {i}");
+    }
+    assert_eq!(apps[index].client.events.modifiers_held, 0, "Shift is up");
+}
+
+/// Minimises the window in front, as its app or the taskbar asks.
+fn minimise(koema_comp: &mut Headless) {
+    let window = koema_comp.state.space.elements().last().unwrap().clone();
+    koema_comp.state.minimize_window(&window);
+}
+
+#[test]
+fn a_window_minimised_in_the_gap_leaves_the_keyboard_to_the_next_one() {
+    let (mut koema_comp, mut apps) = away_from_a_new_window("gap-minimise", 2);
+    koema_comp.type_key(KEY_A);
+    minimise(&mut koema_comp);
+    assert!(focus(&koema_comp), "at once");
+    the_keys_go_to(&mut koema_comp, &mut apps, 0);
+}
+
+/// An app alone could have what is typed go to a window nobody sees: it opens one, is told that the
+/// keyboard left it, and asks for it to be minimised.
+#[test]
+fn an_app_that_minimises_its_own_window_in_the_gap_gets_none_of_the_keys() {
+    for others in [0, 1] {
+        let name = format!("gap-minimises-itself-{others}");
+        let (mut koema_comp, mut apps) = away_from_a_new_window(&name, others + 1);
+        koema_comp.sync(&mut [&mut apps[others]]);
+        assert!(apps[others].client.events.keyboard_focus.is_none(), "it is told");
+        koema_comp.type_key(KEY_A);
+        apps[others].toplevel.set_minimized();
+        koema_comp.sync(&mut [&mut apps[others]]);
+        apps[others].client.events.keys.clear();
+        koema_comp.type_key(KEY_B);
+        koema_comp
+            .state
+            .poll_screen_reader(due() + Duration::from_secs(60));
+        koema_comp.type_key(KEY_A);
+        koema_comp.sync(&mut [&mut apps[others]]);
+        assert!(
+            apps[others].client.events.keys.is_empty(),
+            "beside {others}: {:?}",
+            apps[others].client.events.keys
+        );
+        assert_eq!(
+            focus(&koema_comp),
+            others == 1,
+            "the other window's, if there is one"
+        );
+    }
+}
+
+/// Nobody is left to have the keyboard: not the minimised window either.
+#[test]
+fn the_only_window_minimised_in_the_gap_does_not_get_the_keyboard_back() {
+    let (mut koema_comp, mut apps) = away_from_a_new_window("gap-minimise-alone", 1);
+    koema_comp.type_key(KEY_A);
+    minimise(&mut koema_comp);
+    koema_comp
+        .state
+        .poll_screen_reader(due() + Duration::from_secs(60));
+    koema_comp.type_key(KEY_B);
+    koema_comp.sync(&mut [&mut apps[0]]);
+    assert!(!focus(&koema_comp));
+    let keys = &apps[0].client.events.keys;
+    assert!(!keys.contains(&KEY_A) && !keys.contains(&KEY_B), "{keys:?}");
+}
+
+#[test]
+fn the_workspace_shown_in_the_gap_has_the_keyboard_for_its_own_window() {
+    let (mut koema_comp, mut apps) = away_from_a_new_window("gap-workspace", 1);
+    koema_comp
+        .state
+        .poll_screen_reader(due() + Duration::from_secs(60));
+    command(&mut koema_comp, "new-workspace");
+    apps.push(koema_comp.open_app(200, 100));
+    koema_comp.state.poll_screen_reader(due());
+    assert!(!focus(&koema_comp), "away for the reader to hear of the window");
+    command(&mut koema_comp, "previous-workspace");
+    assert!(focus(&koema_comp), "at once");
+    the_keys_go_to(&mut koema_comp, &mut apps, 0);
+    command(&mut koema_comp, "next-workspace");
+    the_keys_go_to(&mut koema_comp, &mut apps, 1);
+}
+
+/// An empty one is shown: nobody has the keyboard, and the window is given it as its own comes back.
+#[test]
+fn an_empty_workspace_shown_in_the_gap_leaves_the_keyboard_with_nobody() {
+    let (mut koema_comp, mut apps) = away_from_a_new_window("gap-workspace-empty", 1);
+    command(&mut koema_comp, "new-workspace");
+    koema_comp
+        .state
+        .poll_screen_reader(due() + Duration::from_secs(60));
+    assert!(!focus(&koema_comp));
+    command(&mut koema_comp, "previous-workspace");
+    the_keys_go_to(&mut koema_comp, &mut apps, 0);
+}
+
+#[test]
+fn a_window_sent_to_another_monitor_in_the_gap_keeps_the_keyboard() {
+    let (mut koema_comp, mut apps) = away_from_a_new_window("gap-monitor", 2);
+    koema_comp.add_output((1280, 720));
+    command(&mut koema_comp, "window-to-right-monitor");
+    the_keys_go_to(&mut koema_comp, &mut apps, 1);
+}
+
+/// The window's own monitor goes, or the other one: as with no gap.
+#[test]
+fn a_monitor_unplugged_in_the_gap_leaves_the_keyboard_where_it_would_with_no_gap() {
+    for own in [false, true] {
+        for gap in [false, true] {
+            let name = format!("gap-unplugged-{own}-{gap}");
+            let (mut koema_comp, mut apps) = away_from_a_new_window(&name, 1);
+            let late = due() + Duration::from_secs(60);
+            koema_comp.state.poll_screen_reader(late);
+            let other = koema_comp.add_output((1280, 720));
+            apps.push(koema_comp.open_app(200, 100));
+            if own {
+                command(&mut koema_comp, "window-to-right-monitor");
+            }
+            koema_comp.state.poll_screen_reader(due());
+            assert!(!focus(&koema_comp), "away for the reader to hear of the window");
+            if !gap {
+                koema_comp.state.poll_screen_reader(late);
+            }
+            koema_comp.state.remove_output(&other);
+            assert!(focus(&koema_comp), "at once, own: {own}, gap: {gap}");
+            the_keys_go_to(&mut koema_comp, &mut apps, usize::from(!own));
+        }
+    }
+}
+
+/// A Painel that takes the keyboard in the gap, and closes after it, gives it back to the window,
+/// or, if that one closed behind it, to the next.
+#[test]
+fn a_panel_opened_in_the_gap_gives_the_keyboard_back_to_the_window() {
+    for closes in [false, true] {
+        let name = format!("gap-panel-{closes}");
+        let (mut koema_comp, mut apps) = away_from_a_new_window(&name, 2);
+        let mut shell = koema_comp.connect_shell();
+        let panel = open_panel(
+            &mut koema_comp,
+            &mut shell,
+            Layer::Overlay,
+            KeyboardInteractivity::OnDemand,
+        );
+        assert!(focus(&koema_comp));
+        if closes {
+            drop(apps.pop());
+            koema_comp.sync(&mut [&mut apps[0]]);
+        }
+        koema_comp
+            .state
+            .poll_screen_reader(due() + Duration::from_secs(60));
+        panel.layer.destroy();
+        panel.surface.destroy();
+        koema_comp.roundtrip(&mut shell);
+        the_keys_go_to(&mut koema_comp, &mut apps, usize::from(!closes));
+    }
+}
+
+/// The window that asks a password has the keyboard to itself: one that shows in the gap takes it at
+/// once, and no window that opens meanwhile makes a gap in it.
+#[test]
+fn a_password_window_has_no_gap() {
+    let (mut koema_comp, mut apps) = away_from_a_new_window("gap-password", 1);
+    let mut shell = koema_comp.connect_shell();
+    let exclusive = KeyboardInteractivity::Exclusive;
+    let prompt = open_panel(&mut koema_comp, &mut shell, Layer::Overlay, exclusive);
+    assert!(focus(&koema_comp));
+    apps.push(koema_comp.open_app(200, 100));
+    for wait in [0, 60] {
+        koema_comp.state.poll_screen_reader(due() + Duration::from_secs(wait));
+        assert!(focus(&koema_comp));
+        assert!(koema_comp.state.focused_window().is_none(), "still the password window's");
+    }
+    prompt.layer.destroy();
+    prompt.surface.destroy();
+    koema_comp.roundtrip(&mut shell);
+    the_keys_go_to(&mut koema_comp, &mut apps, 1);
+}
+
+/// A click on the empty desktop in the gap takes the keyboard from everybody, and it stays so.
+#[test]
+fn a_click_on_the_desktop_in_the_gap_leaves_the_keyboard_with_nobody() {
+    let (mut koema_comp, _apps) = away_from_a_new_window("gap-desktop", 2);
+    koema_comp.click(5.0, 715.0);
+    koema_comp
+        .state
+        .poll_screen_reader(due() + Duration::from_secs(60));
+    assert!(!focus(&koema_comp));
+}
+
+/// The windows of the layout draw the sizes it asks them, and the one that waits for them shows.
+fn layout_shows(koema_comp: &mut Headless, apps: &mut [App]) {
+    for app in apps {
+        let heard = app.client.events.xdg_configures.len();
+        koema_comp.roundtrip(&mut app.client);
+        if app.client.events.xdg_configures.len() > heard {
+            koema_comp.redraw_at_configured_size(app);
+        }
+    }
+}
+
+/// In a layout the window that leaves in the gap, closed or minimised, is followed by the one that
+/// takes its place, not by the one used last.
+#[test]
+fn in_a_layout_the_window_that_takes_the_place_of_the_one_that_left_has_the_keyboard() {
+    for closes in [true, false] {
+        for gap in [false, true] {
+            let name = format!("gap-place-{closes}-{gap}");
+            let (mut koema_comp, mut apps) = away_from_a_new_window(&name, 1);
+            let late = due() + Duration::from_secs(60);
+            koema_comp.state.poll_screen_reader(late);
+            command(&mut koema_comp, "toggle-tiling");
+            apps.push(koema_comp.open_app(200, 100));
+            layout_shows(&mut koema_comp, &mut apps);
+            command(&mut koema_comp, "focus-left");
+            // after the first, which has the keyboard, and before the second
+            apps.push(koema_comp.open_app(200, 100));
+            layout_shows(&mut koema_comp, &mut apps);
+            koema_comp.state.poll_screen_reader(due());
+            assert!(!focus(&koema_comp), "away for the reader to hear of the window");
+            if !gap {
+                koema_comp.state.poll_screen_reader(late);
+            }
+            if closes {
+                drop(apps.pop());
+            } else {
+                apps[2].toplevel.set_minimized();
+            }
+            koema_comp.sync(&mut apps.iter_mut().collect::<Vec<_>>());
+            assert!(focus(&koema_comp), "at once, closes: {closes}, gap: {gap}");
+            the_keys_go_to(&mut koema_comp, &mut apps, 1);
+        }
+    }
+}
+
+/// Another, hidden, is removed in the gap: the one shown is hidden and shown again.
+#[test]
+fn a_hidden_workspace_removed_in_the_gap_leaves_the_keyboard_where_it_was() {
+    let (mut koema_comp, mut apps) = away_from_a_new_window("gap-workspace-removed", 1);
+    koema_comp
+        .state
+        .poll_screen_reader(due() + Duration::from_secs(60));
+    command(&mut koema_comp, "new-workspace");
+    let answer = koema_comp::query::answer(&mut koema_comp.state, br#"{"query":"workspaces"}"#);
+    let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+    let hidden = &answer["ok"][1]["id"];
+    command(&mut koema_comp, "previous-workspace");
+    apps.push(koema_comp.open_app(200, 100));
+    koema_comp.state.poll_screen_reader(due());
+    assert!(!focus(&koema_comp), "away for the reader to hear of the window");
+    let request = format!(r#"{{"command":"remove-workspace","workspace":{hidden}}}"#);
+    let answer = koema_comp::query::answer(&mut koema_comp.state, request.as_bytes());
+    assert!(!String::from_utf8(answer).unwrap().contains("error"));
+    assert!(focus(&koema_comp), "at once");
+    the_keys_go_to(&mut koema_comp, &mut apps, 1);
+}
+
+/// In a layout a window that opens in the gap goes after the one the keyboard was taken from.
+#[test]
+fn a_window_that_opens_in_the_gap_is_tiled_as_with_no_gap() {
+    let places = |gap: bool| {
+        let (mut koema_comp, mut apps) = away_from_a_new_window(&format!("gap-tiled-{gap}"), 1);
+        let late = due() + Duration::from_secs(60);
+        koema_comp.state.poll_screen_reader(late);
+        command(&mut koema_comp, "toggle-tiling");
+        apps.push(koema_comp.open_app(200, 100));
+        layout_shows(&mut koema_comp, &mut apps);
+        command(&mut koema_comp, "focus-left");
+        apps.push(koema_comp.open_app(200, 100));
+        layout_shows(&mut koema_comp, &mut apps);
+        koema_comp.state.poll_screen_reader(due());
+        assert!(!focus(&koema_comp), "away for the reader to hear of the window");
+        if !gap {
+            koema_comp.state.poll_screen_reader(late);
+        }
+        apps.push(koema_comp.open_app(200, 100));
+        koema_comp.sync(&mut apps.iter_mut().collect::<Vec<_>>());
+        let windows = koema_comp.state.space.elements();
+        let mut places: Vec<_> = windows.map(|w| (w.number(), w.tile().unwrap())).collect();
+        places.sort_by_key(|(number, _)| *number);
+        places.into_iter().map(|(_, place)| place).collect::<Vec<_>>()
+    };
+    let with_none = places(false);
+    assert_eq!(with_none.len(), 4);
+    assert_eq!(places(true), with_none);
+}
+
+/// With `focus_follows_mouse` the pointer takes no focus from a window with a menu open; in the gap
+/// neither.
+#[test]
+fn the_pointer_that_leaves_in_the_gap_a_window_with_a_menu_open_takes_no_focus() {
+    let (mut koema_comp, mut apps) = away_from_a_new_window("gap-hover", 1);
+    let late = due() + Duration::from_secs(60);
+    koema_comp.state.poll_screen_reader(late);
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screen-reader-gap-hover");
+    let text = "[tiling]\nfocus_follows_mouse = true\n";
+    std::fs::write(dir.join("koema-comp.toml"), text).unwrap();
+    koema_comp.state.load_config(&dir);
+    command(&mut koema_comp, "toggle-tiling");
+    apps.push(koema_comp.open_app(200, 100));
+    // drawn at the size of its place, both are then shown in theirs
+    koema_comp.sync(&mut [&mut apps[0]]);
+    koema_comp.redraw(&mut apps[0], 620, 660);
+    let mut middles: Vec<_> = koema_comp
+        .state
+        .space
+        .elements()
+        .map(|w| (w.number(), w.tile().unwrap().to_f64()))
+        .collect();
+    middles.sort_by_key(|(number, _)| *number);
+    let point_at = |koema_comp: &mut Headless, index: usize| {
+        let tile = middles[index].1;
+        let middle = tile.loc + tile.size.downscale(2.0).to_point();
+        koema_comp.state.pointer_moved_by_user(middle, time());
+    };
+    point_at(&mut koema_comp, 1);
+
+    let app = &mut apps[1];
+    let compositor: wl_compositor::WlCompositor = app.client.bind(6);
+    let wm_base: xdg_wm_base::XdgWmBase = app.client.bind(6);
+    let positioner = wm_base.create_positioner(&app.client.qh, ());
+    positioner.set_size(100, 50);
+    positioner.set_anchor_rect(0, 0, 1, 1);
+    let surface = compositor.create_surface(&app.client.qh, ());
+    let xdg_surface = wm_base.get_xdg_surface(&surface, &app.client.qh, ());
+    let _menu = xdg_surface.get_popup(Some(&app.xdg_surface), &positioner, &app.client.qh, ());
+    surface.commit();
+    koema_comp.roundtrip(&mut app.client);
+
+    koema_comp.state.poll_screen_reader(due());
+    assert!(!focus(&koema_comp), "away for the reader to hear of the window");
+    point_at(&mut koema_comp, 0);
+    the_keys_go_to(&mut koema_comp, &mut apps, 1);
+}
+
+/// Before any key or the timer: a click would count as one with Shift.
+#[test]
+fn a_modifier_let_go_in_the_gap_is_up_at_once_for_the_next_window() {
+    let (mut koema_comp, mut apps) = away_from_a_new_window("gap-modifier", 2);
+    koema_comp.state.key(SHIFT, KeyState::Released, time());
+    minimise(&mut koema_comp);
+    let [next, hidden] = &mut apps[..] else {
+        unreachable!()
+    };
+    koema_comp.sync(&mut [next, hidden]);
+    assert!(next.client.events.keyboard_focus.is_some());
+    assert_eq!(next.client.events.modifiers_held, 0);
+}
+
+/// Each way a window leaves the sight or the front in Tiling: who has the keyboard afterwards is
+/// who would have it with no gap.
+#[test]
+fn whatever_is_asked_in_the_gap_the_keyboard_goes_where_it_would_with_no_gap() {
+    let who = |asked: &str, gap: bool| {
+        let (mut koema_comp, mut apps) = away_from_a_new_window(&format!("gap-{asked}-{gap}"), 1);
+        let late = due() + Duration::from_secs(60);
+        koema_comp.state.poll_screen_reader(late);
+        command(&mut koema_comp, "new-workspace");
+        command(&mut koema_comp, "previous-workspace");
+        command(&mut koema_comp, "toggle-tiling");
+        apps.push(koema_comp.open_app(200, 100));
+        layout_shows(&mut koema_comp, &mut apps);
+        command(&mut koema_comp, "focus-left");
+        apps.push(koema_comp.open_app(200, 100));
+        layout_shows(&mut koema_comp, &mut apps);
+        koema_comp.state.poll_screen_reader(due());
+        assert!(!focus(&koema_comp), "away for the reader to hear of the window");
+        if !gap {
+            koema_comp.state.poll_screen_reader(late);
+        }
+        match asked {
+            "fullscreen" => apps[2].toplevel.set_fullscreen(None),
+            "another-fullscreen" => apps[0].toplevel.set_fullscreen(None),
+            asked => command(&mut koema_comp, asked),
+        }
+        koema_comp.sync(&mut apps.iter_mut().collect::<Vec<_>>());
+        koema_comp.state.poll_screen_reader(late);
+        apps.iter_mut().for_each(|app| app.client.events.keys.clear());
+        koema_comp.type_key(KEY_B);
+        koema_comp.sync(&mut apps.iter_mut().collect::<Vec<_>>());
+        let keys = apps.iter().map(|app| app.client.events.keys.clone());
+        (
+            keys.collect::<Vec<_>>(),
+            koema_comp.state.focused_window().is_some(),
+        )
+    };
+    for asked in [
+        "send-window-to-next-workspace",
+        "move-window-to-next-workspace",
+        "stack-left",
+        "stack-right",
+        "stack-all",
+        "toggle-monocle",
+        "focus-right",
+        "toggle-floating",
+        "fullscreen",
+        "another-fullscreen",
+    ] {
+        assert_eq!(who(asked, true), who(asked, false), "{asked}");
+    }
+}
+
+/// Locked in the gap, whatever else happened in it, the lock surface has the keyboard, and the
+/// unlock gives it to the window that is on screen.
+#[test]
+fn the_lock_screen_has_the_keyboard_when_the_lock_comes_in_the_gap() {
+    for minimised in [false, true] {
+        let name = format!("gap-lock-{minimised}");
+        let (mut koema_comp, mut apps) = away_from_a_new_window(&name, 2);
+        if minimised {
+            minimise(&mut koema_comp);
+        }
+        let mut screen = koema_comp.lock_session();
+        render(
+            &mut koema_comp,
+            &mut koema_comp::render::BackgroundEffects::default(),
+            &mut software_renderer(),
+        );
+        koema_comp.state.key(SHIFT, KeyState::Released, time());
+        for app in &mut apps {
+            koema_comp.sync(&mut [app]);
+            app.client.events.keys.clear();
+        }
+        screen.client.events.keys.clear();
+        koema_comp.type_key(KEY_A);
+        koema_comp.state.poll_screen_reader(due());
+        koema_comp
+            .state
+            .poll_screen_reader(due() + Duration::from_secs(60));
+        koema_comp.type_key(KEY_A);
+        koema_comp.roundtrip(&mut screen.client);
+        assert_eq!(screen.client.events.keys, [KEY_A, KEY_A]);
+        for app in &mut apps {
+            koema_comp.sync(&mut [app]);
+            assert!(app.client.events.keys.is_empty(), "minimised: {minimised}");
+        }
+        screen.lock.unlock_and_destroy();
+        koema_comp.roundtrip(&mut screen.client);
+        the_keys_go_to(&mut koema_comp, &mut apps, usize::from(!minimised));
+    }
 }

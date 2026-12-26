@@ -9,14 +9,9 @@
 //! bus. Those variables, and the build that reads them (`test-server`), are the only way in.
 use super::*;
 
-#[path = "../../../koema-shell/tests/executable_file/mod.rs"]
-mod executable_file;
-
 use serde_json::{Value, json};
 
-#[path = "../../../koema-appimage/tests/common/server.rs"]
-mod server;
-use server::{Resp, Server};
+use aur::aurcommon::server::{Resp, Server};
 
 use koema_appimage::{Forge, Info, Origin, Placement, Provenance, Store};
 
@@ -467,7 +462,7 @@ fn the_appimages_section_shows_each_origem_says_the_limits_and_updates_with_a_wa
 fn atualizar_tudo_goes_in_order_and_a_failure_does_not_stop_the_others() {
     let mut world = None;
     let (mut koema_comp, mut painel, config, seen, fake) = open_updates_with("fontes-tudo", Some(two_updates()), |runtime_dir| {
-        store_toml(runtime_dir, &format!("{FLATPAK_ON}{}", &APPIMAGE_ON.replace("[sources]\n", "")));
+        store_toml(runtime_dir, &format!("{FLATPAK_ON}{}", APPIMAGE_ON.replace("[sources]\n", "")));
         let flatpak = Flatpak::new(runtime_dir);
         flatpak_world(&flatpak);
         flatpak.plan("plan-all.json", vec![operation(CALM, "app", "update", "a1", 10_000_000, "", "")]);
@@ -618,3 +613,4 @@ fn pictures_of_the_fontes_calm_and_failed() {
 }
 
 mod aur;
+pub mod suspension;

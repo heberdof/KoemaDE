@@ -51,8 +51,30 @@ pub(super) struct Rig {
 
 impl Rig {
     pub(super) fn new(name: &str, monitors: &[(i32, i32)]) -> Self {
+        Self::new_in(name, monitors, "pt")
+    }
+
+    /// The same, with the Shell in `language` (`en`, `es`; Portuguese otherwise).
+    fn new_in(name: &str, monitors: &[(i32, i32)], language: &str) -> Self {
         let runtime_dir = runtime_dir(name);
         pin(&runtime_dir, &[]);
+        if language != "pt" {
+            let mo = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("captura-mo");
+            let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/po.sh");
+            assert!(
+                std::process::Command::new(script)
+                    .arg("mo")
+                    .arg(&mo)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            std::fs::write(
+                runtime_dir.join("language"),
+                format!("{language}\n{}\n", mo.display()),
+            )
+            .unwrap();
+        }
         let root = runtime_dir.join("captura");
         std::fs::create_dir_all(&root).unwrap();
         let program = root.join("encoder.sh");
@@ -613,7 +635,24 @@ fn the_end_of_a_recording_is_told_by_how_it_ended_and_only_once_the_session_is_u
     assert_eq!(rig.files("videos").len(), 1);
     drop(rig);
 
-    // the encoder fails: not saved
+    // the disk is nearly full already: nothing starts, and the aviso says so
+    let mut rig = Rig::new("captura-aviso-sem-espaco", &[(1280, 720)]);
+    rig.koema_comp.state.recording.free_space = Box::new(|_| Some(0));
+    rig.point_at(0);
+    rig.open_the_bar();
+    rig.press("toggle button", "Vídeo");
+    rig.press("toggle button", "Tela inteira");
+    rig.until("the aviso of the recording not started", |_, screen| {
+        let aviso = screen.window("Koema Shell: Gravação não iniciada");
+        aviso
+            .says("O disco está quase cheio. Libere espaço para gravar a tela.")
+            .then_some(())
+    });
+    assert!(recording_sign(&rig.read()).is_none());
+    assert!(rig.files("videos").is_empty());
+    drop(rig);
+
+    // the encoder fails before the first frame: no recording ever began
     let mut rig = Rig::new("captura-aviso-falha", &[(1280, 720)]);
     std::fs::write(rig.root.join("fail"), "").unwrap();
     rig.point_at(0);
@@ -621,7 +660,7 @@ fn the_end_of_a_recording_is_told_by_how_it_ended_and_only_once_the_session_is_u
     rig.press("toggle button", "Vídeo");
     rig.press("toggle button", "Tela inteira");
     rig.until("the aviso of the failure", |_, screen| {
-        let aviso = screen.window("Koema Shell: Gravação não salva");
+        let aviso = screen.window("Koema Shell: Gravação não iniciada");
         aviso.says("Não foi possível gravar a tela.").then_some(())
     });
     assert!(recording_sign(&rig.read()).is_none());
@@ -653,7 +692,59 @@ fn the_end_of_a_recording_is_told_by_how_it_ended_and_only_once_the_session_is_u
     }
     // the person is back: now the aviso says the recording was saved
     window.unlock_session(lock, &mut rig.koema_comp, &mut rig.shell);
-    rig.until("the aviso of the recording the lock ended, after the unlock", |_, screen| {
-        (!screen.window("Koema Shell: Gravação salva").nodes().is_empty()).then_some(())
-    });
+    rig.until(
+        "the aviso of the recording the lock ended, after the unlock",
+        |_, screen| (!screen.window("Koema Shell: Gravação salva").nodes().is_empty()).then_some(()),
+    );
+}
+
+/// Pictures of the aviso of a recording refused with the disk nearly full, in both Temas and the three
+/// languages: `gravacao-recusada-<tema>-<language>`. Run with the folder for the PNGs in `KOEMA_PICTURES`.
+#[test]
+#[ignore]
+fn pictures_of_a_recording_refused_for_lack_of_space() {
+    let Some(mut camera) = camera::Camera::new() else {
+        return;
+    };
+    for (tema, scheme, image) in [
+        ("claro", "light", "koema-plumagem-claro-3840x2160.png"),
+        ("escuro", "dark", "koema-plumagem-escuro-3840x2160.png"),
+    ] {
+        for (language, title) in [
+            ("pt", "Gravação não iniciada"),
+            ("en", "Recording not started"),
+            ("es", "La grabación no empezó"),
+        ] {
+            let mut rig = Rig::new_in(
+                &format!("fotos-recusa-{tema}-{language}"),
+                &[(1280, 720)],
+                language,
+            );
+            super::pictures::choose_scheme(&rig.config, scheme);
+            let image = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("wallpapers")
+                .join(image);
+            std::fs::write(
+                rig.config.join("appearance.toml"),
+                format!("[wallpaper]\nimage = \"{}\"\n", image.display()),
+            )
+            .unwrap();
+            rig.koema_comp.state.load_config(&rig.config);
+            rig.frames(1500);
+            rig.koema_comp.state.recording.free_space = Box::new(|_| Some(0));
+            let output = rig.outputs[0].clone();
+            let sound = koema_comp::recording::Sound::default();
+            rig.koema_comp.state.start_recording(&output, None, sound, 30);
+            let window = format!("Koema Shell: {title}");
+            rig.until("the aviso", |_, screen| {
+                (!screen.window(&window).nodes().is_empty()).then_some(())
+            });
+            rig.frames(900);
+            camera.take(
+                &mut rig.koema_comp.state,
+                &output,
+                &format!("gravacao-recusada-{tema}-{language}"),
+            );
+        }
+    }
 }

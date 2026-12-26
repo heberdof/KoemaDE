@@ -1,8 +1,9 @@
-//! The session lock: a lock screen asks for it (`ext-session-lock-v1`), and from then until that
-//! lock screen unlocks, only its surfaces are shown and get the keyboard and the pointer, one a
+//! The session lock: a lock screen asks for it (`ext-session-lock-v1`), or the computer is about to
+//! sleep, with no lock screen there yet; from then until a lock screen unlocks, only its surfaces
+//! are shown and get the keyboard and the pointer, one a
 //! monitor, over black. Koema Comp keeps whether the session is locked itself: Smithay does not say,
 //! nor tell when a lock screen dies. A dead lock screen leaves the session locked and black, and
-//! only then may another take over.
+//! only then may another take over: [`crate::locker`] starts it.
 //!
 //! Only the lock screen Koema Comp started itself (see [`crate::locker`]) is offered the protocol: it
 //! is known by the connection Koema Comp handed it, not by a path or a name.
@@ -29,7 +30,7 @@ use smithay::{
         calloop::timer::{TimeoutAction, Timer},
         wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1,
         wayland_server::{
-            DisplayHandle, Resource,
+            DisplayHandle,
             protocol::{wl_output::WlOutput, wl_surface::WlSurface},
         },
     },
@@ -37,7 +38,7 @@ use smithay::{
     wayland::session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker},
 };
 
-use crate::{State, focus::KeyboardFocusTarget, pointer_focus::PointerFocusTarget, render::OutputElement};
+use crate::{State, focus::{By, KeyboardFocusTarget}, pointer_focus::PointerFocusTarget, render::OutputElement};
 
 /// How long a lock screen waits for `locked` at most, when a monitor draws no locked frame: the
 /// system gives 5 s before it suspends.
@@ -45,8 +46,11 @@ const LOCKED_WITHIN: Duration = Duration::from_secs(1);
 
 pub(crate) struct Lock {
     manager: SessionLockManagerState,
-    /// From a lock screen's request until its unlock, whether that lock screen lives or not.
+    /// From a lock screen's request, or a sleep, until the unlock, whether that lock screen lives or
+    /// not.
     locked: bool,
+    /// From the start of the lock screen until it locks, or ends without locking.
+    pub(crate) asked: bool,
     /// A lock screen was told `locked` since the session was last unlocked.
     pub(crate) confirmed: bool,
     /// The lock of the lock screen that asked last; another may take over only once it is dead.
@@ -54,6 +58,10 @@ pub(crate) struct Lock {
     /// Between a request and its `locked`: the monitors that drew a locked frame since.
     pending: Option<(SessionLocker, Vec<Output>)>,
     surfaces: Vec<(Output, LockSurface)>,
+    /// The monitors that show a locked frame, since the session was locked.
+    black: Vec<Output>,
+    /// A locked frame was drawn again after an error of the card, since the session was locked.
+    drawn_again: bool,
     /// Who gets the keyboard at the unlock: who had it, or who was last given it meanwhile.
     focus_after: Option<KeyboardFocusTarget>,
     /// Every monitor went since the lock, and that window's is not back.
@@ -66,6 +74,8 @@ pub(crate) struct Lock {
     /// [`State::set_lock_request`]).
     pub(crate) ask: Option<Box<dyn FnMut()>>,
     pub(crate) locker: crate::locker::Locker,
+    /// Says that a lock asked for did not happen; none out of the real session.
+    pub(crate) notice: Option<crate::lock_notice::LockNotice>,
 }
 
 impl Lock {
@@ -77,16 +87,20 @@ impl Lock {
                     .is_some_and(|data| data.is_locker)
             }),
             locked: false,
+            asked: false,
             confirmed: false,
             object: None,
             pending: None,
             surfaces: Vec::new(),
+            black: Vec::new(),
+            drawn_again: false,
             focus_after: None,
             all_went: false,
             backdrop: Id::new(),
             requests: 0,
             ask: None,
             locker: Default::default(),
+            notice: None,
         }
     }
 }
@@ -98,11 +112,16 @@ impl State {
     }
 
     /// Gives the keyboard to `target`; with the session locked it stays with the lock screen,
-    /// and `target` gets it at the unlock.
+    /// and `target` gets it at the unlock. While a layer surface has it to itself (see
+    /// [`exclusive_layer`](Self::exclusive_layer)) it stays there, and `target` gets it after.
     pub(crate) fn set_keyboard_focus(&mut self, target: Option<KeyboardFocusTarget>, serial: Serial) {
         if self.lock.locked {
             self.lock.focus_after = target;
         } else {
+            let target = self.unless_exclusive(target);
+            if target.is_none() {
+                self.keyboard_taken_during_nudge();
+            }
             self.keyboard().set_focus(self, target, serial);
         }
         self.sync_pointer_constraint();
@@ -120,8 +139,24 @@ impl State {
         self.lock.ask = ask;
     }
 
-    /// At a lock screen's request, before anything of it is drawn: nothing of the session is
-    /// shown or hears the user from here on.
+    /// The computer is about to sleep: the session is locked and black now, and its lock screen comes
+    /// when it can.
+    pub(crate) fn lock_for_the_sleep(&mut self) {
+        if !self.lock.locked {
+            self.hide_the_session();
+        }
+        self.redraw_queued = true;
+    }
+
+    /// Whether every monitor, those that mirror another too, shows a locked frame; one that is off shows
+    /// nothing.
+    pub(crate) fn every_monitor_is_black(&self) -> bool {
+        let mut lit = self.space.outputs().chain(&self.mirrors);
+        self.monitors_off || lit.all(|output| self.lock.black.contains(output))
+    }
+
+    /// At a lock screen's request, or at a sleep: nothing of the session is shown or hears the user
+    /// from here on.
     fn hide_the_session(&mut self) {
         // while the reader has the keyboard away from a window: it is given back now, with the keys
         // from before the lock, and not later over it
@@ -141,7 +176,15 @@ impl State {
         self.end_grab();
         keyboard.unset_grab(self);
         self.super_tap = None;
+        // from here on the reader hears no key, and none is kept for it
+        self.reader_keys.release();
         self.lock.locked = true;
+        self.lock.black.clear();
+        self.lock.drawn_again = false;
+        self.lock.asked = false;
+        if let Some(notice) = &self.lock.notice {
+            notice.forget();
+        }
         keyboard.set_focus(self, None, SERIAL_COUNTER.next_serial());
         // not an app's pointer image
         self.cursor.set_status(CursorImageStatus::default_named());
@@ -172,22 +215,30 @@ impl State {
 
     /// Tells the lock screen waiting for it that the session is locked.
     fn confirm_lock(&mut self) {
+        // one that died since it asked would let the computer sleep with nobody to unlock it
+        if !self.lock_screen_lives() {
+            return;
+        }
         let Some((locker, _)) = self.lock.pending.take() else {
             return;
         };
         locker.lock();
         self.lock.confirmed = true;
         // a sleep waits for this, to go to sleep locked
-        self.release_sleep_inhibitor();
+        self.release_sleep_when_locked();
         self.set_locked_hint(true);
         // the lock screen has the keyboard and no key reached it yet
         self.screen_reader_keys = false;
         self.nudge_screen_reader();
     }
 
-    /// A frame of `output` was drawn or found unchanged: with the session locked it shows
-    /// nothing of it. Once every monitor has one, the lock screen is told `locked`.
-    pub(crate) fn locked_frame_checked(&mut self, output: &Output) {
+    /// `output` shows the last frame drawn for it: with the session locked, nothing of it. Once every
+    /// monitor does, the lock screen is told `locked`.
+    pub(crate) fn locked_frame_shown(&mut self, output: &Output) {
+        if self.lock.locked && !self.lock.black.contains(output) {
+            self.lock.black.push(output.clone());
+            self.release_sleep_when_locked();
+        }
         let Some((_, shown)) = &mut self.lock.pending else {
             return;
         };
@@ -196,6 +247,14 @@ impl State {
         }
         if self.space.outputs().all(|o| shown.contains(o)) {
             self.confirm_lock();
+        }
+    }
+
+    /// The card gave an error and the locked frame on its way may not have come: a new one is drawn, once
+    /// in each lock, or errors in a row would draw without end.
+    pub fn locked_frame_lost(&mut self) {
+        if self.lock.locked && !std::mem::replace(&mut self.lock.drawn_again, true) {
+            self.redraw_queued = true;
         }
     }
 
@@ -291,13 +350,16 @@ impl SessionLockHandler for State {
     fn lock(&mut self, locker: SessionLocker) {
         // dropped, the request is told `finished`: a live lock screen is not taken over, or any
         // app could lock over it and then unlock
-        if self.lock.object.as_ref().is_some_and(|held| held.is_alive()) {
+        if self.lock_screen_lives() {
             return;
         }
         if !self.lock.locked {
             self.hide_the_session();
         }
         self.lock.object = Some(locker.ext_session_lock().clone());
+        self.lock.locker.had_the_lock = true;
+        // what a dead lock screen before this one drew does not count for it
+        self.lock.confirmed = false;
         self.lock.surfaces.clear();
         self.lock.pending = Some((locker, Vec::new()));
         self.lock.requests += 1;
@@ -330,7 +392,7 @@ impl SessionLockHandler for State {
         let serial = SERIAL_COUNTER.next_serial();
         match lock.focus_after.take() {
             Some(KeyboardFocusTarget::Window(window)) => self.focus_or_front(Some(window)),
-            None => self.focus_window(None, serial),
+            None => self.focus_window(None, serial, By::Itself),
             Some(KeyboardFocusTarget::Surface(surface)) => {
                 let layer = self.layer_for(&surface).map(|(_, layer)| layer);
                 let shown = |l: &LayerSurface| Self::layer_showing(l) && l.can_receive_keyboard_focus();
@@ -344,10 +406,7 @@ impl SessionLockHandler for State {
                         self.focus_or_front(window);
                     }
                     // a menu has it even from a bar that asks for none
-                    _ => {
-                        let target = KeyboardFocusTarget::Surface(surface);
-                        self.keyboard().set_focus(self, Some(target), serial);
-                    }
+                    _ => self.set_keyboard_focus(Some(KeyboardFocusTarget::Surface(surface)), serial),
                 }
             }
         }

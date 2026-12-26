@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use gettextrs::{dgettext, gettext, ngettext};
+use gettextrs::{gettext, ngettext};
 
 use crate::notifications::cut;
 
@@ -127,11 +127,18 @@ pub fn in_koema(desktops: Option<&str>) -> bool {
     desktops.is_some_and(|desktops| desktops.split(':').any(|desktop| desktop == "Koema"))
 }
 
-/// `text` from outside as one line of plain text: control characters become spaces, the ends
-/// are trimmed, and it is cut to `most` letters.
-fn plain(text: &str, most: usize) -> String {
+/// `text` from outside as one line of plain text: control characters and line ends become spaces,
+/// the marks that turn a text round go, the ends are trimmed, and it is cut to `most` letters.
+pub(crate) fn plain(text: &str, most: usize) -> String {
+    // turned round, it could read as a sentence of the window's own
+    let turns = |letter: &char| matches!(letter, '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
     let line: String = (text.chars())
-        .map(|letter| if letter.is_control() { ' ' } else { letter })
+        .filter(|letter| !turns(letter))
+        .map(|letter| match letter {
+            '\u{2028}' | '\u{2029}' => ' ',
+            _ if letter.is_control() => ' ',
+            _ => letter,
+        })
         .collect();
     cut(line.trim(), most)
 }
@@ -171,7 +178,7 @@ pub fn pam_text(text: &str) -> String {
         )
         .replace("{n}", &count.to_string())
     } else {
-        dgettext("Linux-PAM", text)
+        koema_config::language::text_of("Linux-PAM", text)
     };
     plain(&shown, MAX_PAM)
 }
@@ -275,5 +282,25 @@ mod tests {
         assert_eq!(account_in(passwd, 1000).shown(), "Ana Souza (ana)");
         assert_eq!(account_in(passwd, 0).shown(), "root");
         assert_eq!(account_in(passwd, 7).shown(), "#7");
+    }
+
+    #[test]
+    fn a_text_from_outside_is_one_line() {
+        assert_eq!(plain(" um\u{2028}dois\u{2029}três\nquatro\t", 80), "um dois três quatro");
+    }
+
+    #[test]
+    fn a_text_from_outside_is_not_turned_round() {
+        let marks =
+            "\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}\u{200E}\u{200F}\u{61C}";
+        for mark in marks.chars() {
+            assert_eq!(
+                plain(&format!("{mark}um{mark}dois{mark}"), 80),
+                "umdois",
+                "{mark:?}"
+            );
+        }
+        // they neither count as letters nor hide a space at the ends
+        assert_eq!(plain("\u{202E} \u{202E}um", 2), "um");
     }
 }

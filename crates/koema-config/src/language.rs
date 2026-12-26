@@ -3,7 +3,7 @@
 //! catalogues, so the one thing to decide is what a system language with no catalogue (French,
 //! say) shows: English, not the msgids.
 
-use gettextrs::{bind_textdomain_codeset, bindtextdomain, textdomain};
+use gettextrs::{bind_textdomain_codeset, bindtextdomain, dgettext, textdomain};
 
 /// The `LANGUAGE` the programs need, given the environment, or `None` to leave it as it is.
 ///
@@ -61,6 +61,17 @@ pub fn fallback_to_english(
 pub unsafe fn init(domain: &str, dir: &str) {
     // `KOEMA_LOCALE_DIR`: where the tests (and a manual run) keep catalogues that are not installed
     let dir = std::env::var("KOEMA_LOCALE_DIR").unwrap_or_else(|_| dir.to_owned());
+    // SAFETY: the caller's promise is the same
+    unsafe { init_installed(domain, &dir) }
+}
+
+/// [`init`] for a program that runs as root: the catalogues are the ones in `dir`, whatever the
+/// environment says.
+///
+/// # Safety
+///
+/// As [`init`].
+pub unsafe fn init_installed(domain: &str, dir: &str) {
     let var = |name| std::env::var(name).ok();
     let (language, all, messages, lang) = (var("LANGUAGE"), var("LC_ALL"), var("LC_MESSAGES"), var("LANG"));
     let english = fallback_to_english(
@@ -73,9 +84,16 @@ pub unsafe fn init(domain: &str, dir: &str) {
         // SAFETY: the caller promised that no other thread exists.
         unsafe { std::env::set_var("LANGUAGE", english) };
     }
-    let _ = bindtextdomain(domain, dir.as_str());
+    let _ = bindtextdomain(domain, dir);
     let _ = bind_textdomain_codeset(domain, "UTF-8");
     let _ = textdomain(domain);
+}
+
+/// `text` as `domain`, the catalogue of a program that is not of Koema, has it, or `text` itself.
+pub fn text_of(domain: &str, text: &str) -> String {
+    // else it comes in the charset of the session's locale, and gettextrs panics if not in UTF-8
+    let _ = bind_textdomain_codeset(domain, "UTF-8");
+    dgettext(domain, text)
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ use koema_config::koema_comp::{MonitorId, TilingLayout};
 
 use crate::{
     arrangement::monitor_id,
-    focus::KeyboardFocusTarget,
+    focus::{By, KeyboardFocusTarget},
     state::{State, brought_into_view, inside, rescaled, whole_inside},
     tiling::{Area, front_in_sight},
     window::WindowElement,
@@ -270,6 +270,43 @@ pub(crate) fn floats(window: &WindowElement) -> bool {
 }
 
 impl Workspace {
+    /// `window` closed: "mostrar a área de trabalho" brings the others back without it, another of its
+    /// Pilha in its place. Before it leaves its Pilha.
+    fn forget_shown_desktop(&mut self, window: &WindowElement) {
+        let Some(mut shown) = self.shown_desktop.take() else {
+            return;
+        };
+        shown.windows.retain(|w| w != window);
+        if shown.windows.is_empty() {
+            return;
+        }
+        shown.minimized.retain(|w| w != window);
+        shown.monocle.take_if(|w| w == window);
+        // one the user had minimised stays so, and one maximised or in tela cheia takes no piece
+        let takes_piece =
+            |w: &&WindowElement| shown.windows.contains(w) && !w.is_maximized() && !w.is_fullscreen();
+        let mut next = None;
+        if let Some(at) = shown.tiled.iter().position(|w| w == window) {
+            next = self.shown_instead_of(window, |w| takes_piece(&w));
+            // with none to take the piece, the Pilha keeps its place all the same
+            if let Some(instead) = next.clone().or_else(|| self.shown_instead_of(window, |_| true)) {
+                shown.tiled[at] = instead;
+            }
+            if next.is_none() && !window.is_maximized() && !window.is_fullscreen() {
+                let (before, after) = (&shown.tiled[..at], &shown.tiled[at + 1..]);
+                next = (after.iter().find(takes_piece))
+                    .or_else(|| before.iter().rev().find(takes_piece))
+                    .cloned();
+            }
+        }
+        // where it goes when one in sight closes (see `State::tile_taking_place_of`); none, the front one
+        if shown.focus.as_ref() == Some(window) {
+            shown.focus = next;
+        }
+        shown.tiled.retain(|w| w != window);
+        self.shown_desktop = Some(shown);
+    }
+
     fn is_from(&self, monitor: &MonitorId) -> bool {
         self.homes.iter().any(|home| &home.monitor == monitor)
     }
@@ -438,12 +475,12 @@ impl State {
 
     /// Creates an Área de Trabalho on `output` after the one it shows, and shows it.
     pub(crate) fn new_workspace_on(&mut self, output: &Output, time: InputTime) {
-        self.hide_workspace(output);
+        self.hide_workspace(output, By::User);
         let workspaces = self.workspaces.get_mut(output).unwrap();
         let from = workspaces.visible;
         workspaces.visible += 1;
         workspaces.list.insert(workspaces.visible, Workspace::default());
-        self.show_workspace(output, time);
+        self.show_workspace(output, time, By::User);
         self.workspace_slides(output, from, from + 1, &[]);
     }
 
@@ -454,19 +491,19 @@ impl State {
             return;
         };
         if let Some(to) = self.neighbour(&output, step) {
-            self.show_workspace_at(&output, to, time);
+            self.show_workspace_at(&output, to, time, By::User);
         }
     }
 
     /// Shows `output`'s Área de Trabalho at `index`, which must exist.
-    pub(crate) fn show_workspace_at(&mut self, output: &Output, index: usize, time: InputTime) {
+    pub(crate) fn show_workspace_at(&mut self, output: &Output, index: usize, time: InputTime, by: By) {
         let from = self.workspaces[output].visible;
         if from == index {
             return;
         }
-        self.hide_workspace(output);
+        self.hide_workspace(output, by);
         self.workspaces.get_mut(output).unwrap().visible = index;
-        self.show_workspace(output, time);
+        self.show_workspace(output, time, by);
         self.workspace_slides(output, from, index, &[]);
     }
 
@@ -493,10 +530,10 @@ impl State {
             } else if !self.is_shown(&to) {
                 self.workspaces.get_mut(&to.0).unwrap().list[index].active = Some(window.clone());
             } else if follow {
-                self.activate_window(window);
+                self.activate_window(window, By::User);
             }
             if follow {
-                self.show_workspace_at(&to.0, index, time);
+                self.show_workspace_at(&to.0, index, time, By::User);
             }
             return;
         }
@@ -525,7 +562,7 @@ impl State {
             self.put_in_workspace(member, &output, to, after.clone());
         }
         let focused = self.focused_window();
-        self.hide_workspace(&output);
+        self.hide_workspace(&output, By::User);
         let workspaces = self.workspaces.get_mut(&output).unwrap();
         let from = &mut workspaces.list[workspaces.visible];
         let (moved, stay): (Vec<_>, _) = from.hidden.drain(..).partition(|(w, _)| family.contains(w));
@@ -543,7 +580,7 @@ impl State {
         if follow {
             workspaces.visible = to;
         }
-        self.show_workspace(&output, time);
+        self.show_workspace(&output, time, By::User);
         if follow {
             self.workspace_slides(&output, shown, to, &family);
         }
@@ -695,11 +732,11 @@ impl State {
         let into = index.saturating_sub(1);
         // only windows going to or leaving the screen need it hidden and shown again
         let on_screen = index == shown || into == visible;
-        let focused = self.keyboard().current_focus();
+        let focused = self.keyboard_focus();
         // the Áreas move in the list: whatever slides stops
         self.slides.remove(output);
         if on_screen {
-            self.hide_workspace(output);
+            self.hide_workspace(output, By::Itself);
         }
         let workspaces = self.workspaces.get_mut(output).unwrap();
         let mut removed = workspaces.list.remove(index);
@@ -737,12 +774,12 @@ impl State {
             }
         }
         if on_screen {
-            self.show_workspace(output, time);
+            self.show_workspace(output, time, By::Itself);
             if index != shown {
                 // a Painel keeps it too
                 let serial = SERIAL_COUNTER.next_serial();
                 match focused.filter(|f| f.alive()) {
-                    Some(KeyboardFocusTarget::Window(window)) => self.focus_window(Some(window), serial),
+                    Some(KeyboardFocusTarget::Window(window)) => self.focus_window(Some(window), serial, By::Itself),
                     other => self.set_keyboard_focus(other, serial),
                 }
             }
@@ -754,7 +791,7 @@ impl State {
     /// must still be in the space.
     pub(crate) fn move_workspaces_away(&mut self, output: &Output) {
         self.slides.remove(output);
-        self.hide_workspace(output);
+        self.hide_workspace(output, By::Itself);
         let from = self.space.output_geometry(output).unwrap().size;
         let monitor = monitor_id(output);
         let Workspaces { mut list, visible } = self.workspaces.remove(output).unwrap();
@@ -791,7 +828,7 @@ impl State {
             self.slides.remove(&host);
             if shown_leaves {
                 self.end_grab();
-                self.hide_workspace(&host);
+                self.hide_workspace(&host, By::Itself);
             }
             let size = self.space.output_geometry(&host).unwrap().size;
             let workspaces = self.workspaces.get_mut(&host).unwrap();
@@ -808,7 +845,7 @@ impl State {
             workspaces.visible = (workspaces.visible - before).min(workspaces.list.len() - 1);
             coming.extend(leaving.into_iter().map(|w| (w, size)));
             if shown_leaves {
-                self.show_workspace(&host, time);
+                self.show_workspace(&host, time, By::Itself);
             }
         }
         if coming.is_empty() {
@@ -844,7 +881,7 @@ impl State {
             .collect();
         self.workspaces
             .insert(output.clone(), Workspaces { list, visible });
-        self.show_workspace(output, time);
+        self.show_workspace(output, time, By::Itself);
     }
 
     /// `window`, in sight on `output`, was moved by a change of that monitor, not by the user,
@@ -978,11 +1015,13 @@ impl State {
     /// unfocused. Its active one is the one in use, or its front one while that is on another
     /// monitor; with none in use, as after a click on the empty desktop, it has none. `output`
     /// must still be in the space.
-    pub(crate) fn hide_workspace(&mut self, output: &Output) {
+    pub(crate) fn hide_workspace(&mut self, output: &Output, by: By) {
         let in_use = self.window_in_use();
         let front = self.front_window_on(output);
+        // one still to draw is what the user finds there, with no other in use
+        let waiting = self.waiting_on(output, None);
         // deactivated while still in the space, so they are told
-        self.focus_window(None, SERIAL_COUNTER.next_serial());
+        self.focus_window(None, SERIAL_COUNTER.next_serial(), by);
         let origin = self.space.output_geometry(output).unwrap().loc;
         let windows: Vec<_> = self
             .space
@@ -996,13 +1035,17 @@ impl State {
         let workspaces = self.workspaces.get_mut(output).unwrap();
         let workspace = &mut workspaces.list[workspaces.visible];
         let here = |window: &WindowElement| windows.iter().any(|(w, _)| w == window);
-        workspace.active = in_use.and_then(|w| if here(&w) { Some(w) } else { front });
+        workspace.active = match in_use {
+            Some(used) if here(&used) => Some(used),
+            Some(_) => front.or(waiting),
+            None => waiting,
+        };
         workspace.hidden = windows;
     }
 
     /// Maps the windows of `output`'s visible Área de Trabalho back as they were and focuses
     /// its active one, or none.
-    pub(crate) fn show_workspace(&mut self, output: &Output, time: InputTime) {
+    pub(crate) fn show_workspace(&mut self, output: &Output, time: InputTime, by: By) {
         self.redraw_queued = true;
         let origin = self.space.output_geometry(output).unwrap().loc;
         let workspaces = self.workspaces.get_mut(output).unwrap();
@@ -1031,7 +1074,12 @@ impl State {
         }
         // the usable area may have changed while they were hidden
         self.fit_maximized_windows();
-        self.focus_window(active, SERIAL_COUNTER.next_serial());
+        self.focus_window(active.clone(), SERIAL_COUNTER.next_serial(), by);
+        if active.is_some_and(|w| self.cannot_be_seen(&w)) {
+            // it gets the keyboard at its picture; the front one has it till then
+            let front = self.front_window_on(output);
+            self.focus_window(front, SERIAL_COUNTER.next_serial(), By::Itself);
+        }
         // the pointer focus leaves a window that went away from under the pointer
         let pointer = self.pointer_location();
         self.pointer_motion(pointer, time);
@@ -1108,8 +1156,9 @@ impl State {
     }
 
     /// Brings `window` to the user at its app's or a window list's request: its Área de
-    /// Trabalho shown, then back from minimised, or in front with the focus.
-    pub(crate) fn activate_window(&mut self, window: &WindowElement) {
+    /// Trabalho shown, then back from minimised, or in front with the focus. From another Área its
+    /// app only gets it to ask for attention while a Painel opened since holds the keyboard.
+    pub(crate) fn activate_window(&mut self, window: &WindowElement, by: By) {
         let holder = self.workspaces.iter().find_map(|(output, workspaces)| {
             let index = workspaces.list.iter().position(|workspace| {
                 let windows = workspace.hidden.iter().chain(&workspace.minimized);
@@ -1118,14 +1167,17 @@ impl State {
             (index != workspaces.visible).then(|| (output.clone(), index))
         });
         if let Some((output, index)) = holder {
+            if by == By::Turn && self.painel_holds_against(window) {
+                return self.window_asks_attention(window);
+            }
             // a drag would map its window on the Área de Trabalho shown now
             self.end_grab();
-            self.show_workspace_at(&output, index, InputTime::now());
+            self.show_workspace_at(&output, index, InputTime::now(), by);
         }
         if self.is_minimized(window) {
-            self.unminimize_window(window);
+            self.restore_minimized(window, Some(by));
         } else if self.space.elements().any(|w| w == window) {
-            self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial());
+            self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial(), by);
         }
     }
 
@@ -1138,14 +1190,14 @@ impl State {
     // move_to_workspace does if a dialog is seen left behind
     pub(crate) fn bring_to_user(&mut self, window: &WindowElement, launched_on: Option<Output>) {
         if self.space.elements().any(|w| w == window) {
-            return self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial());
+            return self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial(), By::Turn);
         }
         let minimized_on_screen = self.workspaces.values().any(|workspaces| {
             let shown = &workspaces.list[workspaces.visible];
             shown.minimized.iter().any(|(w, _)| w == window)
         });
         if minimized_on_screen {
-            return self.unminimize_window(window);
+            return self.restore_minimized(window, Some(By::Turn));
         }
         let launched_on = launched_on.filter(|output| self.workspaces.contains_key(output));
         let output = launched_on.or_else(|| self.workspace_output());
@@ -1187,7 +1239,7 @@ impl State {
         let (index, after) = (self.workspaces[&output].visible, self.front_tile(&output));
         self.put_in_workspace(window, &output, index, after);
         self.fit_maximized_windows();
-        self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial());
+        self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial(), By::Turn);
         self.redraw_queued = true;
         let pointer = self.pointer_location();
         self.pointer_motion(pointer, InputTime::now());
@@ -1201,9 +1253,9 @@ impl State {
     /// [`activate_window`]: Self::activate_window
     pub(crate) fn activate_on_request(&mut self, window: &WindowElement, granted: bool) {
         if granted {
-            self.activate_window(window);
+            self.activate_window(window, By::Turn);
         } else if self.is_minimized(window) {
-            self.restore_minimized(window, false);
+            self.restore_minimized(window, None);
         }
     }
 }

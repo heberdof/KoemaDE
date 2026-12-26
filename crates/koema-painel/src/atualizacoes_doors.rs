@@ -80,7 +80,7 @@ pub fn aur() -> koema_aur::Aur {
     {
         let host = test_var("KOEMA_PAINEL_AUR").and_then(|h| h.into_string().ok()).unwrap_or_else(|| "127.0.0.1:1".into());
         let client = koema_aur::Client::local([(host.as_str(), "http://127.0.0.1:1"); 3]);
-        return koema_aur::Aur::with(client, format!("http://{host}"), gtk4::glib::user_data_dir(), gtk4::glib::user_cache_dir().join("koema").join("aur-work"));
+        koema_aur::Aur::with(client, format!("http://{host}"), gtk4::glib::user_data_dir(), gtk4::glib::user_cache_dir().join("koema").join("aur-work"))
     }
     #[cfg(not(feature = "test-server"))]
     koema_aur::Aur::new()

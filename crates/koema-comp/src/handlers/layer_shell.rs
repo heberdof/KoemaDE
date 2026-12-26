@@ -31,6 +31,7 @@ impl WlrLayerShellHandler for State {
         _layer: Layer,
         namespace: String,
     ) {
+        let named = output.is_some();
         let output = match output {
             Some(output) => Output::from_resource(&output),
             None => self.space.outputs().next().cloned(),
@@ -49,6 +50,7 @@ impl WlrLayerShellHandler for State {
             surface.send_close();
             return;
         }
+        self.layer_made(surface.wl_surface(), named);
         let _ = layer_map_for_output(&output).map_layer(&LayerSurface::new(surface, namespace));
     }
 
@@ -62,7 +64,7 @@ impl WlrLayerShellHandler for State {
             if State::layer_showing(&layer) {
                 self.panel_hides(&layer);
             }
-            self.layer_gone(&layer);
+            self.layer_closes(&layer);
         }
         for output in self.space.outputs() {
             let mut map = layer_map_for_output(output);

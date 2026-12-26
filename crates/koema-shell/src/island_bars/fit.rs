@@ -1,7 +1,7 @@
-//! What a bar of the Ilha does when its Widgets do not fit its monitor, after the title of the
-//! media has shrunk to its floor: the last Widgets that do not fit are hidden, and come back by
-//! themselves when there is room. The bar scrolling is what is left for a monitor too narrow even
-//! for the first Widget.
+//! What a bar of the Ilha does when its Widgets do not fit its monitor: what is missed least is
+//! hidden first ([`level`]), wherever it stands on the bar, and comes back by itself when there is
+//! room, the most missed first. The bar scrolling is what is left for a monitor too narrow even for
+//! the Widget missed most.
 //!
 //! A Widget is hidden by the box it sits in, never by its own visibility: a Widget that comes and
 //! goes (the media, with no player) keeps its say on it, and what the room hid is not forgotten.
@@ -14,14 +14,41 @@ use std::{
 };
 
 use gtk4::{self as gtk, glib, prelude::*};
+use koema_config::island::Widget;
 
 /// How often a bar with a hidden Widget looks for room to bring it back.
 const POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// A Widget of a bar and the box it sits in.
+/// The level of the title of the song, which is hidden by itself, the media's buttons left: the
+/// only thing on the bar that shortens before it goes.
+const TITLE: u8 = 2;
+
+/// The order the Widgets leave a bar that has no room for them, the lowest first; of two on the same
+/// level, the one further right.
+fn level(widget: &Widget) -> u8 {
+    match widget {
+        Widget::Weather => 1,
+        // TITLE is 2
+        Widget::NetworkSpeed | Widget::CpuMemory => 3,
+        Widget::WindowTitle { .. } => 4,
+        Widget::Calendar => 5,
+        Widget::Tiling | Widget::TilingLayout | Widget::TilingControl { .. } | Widget::Stack => 6,
+        Widget::Brightness | Widget::Bluetooth | Widget::Volume => 7,
+        Widget::Media => 8,
+        Widget::DoNotDisturb | Widget::Timer => 9,
+        Widget::KeyboardLayout | Widget::Network | Widget::Battery | Widget::Clock => 10,
+        Widget::QuickSettings | Widget::Workspaces => 11,
+        Widget::Notifications | Widget::Privacy => 12,
+    }
+}
+
+/// What the room may hide: a Widget, by the box it sits in, or the title of the song.
 struct Slot {
-    slot: gtk::Box,
+    /// What is hidden.
+    slot: gtk::Widget,
+    /// What says whether it is wanted on the bar.
     view: gtk::Widget,
+    level: u8,
     /// Hidden by the room.
     squeezed: Cell<bool>,
     /// The width it took when it was hidden, which it needs again to come back.
@@ -98,11 +125,35 @@ impl Fit {
         self.0.slots.borrow_mut().clear();
     }
 
-    /// The box `view` sits in on the bar, to be put in a Zona in its place.
-    pub fn place(&self, view: gtk::Widget) -> gtk::Widget {
+    /// The box `view`, the view of `widget`, sits in on the bar, to be put in a Zona in its place.
+    pub fn place(&self, widget: &Widget, view: gtk::Widget) -> gtk::Widget {
         let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         slot.append(&view);
+        let slot: gtk::Widget = slot.upcast();
+        if *widget == Widget::Media
+            && let Some(title) = view.first_child()
+        {
+            // a longer song shortens a title of a bar already at its monitor's width, which
+            // changes no width of the bar to wake the check
+            let weak = Rc::downgrade(&self.0);
+            title.connect_notify_local(Some("label"), move |title, _| {
+                let Some(inner) = weak.upgrade() else { return };
+                // hidden by the room, it is tried again: what it took is that of the old words
+                for slot in inner.slots.borrow().iter().filter(|slot| slot.slot == *title) {
+                    slot.width.set(0);
+                }
+                Fit(inner).wake();
+            });
+            self.keep(TITLE, title, view.clone());
+        }
+        self.keep(level(widget), slot.clone(), view);
+        slot
+    }
+
+    /// Follows `view`, hiding `slot` with it and when the room asks, `level` in turn.
+    fn keep(&self, level: u8, slot: gtk::Widget, view: gtk::Widget) {
         let slot = Rc::new(Slot {
+            level,
             slot,
             view: view.clone(),
             squeezed: Cell::new(false),
@@ -117,9 +168,7 @@ impl Fit {
                 Fit(inner).wake();
             }
         });
-        let shown = slot.slot.clone().upcast();
         self.0.slots.borrow_mut().push(slot);
-        shown
     }
 
     /// Checks the bar before the next frame, once however many times it is asked.
@@ -162,36 +211,83 @@ impl Fit {
         });
     }
 
-    /// Hides the last Widgets until the bar fits its room at its narrowest (the media's title at its
-    /// floor), and brings the first hidden one back if it fits with all it has now. The same rule
-    /// both ways: what hides a Widget is what keeps the next check from showing it again.
+    /// Hides by [`level`] until the bar fits its room, and brings the last hidden one back if it
+    /// fits with all it has now. The same rule both ways: what hides a Widget is what keeps the next
+    /// check from showing it again.
     pub fn settle(&self) {
         let Inner {
             content, held, slots, ..
         } = &*self.0;
         let room = held.max_content_width();
-        let width = || content.measure(gtk::Orientation::Horizontal, -1).0;
         let slots = slots.borrow();
         for slot in slots.iter() {
             slot.follow();
         }
-        // the first Widget stays, for the bar to scroll when not even it fits
-        while width() > room && slots.iter().filter(|slot| slot.slot.get_visible()).count() > 1 {
-            let Some(last) = slots.iter().rev().find(|slot| slot.slot.get_visible()) else {
+        // the order they leave in: by level, the further right first
+        let mut order: Vec<&Rc<Slot>> = slots.iter().rev().collect();
+        order.sort_by_key(|slot| slot.level);
+        let least = || content.measure(gtk::Orientation::Horizontal, -1).0;
+        // what the bar needs for something of `level` to stay: what leaves before the title of the
+        // song does so for the title to be whole, the rest once it is as short as it gets
+        let needed = |level: u8| {
+            let title = slots
+                .iter()
+                .find(|slot| slot.level == TITLE && slot.view.get_visible() && slot.slot.get_visible());
+            let whole = title.filter(|_| level < TITLE).map_or(0, |title| {
+                let (min, natural, ..) = title.slot.measure(gtk::Orientation::Horizontal, -1);
+                (natural - min).max(verses_room(&title.slot))
+            });
+            least() + whole
+        };
+        let widgets = || {
+            slots
+                .iter()
+                .filter(|slot| slot.level != TITLE && slot.slot.get_visible())
+                .count()
+        };
+        for slot in &order {
+            if !slot.slot.get_visible() || !slot.view.get_visible() {
+                continue;
+            }
+            if needed(slot.level) <= room {
                 break;
-            };
-            last.squeeze(width);
+            }
+            // the Widget missed most stays, for the bar to scroll when not even it fits
+            if slot.level != TITLE && widgets() <= 1 {
+                break;
+            }
+            slot.squeeze(least);
         }
-        if let Some(first) = slots.iter().find(|slot| slot.squeezed.get())
-            && width() + first.width.get() <= room
+        if let Some(back) = order.iter().rev().find(|slot| slot.squeezed.get())
+            && needed(back.level) + back.width.get() <= room
         {
-            first.release();
-            let with = width();
-            if with > room {
-                first.squeeze(width);
+            back.release();
+            if needed(back.level) > room {
+                back.squeeze(least);
             }
         }
         drop(slots);
         self.poll();
     }
+}
+
+/// With the lyrics in the title's place, what the letters chosen for them take over the narrowest
+/// the title gets: the same for every verse, so no Widget comes and goes with them. Zero otherwise.
+fn verses_room(title: &gtk::Widget) -> i32 {
+    let Some(label) = title.first_child().and_downcast::<gtk::Label>() else {
+        return 0;
+    };
+    let letters = label.css_classes().iter().find_map(|class| {
+        class
+            .strip_prefix(koema_shell::zones::VERSES)?
+            .parse::<i32>()
+            .ok()
+    });
+    letters.map_or(0, |letters| {
+        let metrics = label.pango_context().metrics(None, None);
+        let letter = metrics
+            .approximate_char_width()
+            .max(metrics.approximate_digit_width());
+        letter * letters / gtk::pango::SCALE - label.measure(gtk::Orientation::Horizontal, -1).0
+    })
 }

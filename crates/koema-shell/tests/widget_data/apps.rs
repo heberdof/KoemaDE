@@ -2,7 +2,7 @@
 //! on monitors named by a letter), apps as the system's app files would describe them, and the
 //! pinned apps as the pinned file lists them.
 
-use koema_shell::apps::{Action, App, Click, Icon, Marker, Window, actions, click, icons, marker};
+use koema_shell::apps::{Action, App, Click, Icon, Marker, Window, actions, click, icons, marker, to_close};
 
 /// A window open on monitor `"A"`, neither active nor minimised.
 fn window(handle: u32, app_id: &str, title: &str) -> Window<u32, &'static str> {
@@ -14,6 +14,7 @@ fn window(handle: u32, app_id: &str, title: &str) -> Window<u32, &'static str> {
         active: false,
         minimized: false,
         attention: false,
+        parent: None,
     }
 }
 
@@ -355,6 +356,43 @@ fn the_menu_of_an_app_offers_a_new_window_pinning_or_unpinning_and_closing_its_w
     );
     let closed = pinned(icon(Some("firefox.desktop"), "Firefox", &[], false));
     assert_eq!(actions(&closed), [Action::NewWindow, Action::Unpin]);
+}
+
+/// The child of a window of the app goes with it, or keeps it open: closed by itself, what the user
+/// typed there is lost.
+#[test]
+fn closing_all_leaves_the_child_of_a_window_of_the_same_app_to_it() {
+    let child = |handle, parent| Window {
+        parent: Some(parent),
+        ..window(handle, "firefox", "child")
+    };
+    let of = |ids: &[u32]| icon(Some("firefox.desktop"), "Firefox", ids, false);
+    let closed = |windows: &[Window<u32, &'static str>], ids: &[u32]| {
+        let (apps, icon) = (installed(), of(ids));
+        to_close(windows, &apps, &icon)
+            .into_iter()
+            .copied()
+            .collect::<Vec<_>>()
+    };
+    let windows = [
+        window(1, "firefox", "a"),
+        child(2, 1),
+        child(3, 2),
+        window(4, "firefox", "b"),
+    ];
+    assert_eq!(closed(&windows, &[1, 2, 3, 4]), [1, 4]);
+    // alone in the icon of another monitor, its parent minimised here: the parent is asked, once
+    assert_eq!(closed(&windows, &[3]), [1]);
+    assert_eq!(closed(&windows, &[2, 3]), [1]);
+    // the file chooser of another app, in its own icon
+    let chooser = [window(1, "outro", "a"), child(2, 1)];
+    assert_eq!(closed(&chooser, &[2]), [2]);
+    // the parent gone from the list
+    assert_eq!(closed(&[child(2, 1)], &[2]), [2]);
+    // two windows each other's parent, alone or with a third: none is left with no way to close
+    let each_other = [child(1, 2), child(2, 1), window(3, "firefox", "c"), child(4, 2)];
+    assert_eq!(closed(&each_other, &[1, 2]), [1, 2]);
+    assert_eq!(closed(&each_other, &[1, 2, 3, 4]), [1, 2, 3]);
 }
 
 #[test]

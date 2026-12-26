@@ -598,3 +598,23 @@ fn the_settings_under_the_old_name_count_until_the_compositor_renames_the_file()
     rename_old_file(&dir).unwrap();
     assert_eq!((std::fs::read_link(&new).unwrap(), rate(&dir)), (kept, 40));
 }
+
+/// Two threads changing one file, as the Painel de Configurações saving one option while another is
+/// changed: neither loses what the other wrote.
+#[test]
+fn two_threads_changing_a_file_lose_nothing() {
+    let file = config_dir("two-threads").join("koema-comp.toml");
+    std::thread::scope(|scope| {
+        for thread in 0..4 {
+            let file = &file;
+            scope.spawn(move || {
+                for key in 0..10 {
+                    let key = format!("key_{thread}_{key}");
+                    set(file, &[&key], Some(value(1))).unwrap();
+                }
+            });
+        }
+    });
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(text.lines().count(), 40, "{text}");
+}

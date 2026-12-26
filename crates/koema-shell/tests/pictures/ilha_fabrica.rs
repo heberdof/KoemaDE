@@ -210,10 +210,7 @@ fn pictures_of_the_factory_ilha_that_does_not_fit_its_monitor() {
             .run_until(&mut factory.shell, "the wallpaper", |k, s| {
                 k.wallpapers_over(s, &[size])
             });
-        // the count of the Notificações is one of the last Widgets: a narrow monitor has hidden it
-        if size.0 >= 800 {
-            factory.notices_for(3, 400);
-        }
+        factory.notices_for(3, 400);
         let seen = &factory.seen;
         factory
             .koema_comp
@@ -252,6 +249,63 @@ fn pictures_of_the_factory_ilha_that_does_not_fit_its_monitor() {
             eprintln!(
                 "PHOTO {picture} ({background}) the bar is {} px wide of {}; the song's title is {title:?} px; shows {shown:?}",
                 bar.size.w, size.0
+            );
+        }
+    }
+}
+
+/// The factory Ilha on 1024 px with everything that widens it: a player, a battery, the microphone and
+/// the camera in use, and the text at each of three sizes. Pictures are
+/// `ilha-em-uso-<set>-1024-<text>-<tema>.png`; `KOEMA_PICTURE_SET` names the set.
+#[test]
+#[ignore]
+fn pictures_of_the_factory_ilha_with_everything_in_use_on_1024_px() {
+    let Some(mut camera) = Camera::new() else { return };
+    let set = std::env::var("KOEMA_PICTURE_SET").unwrap_or_else(|_| "depois".into());
+    for (text, accessibility) in [
+        ("10", ""),
+        ("125", "[accessibility]\ntext_scale = 1.25\n"),
+        ("15", "[accessibility]\ntext_scale = 1.5\n"),
+    ] {
+        let size = (1024, 768);
+        let mut factory = Factory::start_full(
+            &format!("fotos-uso-{set}-{text}"),
+            size,
+            None,
+            2,
+            crate::factory_ilha::camera_in_use,
+        );
+        factory.sound.record("Gravador", "mic", &[]);
+        factory
+            .koema_comp
+            .run_until(&mut factory.shell, "the wallpaper", |k, s| {
+                k.wallpapers_over(s, &[size])
+            });
+        factory.notices_for(3, 400);
+        for (tema, scheme, background, image) in [LOOKS[1], LOOKS[2]] {
+            dress(
+                &mut factory.koema_comp,
+                &mut factory.shell,
+                &factory.config,
+                (scheme, image),
+                accessibility,
+            );
+            let seen = &factory.seen;
+            factory
+                .koema_comp
+                .run_until(&mut factory.shell, "the signs of use", |_, _| {
+                    island_window(&seen.screen(), "main", "headless-1")
+                        .find("button", "Privacidade")
+                        .map(drop)
+                });
+            let bar = factory.measured().bar;
+            let picture = format!("ilha-em-uso-{set}-1024-{text}-{tema}");
+            factory
+                .koema_comp
+                .picture(&mut factory.shell, &mut camera, &picture, |_, _| true);
+            eprintln!(
+                "PHOTO {picture} ({background}) {} {} {} {}",
+                bar.loc.x, bar.loc.y, bar.size.w, bar.size.h
             );
         }
     }

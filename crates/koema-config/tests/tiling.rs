@@ -650,7 +650,8 @@ fn a_change_to_the_rules_keeps_the_rest_of_the_file_and_each_rules_comment() {
         title: Some(("contains".to_owned(), "Calc".to_owned())),
         ..draft("equals", "calc2", RuleAction::Ignore)
     };
-    change_rules(&file, RuleChange::Replace(1, new.clone())).unwrap();
+    let calc = written(&file)[1].0.clone();
+    change_rules(&file, RuleChange::Replace(1, calc, new.clone())).unwrap();
     let replaced = swapped.replace(
         "app_id = \"calc\" # exato\naction = \"float\"\n",
         "app_id = \"calc2\"\ntitle = { contains = \"Calc\" }\naction = \"ignore\"\n",
@@ -683,7 +684,7 @@ fn a_change_to_the_rules_keeps_the_rest_of_the_file_and_each_rules_comment() {
             "workspace: precisa ser um número inteiro de 1 a 10",
         ),
     ] {
-        for change in [RuleChange::Add(wrong.clone()), RuleChange::Replace(0, wrong)] {
+        for change in [RuleChange::Add(wrong.clone()), RuleChange::Replace(0, written(&file)[0].0.clone(), wrong)] {
             assert_eq!(change_rules(&file, change).unwrap_err().reason, reason);
         }
     }
@@ -768,7 +769,27 @@ fn the_rules_change_in_a_file_with_none_and_a_rule_written_again_is_the_same() {
     assert_eq!(before.len(), 5);
     for (index, (draft, error)) in written(&file).into_iter().enumerate() {
         assert_eq!(error, None);
-        change_rules(&file, RuleChange::Replace(index, draft)).unwrap();
+        change_rules(&file, RuleChange::Replace(index, draft.clone(), draft)).unwrap();
     }
     assert_eq!(load(&dir, &KoemaComp::default()).config.tiling.rules, before);
+}
+
+/// The rule replaced is the one that was read, wherever it is by then; never another.
+#[test]
+fn a_rule_is_replaced_where_it_is_now_or_not_at_all() {
+    let dir = config_dir("rule-replaced");
+    let file = dir.join("koema-comp.toml");
+    let rule = |app: &str| format!("[[tiling.rules]]\napp_id = \"{app}\"\naction = \"float\"\n");
+    let text = |apps: &[&str]| apps.iter().map(|app| rule(app)).collect::<String>();
+    let of = |app: &str| draft("equals", app, RuleAction::Float);
+    std::fs::write(&file, text(&["a", "b", "c"])).unwrap();
+    change_rules(&file, RuleChange::Replace(0, of("b"), of("new"))).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text(&["a", "new", "c"]));
+    // two alike: the one at its place
+    std::fs::write(&file, text(&["a", "b", "a"])).unwrap();
+    change_rules(&file, RuleChange::Replace(2, of("a"), of("new"))).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text(&["a", "b", "new"]));
+    let gone = change_rules(&file, RuleChange::Replace(0, of("c"), of("other"))).unwrap_err();
+    assert_eq!(gone.reason, "a regra não está mais no arquivo");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text(&["a", "b", "new"]));
 }

@@ -4,6 +4,9 @@
 
 #![allow(irrefutable_let_patterns)]
 
+#[macro_use]
+mod out;
+
 #[cfg(test)]
 #[path = "../../koema-shell/tests/short_dir/mod.rs"]
 mod short_dir;
@@ -31,6 +34,7 @@ pub mod journal;
 mod keyboard;
 mod koema_shell;
 mod lock;
+mod lock_notice;
 pub mod locker;
 mod logind;
 pub mod night_light;
@@ -39,6 +43,7 @@ mod painel;
 mod pointer_constraints;
 pub mod pointer_focus;
 pub mod query;
+mod reader_keys;
 pub mod render;
 pub mod scale;
 pub mod screen_reader;
@@ -47,6 +52,7 @@ mod screencopy;
 mod screensaver;
 pub mod recording;
 pub mod screenshot;
+mod session_bus;
 pub mod shell;
 pub mod shortcuts;
 pub mod spawn;
@@ -55,6 +61,7 @@ mod switcher;
 mod thumbnail;
 pub mod tiling;
 pub mod tty;
+mod turns;
 pub mod window;
 pub mod winit;
 pub mod workspaces;

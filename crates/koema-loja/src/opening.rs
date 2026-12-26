@@ -170,8 +170,7 @@ mod tests {
             context.iteration(false);
             std::thread::sleep(Duration::from_millis(5));
         }
-        let told = told.borrow().clone();
-        told
+        told.borrow().clone()
     }
 
     #[test]

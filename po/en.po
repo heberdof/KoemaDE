@@ -71,6 +71,24 @@ msgstr "XKB does not have one of these layouts or variants:"
 msgid "Koema Comp: não foi possível iniciar a tela de bloqueio {program}: {error}"
 msgstr "Koema Comp: could not start the lock screen {program}: {error}"
 
+msgid "A sessão não foi trancada: a tela de bloqueio não respondeu."
+msgstr "The session was not locked: the lock screen did not respond."
+
+msgid "O computador dormiu sem trancar: não há tela de bloqueio instalada."
+msgstr "The computer slept without locking: no lock screen is installed."
+
+msgid "Koema Comp: a tela de bloqueio não respondeu várias vezes seguidas; a sessão não foi trancada"
+msgstr "Koema Comp: the lock screen did not respond several times in a row; the session was not locked"
+
+msgid "Koema Comp: a tela de bloqueio não respondeu, e a sessão não foi trancada; iniciando outra"
+msgstr "Koema Comp: the lock screen did not respond, and the session was not locked; starting another"
+
+msgid "Koema Comp: a tela de bloqueio terminou várias vezes seguidas; a sessão continua trancada, e pedir o bloqueio de novo inicia outra"
+msgstr "Koema Comp: the lock screen ended several times in a row; the session stays locked, and asking for the lock again starts another"
+
+msgid "Koema Comp: a tela de bloqueio terminou com a sessão trancada; iniciando outra"
+msgstr "Koema Comp: the lock screen ended with the session locked; starting another"
+
 #, rust-format
 msgid "Koema Comp: sem o logind: o bloqueio antes de suspender e o pedido de bloqueio do sistema não funcionam ({error})."
 msgstr "Koema Comp: no logind: locking before suspend and the system lock request do not work ({error})."
@@ -208,6 +226,13 @@ msgstr "Koema Comp: {app} keeps the screen on: {reason}"
 #, rust-format
 msgid "Koema Comp: {error}"
 msgstr "Koema Comp: {error}"
+
+#, rust-format
+msgid "Koema Comp: sem o barramento da sessão: as teclas do leitor de tela não funcionam ({error})."
+msgstr "Koema Comp: no session bus: the screen reader's own keys do not work ({error})."
+
+msgid "Koema Comp: outro programa responde por org.freedesktop.a11y.Manager; as teclas do leitor de tela não funcionam."
+msgstr "Koema Comp: another program answers for org.freedesktop.a11y.Manager; the screen reader's own keys do not work."
 
 msgid "Koema Comp: outro programa responde por org.freedesktop.ScreenSaver; os pedidos de tela ligada vão a ele."
 msgstr "Koema Comp: another program handles org.freedesktop.ScreenSaver; keep-screen-on requests go to it."
@@ -665,8 +690,14 @@ msgstr "invalid key name"
 msgid "precisa ser um número inteiro de {min} a {max}"
 msgstr "must be a whole number from {min} to {max}"
 
-msgid "não foi possível gravar o arquivo:"
-msgstr "could not write the file:"
+msgid "Não foi possível gravar: o disco está cheio."
+msgstr "Could not save: the disk is full."
+
+msgid "Não foi possível gravar: a pasta das configurações está protegida contra gravação."
+msgstr "Could not save: the settings folder is write-protected."
+
+msgid "Não foi possível gravar a mudança."
+msgstr "Could not save the change."
 
 msgid "precisa ser uma lista de nomes entre aspas"
 msgstr "must be a list of names in quotes"
@@ -1050,14 +1081,73 @@ msgstr "Nothing to install."
 msgid "A instalar: {packages}"
 msgstr "To install: {packages}"
 
-msgid "uso: koema-hw [instalar [--pacotes PASTA] | conferir]"
-msgstr "usage: koema-hw [instalar [--pacotes FOLDER] | conferir]"
+msgid "uso: koema-hw [instalar [--pacotes PASTA] | conferir | steam]"
+msgstr "usage: koema-hw [instalar [--pacotes FOLDER] | conferir | steam]"
 
 msgid "O próximo início vai entrar no vídeo seguro. Rode `koema-hw instalar` para consertar."
 msgstr "The next start will go into safe video. Run `koema-hw instalar` to fix it."
 
 msgid "koema-hw instalar precisa ser rodado como administrador (root)."
 msgstr "koema-hw instalar must be run as the administrator (root)."
+
+msgid "koema-hw steam precisa ser rodado como administrador (root)."
+msgstr "koema-hw steam must be run as administrator (root)."
+
+msgid "O driver da NVIDIA não está instalado. Rode `sudo koema-hw instalar` e depois `sudo koema-hw steam`."
+msgstr "The NVIDIA driver is not installed. Run `sudo koema-hw instalar` and then `sudo koema-hw steam`."
+
+msgid "O Steam não foi instalado: os repositórios não oferecem {packages}, ou o sistema não está atualizado. Ligue o repositório multilib em /etc/pacman.conf, atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw steam` de novo."
+msgstr "Steam was not installed: the repositories do not offer {packages}, or the system is not up to date. Turn on the multilib repository in /etc/pacman.conf, update the whole system (`sudo pacman -Syu`) and run `sudo koema-hw steam` again."
+
+#: crates/koema-hw/src/apply.rs
+msgid "Esta placa usa o driver da NVIDIA do ramo 580, e o KoemaOS ainda não tem a parte de 32 bits dele, de que o Steam precisa. Nada foi instalado e não há nada para consertar na sua máquina. Não instale o Steam pelo `pacman` nem pela Loja: eles trariam o driver de outra placa."
+msgstr "This card uses NVIDIA's driver of the 580 branch, and KoemaOS does not yet have its 32-bit part, which Steam needs. Nothing was installed and there is nothing to fix on your machine. Do not install Steam with `pacman` or from the Store: they would bring the driver of another card."
+
+#: crates/koema-hw/src/apply.rs
+msgid "A parte de 32 bits do driver da NVIDIA do ramo 580 ainda não existe no KoemaOS: o Steam foi instalado para a outra placa de vídeo desta máquina."
+msgstr "The 32-bit part of NVIDIA's driver of the 580 branch is not in KoemaOS yet: Steam was installed for the other video card of this machine."
+
+#: crates/koema-hw/src/apply.rs
+msgid "O Steam não foi instalado: o sistema não está atualizado. Atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw steam` de novo."
+msgstr "Steam was not installed: the system is not up to date. Update the whole system (`sudo pacman -Syu`) and run `sudo koema-hw steam` again."
+
+#: crates/koema-hw/src/apply.rs
+msgid "O driver da NVIDIA está instalado e não serve para esta máquina. Rode `sudo koema-hw instalar` para tirá-lo antes de reiniciar."
+msgstr "NVIDIA's driver is installed and is not the one for this machine. Run `sudo koema-hw instalar` to remove it before restarting."
+
+#: crates/koema-hw/src/apply.rs
+msgid "O Steam não foi instalado: este é o sistema vivo, que roda da memória. Instale o KoemaOS no disco e rode `sudo koema-hw steam` depois."
+msgstr "Steam was not installed: this is the live system, which runs from memory. Install KoemaOS on the disk and run `sudo koema-hw steam` afterwards."
+
+#: crates/koema-hw/src/apply.rs
+msgid "O Steam não foi instalado: as listas de pacotes ainda não foram baixadas. Atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw steam` de novo."
+msgstr "Steam was not installed: the package lists have not been downloaded yet. Update the whole system (`sudo pacman -Syu`) and run `sudo koema-hw steam` again."
+
+#: crates/koema-hw/src/apply.rs
+msgid "O pacman não terminou: ou a resposta foi «não», ou houve um erro, explicado logo acima. Se foi um erro ao baixar, atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw steam` de novo."
+msgstr "pacman did not finish: either the answer was «no», or there was an error, explained just above. If it was an error while downloading, update the whole system (`sudo pacman -Syu`) and run `sudo koema-hw steam` again."
+
+msgid "Nada foi removido nem instalado: os repositórios não oferecem {packages}, ou o sistema não está atualizado. Ligue o repositório multilib em /etc/pacman.conf, atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw instalar` de novo."
+msgstr "Nothing was removed or installed: the repositories do not offer {packages}, or the system is not up to date. Turn on the multilib repository in /etc/pacman.conf, update the whole system (`sudo pacman -Syu`) and run `sudo koema-hw instalar` again."
+
+msgid "O driver não pôde ser baixado; nada foi removido nem instalado. O motivo está logo acima. Confira a rede e o espaço em disco, atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw instalar` de novo."
+msgstr "The driver could not be downloaded; nothing was removed or installed. The reason is just above. Check the network and the disk space, update the whole system (`sudo pacman -Syu`) and run `sudo koema-hw instalar` again."
+
+msgid "O driver não pôde ser baixado; nada foi instalado. O motivo está logo acima. Confira a rede e o espaço em disco, atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw instalar` de novo."
+msgstr "The driver could not be downloaded; nothing was installed. The reason is just above. Check the network and the disk space, update the whole system (`sudo pacman -Syu`) and run `sudo koema-hw instalar` again."
+
+msgid "Esta placa usa o driver da NVIDIA do ramo 580, e o KoemaOS ainda não tem esse driver: a placa fica com o driver aberto (nouveau)."
+msgstr "This card uses NVIDIA's driver of the 580 branch, and KoemaOS does not have that driver yet: the card stays with the open driver (nouveau)."
+
+#: crates/koema-hw/src/apply.rs
+msgid "A outra placa da NVIDIA desta máquina é do ramo 580, e o KoemaOS ainda não tem o driver dela: ligue o monitor na placa mais nova."
+msgstr "The other NVIDIA card in this computer is of the 580 branch, and KoemaOS does not have its driver yet: plug the monitor into the newer card."
+
+msgid "Reinicie o computador para terminar."
+msgstr "Restart the computer to finish."
+
+msgid "Já foi removido: {packages}."
+msgstr "Already removed: {packages}."
 
 msgid "Tudo certo: o próximo boot tem o driver de cada dispositivo."
 msgstr "All good: the next boot has the driver of every device."
@@ -1798,6 +1888,18 @@ msgstr "Recording saved"
 msgid "A gravação parou porque o disco está quase cheio."
 msgstr "The recording stopped because the disk is nearly full."
 
+msgid "O fim da gravação pode estar faltando por causa de um erro."
+msgstr "The end of the recording may be missing because of an error."
+
+msgid "Faltou som na gravação."
+msgstr "Sound is missing from the recording."
+
+msgid "Gravação não iniciada"
+msgstr "Recording not started"
+
+msgid "O disco está quase cheio. Libere espaço para gravar a tela."
+msgstr "The disk is almost full. Free up space to record the screen."
+
 msgid "Abrir o vídeo"
 msgstr "Open the video"
 
@@ -2041,6 +2143,10 @@ msgstr "Weather"
 
 msgid "Mudar de cidade"
 msgstr "Change city"
+
+msgctxt "package"
+msgid "Atualizar"
+msgstr "Update"
 
 msgid "Atualizar"
 msgstr "Refresh"
@@ -3447,6 +3553,14 @@ msgstr "The system did not authorize it."
 msgid "Foi cancelado."
 msgstr "It was canceled."
 
+#. TRANSLATORS: in the window of a password request that was cancelled, while another waits
+msgid "Há outro pedido de senha esperando."
+msgstr "Another password request is waiting."
+
+#. TRANSLATORS: always in the window where the keyring or gpg asks for a password
+msgid "Pedido feito por um programa. Não é o pedido de administrador do KoemaOS."
+msgstr "Request made by a program. It is not KoemaOS's administrator request."
+
 #, rust-format
 msgid "O pacman.conf bloqueia {} e o serviço de atualizações não respeita esse bloqueio. Atualize pelo terminal, com sudo pacman -Syu."
 msgstr "pacman.conf blocks {} and the update service does not honor that block. Update from the terminal with sudo pacman -Syu."
@@ -3480,6 +3594,36 @@ msgstr "Koema Shell: updates:"
 
 msgid "Ver atualizações"
 msgstr "View updates"
+
+msgid "Atualizações do sistema suspensas por enquanto"
+msgstr "System updates suspended for now"
+
+msgid "Para proteger o seu computador, o KoemaOS suspendeu as atualizações do sistema."
+msgstr "To protect your computer, KoemaOS has suspended system updates."
+
+msgid "Motivo:"
+msgstr "Reason:"
+
+msgid "Já estamos resolvendo. Assim que estiver resolvido, as atualizações serão liberadas e você receberá um aviso. Enquanto isso, pode continuar usando o computador normalmente."
+msgstr "We are already working on it. As soon as it is resolved, updates will be released and you will get a notice. Meanwhile, you can keep using your computer as usual."
+
+msgid "Atualizações liberadas"
+msgstr "Updates released"
+
+msgid "O problema foi resolvido. Há atualizações para instalar, e já é seguro atualizar."
+msgstr "The problem is resolved. There are updates to install, and it is now safe to update."
+
+msgid "O problema foi resolvido e já é seguro atualizar."
+msgstr "The problem is resolved and it is now safe to update."
+
+msgid "A suspensão das atualizações terminou"
+msgstr "The suspension of updates has ended"
+
+msgid "O prazo da suspensão acabou e as atualizações voltaram a funcionar, mas ainda não confirmamos que o problema foi resolvido. Antes de atualizar, veja os avisos em koemaos.com.br."
+msgstr "The suspension has reached its time limit and updates work again, but we have not yet confirmed that the problem is resolved. Before updating, check the notices at koemaos.com.br."
+
+msgid "As atualizações do sistema estão suspensas por enquanto, e este aplicativo precisa delas. O pedido fica guardado e continua sozinho depois que elas forem liberadas e instaladas."
+msgstr "System updates are suspended for now, and this app needs them. The request is kept and goes on by itself once they are released and installed."
 
 #. TRANSLATORS: a number with one decimal, as {whole} and {tenth}: 1,5 in Portuguese
 #. and Spanish, 1.5 in English. Only the mark between the two changes.
@@ -7064,6 +7208,12 @@ msgstr "Update all"
 msgid "o serviço de atualizações não começou o trabalho"
 msgstr "the update service did not start the work"
 
+msgid "As atualizações do AUR também estão suspensas por enquanto. Elas voltam quando as do sistema forem liberadas."
+msgstr "AUR updates are also suspended for now. They will be back when system updates are released."
+
+msgid "o Flatpak e os AppImages"
+msgstr "Flatpak and the AppImages"
+
 msgid "o sistema, o Flatpak e os AppImages"
 msgstr "the system, Flatpak and the AppImages"
 
@@ -7846,6 +7996,22 @@ msgstr "Undo"
 msgid "O arranjo dos monitores: arraste um monitor para junto de outro, ou escolha um com Espaço e mova com as setas."
 msgstr "The monitor arrangement: drag a monitor next to another, or pick one with Space and move it with the arrow keys."
 
+#, rust-format
+msgid "{monitor}: agora à esquerda de {outro}"
+msgstr "{monitor}: now to the left of {outro}"
+
+#, rust-format
+msgid "{monitor}: agora à direita de {outro}"
+msgstr "{monitor}: now to the right of {outro}"
+
+#, rust-format
+msgid "{monitor}: agora acima de {outro}"
+msgstr "{monitor}: now above {outro}"
+
+#, rust-format
+msgid "{monitor}: agora abaixo de {outro}"
+msgstr "{monitor}: now below {outro}"
+
 msgid "Arranjo"
 msgstr "Arrangement"
 
@@ -7891,6 +8057,9 @@ msgstr "Mirror"
 
 msgid "Mostra neste monitor a imagem de outro."
 msgstr "Shows another monitor's picture on this one."
+
+msgid "A configuração anterior voltou."
+msgstr "The previous configuration is back."
 
 msgid "Painel de Configurações: o arranjo não foi gravado:"
 msgstr "Settings: the arrangement was not saved:"

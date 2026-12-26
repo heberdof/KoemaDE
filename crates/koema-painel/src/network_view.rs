@@ -536,6 +536,21 @@ pub(crate) fn note(note: &gtk::Label, text: Option<&str>) {
     note.set_visible(text.is_some());
 }
 
+/// [`note`] of why something was not saved, which the screen reader says: once for the changes the disk
+/// refused together, whose askers are all told in one turn of the loop.
+pub(crate) fn note_refused(label: &gtk::Label, reason: &str) {
+    thread_local!(static SAID: RefCell<String> = const { RefCell::new(String::new()) });
+    note(label, Some(reason));
+    if SAID.replace(reason.to_owned()) == reason {
+        return;
+    }
+    glib::idle_add_local_once(|| SAID.set(String::new()));
+    // not the label: GTK says nothing of one that was hidden until now
+    if let Some(window) = label.root() {
+        window.announce(reason, gtk::AccessibleAnnouncementPriority::Medium);
+    }
+}
+
 /// A network's button: its icon, its name, a lock and its state.
 fn item() -> gtk::Button {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);

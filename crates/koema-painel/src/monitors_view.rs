@@ -12,10 +12,11 @@ use std::{
 
 use gettextrs::gettext;
 use gtk4::{self as gtk, gio, glib, prelude::*};
+use koema_config::FileError;
 use koema_painel::{
     Lead,
     monitors::{
-        Change, Fit, Monitors, Place, ROTATIONS, refresh_label, resolution_label, rotation_label,
+        Change, Fit, Monitors, Place, ROTATIONS, lay_out, refresh_label, resolution_label, rotation_label,
         scale_label, scales,
     },
     query,
@@ -23,8 +24,13 @@ use koema_painel::{
 
 use crate::{
     layout::{self, Group},
+    network_view::note_refused,
+    saving::asking,
     service::ServiceLine,
 };
+
+/// Around the text of a monitor in the drawing, in pixels: at its sides, and over and under it.
+const TEXT_MARGIN: (f64, f64) = (10.0, 8.0);
 
 /// How often the countdown is looked at.
 const TICK: Duration = Duration::from_millis(250);
@@ -50,8 +56,20 @@ struct View {
     dragged: Cell<Option<(i32, i32)>>,
     /// The monitor the arrow keys move.
     selected: Cell<usize>,
+    /// Where every monitor was when the arrow key now held was first pressed.
+    moved_from: RefCell<Option<Vec<(i32, i32)>>>,
     ticking: Cell<bool>,
     reload_pending: Cell<bool>,
+    /// The saves asked and the last one the disk answered: the screen reader is told nothing
+    /// the disk may still take back.
+    asked: Cell<u64>,
+    answered: Cell<u64>,
+    /// The countdown's question was said.
+    question_said: Cell<bool>,
+    /// Where an arrow took a monitor, kept until the disk answers.
+    moved_to: RefCell<Option<String>>,
+    /// Why the last change was not saved, until the next.
+    refused: RefCell<Option<Refusal>>,
     /// Koema Comp's last answer about the monitors, to see one plugged, unplugged or changed.
     seen: RefCell<Option<serde_json::Value>>,
     unanswered: query::Unanswered,
@@ -65,6 +83,13 @@ struct Drag {
     monitor: usize,
     from: (i32, i32),
     fit: Fit,
+}
+
+/// Why the last save was refused.
+struct Refusal {
+    reason: String,
+    /// The arrangements the file had: with others it is not said any more.
+    left: Option<String>,
 }
 
 /// Puts the page on `column`; closing `window` while a change waits goes back.
@@ -81,6 +106,9 @@ pub fn attach(column: &gtk::Box, window: &gtk::ApplicationWindow, dir: &Path) {
             .content_height(260)
             .hexpand(true)
             .focusable(true)
+            .css_classes(["monitor-drawing"])
+            // with no role a drawing has no name for the screen reader either
+            .accessible_role(gtk::AccessibleRole::Group)
             .build(),
         cards: gtk::FlowBox::builder()
             .css_classes(["monitor-cards"])
@@ -101,8 +129,14 @@ pub fn attach(column: &gtk::Box, window: &gtk::ApplicationWindow, dir: &Path) {
         drag: Cell::new(None),
         dragged: Cell::new(None),
         selected: Cell::new(0),
+        moved_from: RefCell::default(),
         ticking: Cell::new(false),
+        asked: Cell::default(),
+        answered: Cell::default(),
+        question_said: Cell::default(),
+        moved_to: RefCell::default(),
         reload_pending: Cell::new(false),
+        refused: RefCell::default(),
         seen: RefCell::default(),
         unanswered: query::Unanswered::default(),
         file: RefCell::default(),
@@ -196,8 +230,10 @@ impl View {
             #[weak(rename_to = view)]
             self,
             move |_| {
-                let result = view.monitors.borrow_mut().undo();
-                view.written(result);
+                // a second click before the card hides: nothing to undo, and nothing to say
+                if view.monitors.borrow().seconds_left(Instant::now()).is_some() {
+                    view.written(Monitors::undo, |view| view.say_back());
+                }
             }
         ));
         column.append(&self.countdown);
@@ -253,7 +289,20 @@ impl View {
             glib::Propagation::Proceed,
             move |_, key, _, _| view.key(key)
         ));
+        keys.connect_key_released(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, key, _, _| view.let_go(key)
+        ));
         self.drawing.add_controller(keys);
+        // the arrow let go elsewhere never reaches the drawing: that move is not told later
+        let focus = gtk::EventControllerFocus::new();
+        focus.connect_leave(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| drop(view.moved_from.take())
+        ));
+        self.drawing.add_controller(focus);
         let frame = gtk::Frame::builder().child(&self.drawing).build();
         frame.add_css_class("card");
         column.append(&frame);
@@ -263,8 +312,7 @@ impl View {
             #[weak(rename_to = view)]
             self,
             move |_| {
-                let result = view.monitors.borrow_mut().reset(Instant::now());
-                view.written(result);
+                view.written(|monitors| monitors.reset(Instant::now()), |_| {});
             }
         ));
         self.reset_line.line.end.append(&self.reset);
@@ -273,7 +321,10 @@ impl View {
         group.append(self.reset_line.root());
         column.append(&arrangement);
 
-        let file = koema_config::file_in(dir, <koema_config::koema_comp::KoemaComp as koema_config::Model>::FILE);
+        let file = koema_config::file_in(
+            dir,
+            <koema_config::koema_comp::KoemaComp as koema_config::Model>::FILE,
+        );
         let monitors: Vec<_> = koema_config::watched(file)
             .into_iter()
             .filter_map(|file| {
@@ -291,6 +342,8 @@ impl View {
                     glib::timeout_add_local_once(koema_config::SAVE_SETTLE, move || {
                         if let Some(view) = weak.upgrade() {
                             view.reload_pending.set(false);
+                            let now = view.monitors.borrow().in_the_file();
+                            view.refused.borrow_mut().take_if(|refusal| refusal.left != now);
                             view.ask();
                         }
                     });
@@ -313,7 +366,11 @@ impl View {
     /// Asks Koema Comp again and reads the file again.
     fn ask(self: &Rc<Self>) {
         let outputs = query::ask("outputs");
-        *self.seen.borrow_mut() = outputs.clone();
+        if self.seen.replace(outputs.clone()) != outputs {
+            // the drag has a place in the list from before
+            self.drag.set(None);
+            self.dragged.set(None);
+        }
         self.monitors
             .borrow_mut()
             .answered(query::ask("session"), outputs);
@@ -332,7 +389,9 @@ impl View {
         let monitors = self.monitors.borrow();
         let notice = match &monitors.dimmed {
             Some(dimmed) => Some(dimmed.why.clone()),
-            None => monitors.notice(),
+            None => (self.refused.borrow().as_ref())
+                .map(|refusal| refusal.reason.clone())
+                .or(monitors.notice()),
         };
         self.notice.set_label(notice.as_deref().unwrap_or_default());
         self.notice.parent().unwrap().set_visible(notice.is_some());
@@ -345,14 +404,19 @@ impl View {
             .unavailable(monitors.dimmed.as_ref().map(|dimmed| dimmed.why.as_str()));
         self.reset
             .set_sensitive(monitors.dimmed.is_none() && monitors.written());
-        self.countdown.set_visible(monitors.seconds_left(now).is_some());
+        let waiting = monitors.seconds_left(now).is_some();
+        self.countdown.set_visible(waiting);
         self.show_seconds(&monitors, now);
+        if !waiting {
+            self.question_said.set(false);
+        }
         self.drawing
             .parent()
             .unwrap()
             .set_visible(!monitors.layout.is_empty());
         self.drawing.queue_draw();
         drop(monitors);
+        self.say_selected();
         self.show_cards();
     }
 
@@ -388,17 +452,8 @@ impl View {
         let fixed = monitors.fixed();
         for (index, screen) in monitors.layout.iter().enumerate() {
             // a section for the monitor: its name over a card of lines
-            // two monitors of one make and model are told apart by their outputs, in the title too
-            let same_name = monitors
-                .layout
-                .iter()
-                .filter(|other| other.name() == screen.name())
-                .count()
-                > 1;
-            let title = match same_name {
-                true => format!("{} ({})", screen.name(), screen.output.connector),
-                false => screen.name(),
-            };
+            // two monitors of one make and model are told apart in the title too
+            let title = monitors.title(index);
             let (card, group) = layout::section(&title);
             let on = gtk::Switch::builder()
                 .active(screen.monitor.enabled)
@@ -421,7 +476,7 @@ impl View {
             on.update_property(&[gtk::accessible::Property::Label(&format!(
                 "{} {}",
                 gettext("Ligado:"),
-                screen.name()
+                title
             ))]);
             let cannot_turn_off = match (screen.monitor.enabled, monitors.can_turn_off(index)) {
                 (true, Err(why)) => Some(why),
@@ -618,16 +673,84 @@ impl View {
     }
     /// Gives the model a change and shows what it wrote.
     fn apply(self: &Rc<Self>, change: Change) {
-        let result = self.monitors.borrow_mut().change(change, Instant::now());
-        self.written(result);
+        self.written(|monitors| monitors.change(change, Instant::now()), |_| {});
+    }
+
+    /// Has the model write, and says at the top of the page why it was not saved, now or later.
+    fn saving<T>(
+        self: &Rc<Self>,
+        make: impl FnOnce(&mut Monitors) -> Result<T, FileError>,
+        saved: impl Fn(&Rc<Self>) + 'static,
+    ) -> Result<T, FileError> {
+        *self.refused.borrow_mut() = None;
+        let weak = Rc::downgrade(self);
+        let saved = Rc::new(saved);
+        let number = self.asked.get() + 1;
+        let answer = {
+            let saved = saved.clone();
+            move |answer: Result<(), &FileError>| {
+                let Some(view) = weak.upgrade() else {
+                    return;
+                };
+                view.answered.set(view.answered.get().max(number));
+                match answer {
+                    Ok(()) => {
+                        saved(&view);
+                        view.say_saved();
+                    }
+                    Err(error) => {
+                        view.moved_to.take();
+                        view.not_saved(error);
+                        view.monitors.borrow_mut().refused();
+                        view.ask();
+                    }
+                }
+            }
+        };
+        let (result, waits) = asking(|| make(&mut self.monitors.borrow_mut()), answer);
+        if waits {
+            self.asked.set(number);
+        } else if result.is_ok() {
+            saved(self);
+            self.say_saved();
+        }
+        if let Err(error) = &result {
+            // the change is in the model by now, and nothing was written
+            self.monitors.borrow_mut().reload();
+            self.not_saved(error);
+        }
+        result
+    }
+
+    fn not_saved(&self, error: &FileError) {
+        *self.refused.borrow_mut() = Some(Refusal {
+            reason: error.reason.clone(),
+            left: self.monitors.borrow().in_the_file(),
+        });
+        note_refused(&self.notice, &error.reason);
+        // the cards are made again even from the same model: the list the person chose in is not it
+        self.made_from.borrow_mut().clear();
+    }
+
+    /// Told to a screen reader alone.
+    fn say(&self, said: &str) {
+        self.drawing
+            .announce(said, gtk::AccessibleAnnouncementPriority::Medium);
+    }
+
+    fn say_back(&self) {
+        self.say(&gettext("A configuração anterior voltou."));
     }
 
     /// Shows the model after it wrote, or why it could not; and counts down while a change
     /// waits.
-    fn written(self: &Rc<Self>, result: Result<(), koema_config::FileError>) {
-        if let Err(error) = result {
-            // shortcut: only logged; the page shown again puts the control back, and an error
-            // in the file dims the page. Show it on the page if a failed write is ever reported
+    fn written(
+        self: &Rc<Self>,
+        make: impl FnOnce(&mut Monitors) -> Result<(), FileError>,
+        done: impl Fn(&Rc<Self>) + 'static,
+    ) {
+        let saved = self.saving(make, done);
+        if let Err(error) = &saved {
             eprintln!(
                 "{} {error}",
                 gettext("Painel de Configurações: o arranjo não foi gravado:")
@@ -645,7 +768,11 @@ impl View {
                 return glib::ControlFlow::Break;
             };
             let now = Instant::now();
-            let went_back = view.monitors.borrow_mut().tick(now);
+            let over = view.monitors.borrow().seconds_left(now) == Some(0);
+            let went_back = match over {
+                true => view.saving(|monitors| monitors.tick(now), |view| view.say_back()),
+                false => Ok(false),
+            };
             match went_back {
                 Ok(true) | Err(_) => view.show(),
                 Ok(false) => view.show_seconds(&view.monitors.borrow(), now),
@@ -667,15 +794,19 @@ impl View {
 
     fn draw(&self, area: &gtk::DrawingArea, cr: &gtk::cairo::Context, width: i32, height: i32) {
         let mut monitors = self.monitors.borrow().clone();
-        let fit = match (self.drag.get(), self.dragged.get()) {
-            (Some(drag), Some(at)) => {
-                let screen = &mut monitors.layout[drag.monitor].monitor;
-                (screen.x, screen.y) = at;
-                drag.fit
+        let (width, height) = (f64::from(width), f64::from(height));
+        let mut fit = match self.drag.get() {
+            Some(drag) => {
+                if let Some(at) = self.dragged.get() {
+                    let screen = &mut monitors.layout[drag.monitor].monitor;
+                    (screen.x, screen.y) = at;
+                }
+                monitors.fit_dragging(drag.fit, width, height)
             }
-            (Some(drag), None) => drag.fit,
-            _ => monitors.fit(f64::from(width), f64::from(height)),
+            None => monitors.fit(width, height),
         };
+        let line = f64::from(area.create_pango_layout(Some("X")).pixel_size().1);
+        fit.label = 3.0 * line + 2.0 * TEXT_MARGIN.1;
         let color = area.color();
         let (r, g, b) = (
             f64::from(color.red()),
@@ -684,7 +815,6 @@ impl View {
         );
         let moving = self.drag.get().map(|drag| drag.monitor);
         let focused = area.has_focus().then(|| self.selected.get());
-        cr.set_font_size(13.0);
         for drawn in monitors.drawn(&fit) {
             let lit = Some(drawn.monitor) == moving || Some(drawn.monitor) == focused;
             cr.save().ok();
@@ -724,11 +854,18 @@ impl View {
             cr.stroke_preserve().ok();
             cr.clip();
             cr.set_source_rgba(r, g, b, 1.0);
-            // a mirror's rectangle starts under its source's two lines (see `Monitors::drawn`),
-            // and its own two are at the top of it
-            for (line, text) in [&drawn.name, &drawn.resolution].into_iter().enumerate() {
-                cr.move_to(drawn.x + 10.0, drawn.y + 22.0 + 18.0 * line as f64);
-                cr.show_text(text).ok();
+            // the lines there is room for, the connector first
+            let mut top = drawn.y + TEXT_MARGIN.1;
+            for (text, connector) in drawn.lines() {
+                let line = area.create_pango_layout(Some(text));
+                lay_out(&line, drawn.width - 2.0 * TEXT_MARGIN.0, connector);
+                let height = f64::from(line.pixel_size().1);
+                if top + height > drawn.y + drawn.text {
+                    break;
+                }
+                cr.move_to(drawn.x + TEXT_MARGIN.0, top);
+                pangocairo::functions::show_layout(cr, &line);
+                top += height;
             }
             cr.restore().ok();
         }
@@ -748,6 +885,7 @@ impl View {
                 fit,
             }));
             self.selected.set(monitor);
+            self.say_selected();
             // the arrow keys move the monitor clicked
             self.drawing.grab_focus();
         }
@@ -764,25 +902,43 @@ impl View {
         Some((monitor, x + step(dx), y + step(dy)))
     }
 
-    /// Space chooses the next monitor on; an arrow moves it by its own size that way, and the
-    /// snap puts it against the others.
-    fn key(self: &Rc<Self>, key: gtk::gdk::Key) -> glib::Propagation {
+    /// The monitors with a place of their own, which the keys choose from, and the one chosen.
+    fn choices(&self) -> Option<(Vec<usize>, usize)> {
         let monitors = self.monitors.borrow();
         let on: Vec<usize> = (0..monitors.layout.len())
             .filter(|&index| {
                 monitors.layout[index].monitor.enabled && monitors.layout[index].monitor.mirror.is_none()
             })
             .collect();
-        let Some(&first) = on.first() else {
-            return glib::Propagation::Proceed;
-        };
+        let first = *on.first()?;
         let selected = Some(self.selected.get())
             .filter(|index| on.contains(index))
             .unwrap_or(first);
+        Some((on, selected))
+    }
+
+    /// Has the screen reader know which monitor the arrow keys move. Gives its title.
+    fn say_selected(&self) -> Option<String> {
+        let (_, selected) = self.choices()?;
+        let title = self.monitors.borrow().title(selected);
+        self.drawing
+            .update_property(&[gtk::accessible::Property::Description(&title)]);
+        Some(title)
+    }
+
+    /// Space chooses the next monitor on; an arrow moves it that way, as [`Monitors::arrow`] says.
+    fn key(self: &Rc<Self>, key: gtk::gdk::Key) -> glib::Propagation {
+        let Some((on, selected)) = self.choices() else {
+            return glib::Propagation::Proceed;
+        };
         let (dx, dy) = match key {
             gtk::gdk::Key::space => {
                 let next = on.iter().position(|&index| index == selected).unwrap_or(0) + 1;
                 self.selected.set(on[next % on.len()]);
+                if let Some(title) = self.say_selected() {
+                    self.drawing
+                        .announce(&title, gtk::AccessibleAnnouncementPriority::Medium);
+                }
                 self.drawing.queue_draw();
                 return glib::Propagation::Stop;
             }
@@ -792,17 +948,67 @@ impl View {
             gtk::gdk::Key::Down => (0, 1),
             _ => return glib::Propagation::Proceed,
         };
-        let screen = &monitors.layout[selected];
-        let (width, height) = screen.size();
-        let change = Change::Place {
-            monitor: selected,
-            x: screen.monitor.x + dx * width,
-            y: screen.monitor.y + dy * height,
-        };
-        drop(monitors);
         self.selected.set(selected);
-        self.apply(change);
+        let to = self.monitors.borrow().arrow(selected, dx, dy);
+        if let Some((x, y)) = to {
+            self.moved_from.borrow_mut().get_or_insert_with(|| self.places());
+            self.apply(Change::Place {
+                monitor: selected,
+                x,
+                y,
+            });
+        }
         glib::Propagation::Stop
+    }
+
+    fn places(&self) -> Vec<(i32, i32)> {
+        let monitors = self.monitors.borrow();
+        monitors
+            .layout
+            .iter()
+            .map(|s| (s.monitor.x, s.monitor.y))
+            .collect()
+    }
+
+    /// Says where an arrow took the monitor, when the key is let go: held, it moves it again and
+    /// again, and only where it ends is news.
+    fn let_go(&self, key: gtk::gdk::Key) {
+        use gtk::gdk::Key;
+        if !matches!(key, Key::Left | Key::Right | Key::Up | Key::Down) {
+            return;
+        }
+        let Some(from) = self.moved_from.take() else {
+            return;
+        };
+        if self.refused.borrow().is_some() || from == self.places() {
+            return;
+        }
+        let Some((_, selected)) = self.choices() else {
+            return;
+        };
+        let said = self.monitors.borrow().moved_to(selected);
+        if let Some(said) = said {
+            if self.asked.get() > self.answered.get() {
+                *self.moved_to.borrow_mut() = Some(said);
+            } else {
+                self.say(&said);
+            }
+        }
+    }
+
+    /// Says what waited for the disk: the question of a countdown, once, then where a monitor went.
+    fn say_saved(&self) {
+        let now = Instant::now();
+        let monitors = self.monitors.borrow();
+        if monitors.seconds_left(now).is_some() && !self.question_said.replace(true) {
+            self.show_seconds(&monitors, now);
+            self.say(&self.seconds.label());
+        }
+        if self.asked.get() <= self.answered.get()
+            && let Some(said) = self.moved_to.take()
+        {
+            self.say(&said);
+        }
     }
 }
 

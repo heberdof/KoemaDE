@@ -615,7 +615,13 @@ pub fn set_bars(file: &Path, bars: &[Bar]) -> Result<(), FileError> {
 /// [`set_bars`], taking out in the same write each Widget of `names` the Painel made ([`MADE`])
 /// that none of `bars` cites; a Widget written by hand, or with another comment above, stays.
 pub fn set_bars_forgetting(file: &Path, bars: &[Bar], names: &[String]) -> Result<(), FileError> {
-    let (document, island) = current(file)?;
+    let (of, bars, names) = (file.to_owned(), bars.to_vec(), names.to_vec());
+    crate::later::change(file, move |text| with_bars(&of, text, &bars, &names))
+}
+
+/// `text`, the file `file`, with what [`set_bars_forgetting`] changes.
+fn with_bars(file: &Path, text: &str, bars: &[Bar], names: &[String]) -> Result<Option<String>, FileError> {
+    let (document, island) = current(file, text)?;
     let tables: Vec<&Table> = document
         .get("bar")
         .and_then(Item::as_array_of_tables)
@@ -685,7 +691,12 @@ pub fn set_bars_forgetting(file: &Path, bars: &[Bar], names: &[String]) -> Resul
 /// Gives the bar named `from` of the `island.toml` `file` the name `to`, in place, so that its
 /// comments stay. Refused, the file unchanged, as [`set_bars`] is, and when no bar is `from`.
 pub fn rename_bar(file: &Path, from: &str, to: &str) -> Result<(), FileError> {
-    let (mut document, island) = current(file)?;
+    let (of, from, to) = (file.to_owned(), from.to_owned(), to.to_owned());
+    crate::later::change(file, move |text| renamed(&of, text, &from, &to))
+}
+
+fn renamed(file: &Path, text: &str, from: &str, to: &str) -> Result<Option<String>, FileError> {
+    let (mut document, island) = current(file, text)?;
     let Some(at) = island.bars.iter().position(|bar| bar.name == from) else {
         return Err(FileError {
             file: file.to_owned(),
@@ -705,7 +716,7 @@ pub fn rename_bar(file: &Path, from: &str, to: &str) -> Result<(), FileError> {
         None => {
             let mut bars = island.bars;
             bars[at].name = to.into();
-            set_bars(file, &bars)
+            with_bars(file, text, &bars, &[])
         }
     }
 }
@@ -782,12 +793,25 @@ pub fn make_widget(file: &Path, name: &str, widget: &Widget) -> Result<(), FileE
 }
 
 fn widget_written(file: &Path, name: &str, widget: Option<&Widget>, made: bool) -> Result<(), FileError> {
-    let (document, island) = current(file)?;
+    let (of, name, widget) = (file.to_owned(), name.to_owned(), widget.cloned());
+    crate::later::change(file, move |text| {
+        with_widget(&of, text, &name, widget.as_ref(), made)
+    })
+}
+
+fn with_widget(
+    file: &Path,
+    text: &str,
+    name: &str,
+    widget: Option<&Widget>,
+    made: bool,
+) -> Result<Option<String>, FileError> {
+    let (document, island) = current(file, text)?;
     let parent = document.get("widget").and_then(Item::as_table_like);
     let Some(widget) = widget else {
         return match parent.is_some_and(|parent| parent.contains_key(name)) {
             true => put(file, document, &["widget", name], None),
-            false => Ok(()),
+            false => Ok(None),
         };
     };
     let (mut table, was) = match (
@@ -819,10 +843,12 @@ fn widget_written(file: &Path, name: &str, widget: Option<&Widget>, made: bool) 
     }
 }
 
-/// The `island.toml` `file` as it is on disk now, and its Ilha; an error when it is not TOML or
-/// its Ilha has an error, which is never written over.
-fn current(file: &Path) -> Result<(DocumentMut, Island), FileError> {
-    let document = crate::document(file)?;
+/// `text`, the `island.toml` `file` as it is now, and its Ilha; an error when it is not TOML or its
+/// Ilha has an error, which is never written over.
+fn current(file: &Path, text: &str) -> Result<(DocumentMut, Island), FileError> {
+    let document: DocumentMut = text
+        .parse()
+        .map_err(|error| crate::syntax_error(file, text, &error))?;
     let island = read(document.as_table(), &|_| 0, &mut vec![]).map_err(|_| FileError {
         file: file.to_owned(),
         line: None,
@@ -849,9 +875,14 @@ fn edit(table: &mut Table, was: &Table, will: &Table, blank: &Table) {
     }
 }
 
-/// [`crate::set`]s `item` at `path` of `file`, `document` as it is on disk now, unless the Ilha it
+/// `document`, the file `file`, with `item` at `path` as [`crate::set`] does it, unless the Ilha it
 /// gives has an error.
-fn put(file: &Path, mut document: DocumentMut, path: &[&str], item: Option<Item>) -> Result<(), FileError> {
+fn put(
+    file: &Path,
+    mut document: DocumentMut,
+    path: &[&str],
+    item: Option<Item>,
+) -> Result<Option<String>, FileError> {
     let (name, tables) = path.split_last().expect("a key has a name");
     let mut table: &mut dyn TableLike = document.as_table_mut();
     for name in tables {
@@ -864,8 +895,8 @@ fn put(file: &Path, mut document: DocumentMut, path: &[&str], item: Option<Item>
     written(file, document)
 }
 
-/// Writes `document` as the `island.toml` `file`, unless the Ilha it gives has an error.
-fn written(file: &Path, document: DocumentMut) -> Result<(), FileError> {
+/// The text of `document`, to be the `island.toml` `file`, unless the Ilha it gives has an error.
+fn written(file: &Path, document: DocumentMut) -> Result<Option<String>, FileError> {
     if let Err(errors) = read(document.as_table(), &|_| 0, &mut vec![]) {
         let (key, _, reason) = &errors[0];
         return Err(FileError {
@@ -874,7 +905,5 @@ fn written(file: &Path, document: DocumentMut) -> Result<(), FileError> {
             reason: format!("{}: {reason}", key.last().expect("a key has a name")),
         });
     }
-    // a linked file stays linked, as `set` keeps it
-    let file = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_owned());
-    crate::write(&file, &document.to_string())
+    Ok(Some(document.to_string()))
 }

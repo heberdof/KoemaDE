@@ -13,7 +13,7 @@ const KEY_ENTER: u32 = 28;
 const SIZE: (i32, i32) = (1280, 720);
 
 /// The Painel a Widget of the Ilha opens, named as the accessibility tree names its window.
-fn window(seen: &Seen, name: &str) -> seen::Screen {
+pub fn window(seen: &Seen, name: &str) -> seen::Screen {
     seen.screen().window(&format!("{name} do monitor headless-1"))
 }
 
@@ -180,7 +180,7 @@ fn the_ilhas_network_opens_the_wifi_painel_with_the_networks_the_switch_and_the_
 }
 
 /// The Ilha's Widget `name`, as the tree has it now.
-fn widget_of(seen: &Seen, name: &str) -> Option<seen::Node> {
+pub fn widget_of(seen: &Seen, name: &str) -> Option<seen::Node> {
     island_window(&seen.screen(), "main", "headless-1")
         .find("button", name)
         .cloned()
@@ -773,6 +773,47 @@ fn the_painel_de_midia_has_a_gap_under_the_cover_and_the_keyboard_and_names_of_t
         "{}",
         painel().dump()
     );
+}
+
+/// The switch of the lyrics turned off, as the Painel de Configurações writes it, with the Painel de
+/// mídia open: the lyrics leave it and the sung line leaves the Ilha, at once.
+#[test]
+fn turning_the_lyrics_off_takes_them_from_the_open_painel_and_from_the_ilha() {
+    use crate::fake_player::{FakePlayer, song};
+    use glib::variant::ToVariant;
+    let runtime_dir = runtime_dir("letras-desligadas");
+    pin(&runtime_dir, &[]);
+    island(&runtime_dir, "[[bar]]\nname = \"main\"\nright = [\"media\"]\n");
+    let options = runtime_dir.join("config/koema/media.toml");
+    std::fs::write(&options, "lyrics = true\n").unwrap();
+    let bus = Bus::start("letras-desligadas");
+    let mut state = song("Faixa Inventada", &["Ana Inventada"], "Playing");
+    state.metadata.insert("mpris:length".to_owned(), 400_000_000i64.to_variant());
+    // one line in view for as long as the test lasts, so that no change of line redraws anything
+    state.metadata.insert(
+        "xesam:asText".to_owned(),
+        "[00:00.00]primeiro verso inventado\n[05:00.00]segundo verso inventado".to_variant(),
+    );
+    let _player = FakePlayer::start(&bus.address, "org.mpris.MediaPlayer2.fake", state);
+    let seen = Seen::start("shell-letras-desligadas");
+    let mut koema_comp = KoemaComp::new();
+    koema_comp.add_monitor("1", SIZE);
+    let mut shell = real_shell(&runtime_dir, None, Some(&bus), Some(&seen));
+    let widget = widget(&mut koema_comp, &mut shell, &seen, "Faixa Inventada – Ana Inventada");
+    let ilha = || island_window(&seen.screen(), "main", "headless-1");
+    seen.click(&widget);
+    koema_comp.run_until(&mut shell, "the Painel", |k, s| k.panel_with_the_keyboard(s));
+    let painel = || window(&seen, "Mídia");
+    koema_comp.run_until(&mut shell, "the lyrics", |_, _| {
+        (painel().says("primeiro verso inventado") && ilha().says("primeiro verso inventado")).then_some(())
+    });
+
+    std::fs::write(&options, "lyrics = false\n").unwrap();
+    koema_comp.run_until(&mut shell, "the lyrics gone", |_, _| {
+        (!painel().says("primeiro verso inventado") && !ilha().says("primeiro verso inventado")).then_some(())
+    });
+    assert!(painel().find("group", "Letra da música").is_none(), "{}", painel().dump());
+    assert!(painel().says("Faixa Inventada"), "the Painel stays, with the song: {}", painel().dump());
 }
 
 /// A long lyric that scrolls: the line sung now is in the middle of what shows, and when the song

@@ -18,7 +18,7 @@ use std::{
 
 use gettextrs::gettext;
 use gtk4::{gdk, gio, glib, prelude::*};
-use koema_shell::notifications::dbus::{NAME, PATH};
+use koema_shell::notifications::dbus::{InTurn, NAME, PATH};
 
 use crate::koema_comp::{KoemaComp, RecordingEnd};
 
@@ -33,6 +33,7 @@ struct Shown {
     id: Cell<u32>,
     /// The picture the click opens; empty when it was not saved.
     path: RefCell<String>,
+    posting: InTurn,
 }
 
 /// Tells of each screenshot Koema Comp tells of, now and from now on, on `session`.
@@ -77,8 +78,14 @@ pub fn follow(koema_comp: &Rc<KoemaComp>, session: &gio::DBusConnection) {
         if koema_comp.received.borrow().session_locked {
             return;
         }
-        for (path, reason) in std::mem::take(&mut koema_comp.received.borrow_mut().recordings_stopped) {
-            post(&session, &shown_video, recording_notice(path, reason));
+        for (path, reason, began, silent) in
+            std::mem::take(&mut koema_comp.received.borrow_mut().recordings_stopped)
+        {
+            post(
+                &session,
+                &shown_video,
+                recording_notice(path, reason, began, silent),
+            );
         }
     });
 }
@@ -137,11 +144,27 @@ fn screenshot_notice(path: String) -> Notice {
     }
 }
 
-fn recording_notice(path: String, reason: RecordingEnd) -> Notice {
-    let (summary, body) = match reason {
-        _ if path.is_empty() || reason == RecordingEnd::Failed => (
+fn recording_notice(path: String, reason: RecordingEnd, began: bool, silent: bool) -> Notice {
+    let (summary, mut body) = match reason {
+        // with no file, the compositor refused it: a full disk ended one that had started with its file
+        RecordingEnd::DiskFull if path.is_empty() => (
+            gettext("Gravação não iniciada"),
+            gettext("O disco está quase cheio. Libere espaço para gravar a tela."),
+        ),
+        RecordingEnd::Cancelled => (gettext("Gravação não iniciada"), String::new()),
+        // a start that failed, or was given up: there was never a recording to save
+        _ if path.is_empty() && !began => (
+            gettext("Gravação não iniciada"),
+            gettext("Não foi possível gravar a tela."),
+        ),
+        _ if path.is_empty() => (
             gettext("Gravação não salva"),
             gettext("Não foi possível gravar a tela."),
+        ),
+        // with its file: the encoder died or was killed, and what it had written is a video
+        RecordingEnd::Failed => (
+            gettext("Gravação salva"),
+            gettext("O fim da gravação pode estar faltando por causa de um erro."),
         ),
         RecordingEnd::DiskFull => (
             gettext("Gravação salva"),
@@ -149,11 +172,14 @@ fn recording_notice(path: String, reason: RecordingEnd) -> Notice {
         ),
         _ => (gettext("Gravação salva"), file_name(&path)),
     };
-    let path = if reason == RecordingEnd::Failed {
-        String::new()
-    } else {
-        path
-    };
+    // a video with no sound that was asked for is never told as only saved
+    if silent && !path.is_empty() {
+        let missing = gettext("Faltou som na gravação.");
+        body = match reason {
+            RecordingEnd::Saved => missing,
+            _ => format!("{body}\n{missing}"),
+        };
+    }
     Notice {
         icon: RECORDING_ICON,
         summary,
@@ -188,20 +214,22 @@ fn post(session: &gio::DBusConnection, shown: &Rc<Shown>, notice: Notice) {
     } else {
         vec!["default".to_owned(), action]
     };
-    *shown.path.borrow_mut() = path;
-    let args = (
-        "Koema Shell",
-        shown.id.get(),
-        icon,
-        summary,
-        body,
-        actions,
-        hints,
-        -1i32,
-    )
-        .to_variant();
     let (session, shown) = (session.clone(), shown.clone());
-    glib::spawn_future_local(async move {
+    let posting = shown.clone();
+    posting.posting.then(async move {
+        // what a click opens is what the card on screen says
+        *shown.path.borrow_mut() = path;
+        let args = (
+            "Koema Shell",
+            shown.id.get(),
+            icon,
+            summary,
+            body,
+            actions,
+            hints,
+            -1i32,
+        )
+            .to_variant();
         let told = session
             .call_future(
                 Some(NAME),
@@ -221,4 +249,60 @@ fn post(session: &gio::DBusConnection, shown: &Rc<Shown>, notice: Notice) {
             Err(error) => eprintln!("{} {error}", gettext("Koema Shell: captura de tela:")),
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(path: &str, reason: RecordingEnd, began: bool, silent: bool) -> (String, String) {
+        let notice = recording_notice(path.to_owned(), reason, began, silent);
+        (notice.summary, notice.body)
+    }
+
+    fn of(summary: &str, body: &str) -> (String, String) {
+        (summary.to_owned(), body.to_owned())
+    }
+
+    #[test]
+    fn a_recording_that_never_began_or_lacks_sound_is_not_told_as_the_others() {
+        // the key pressed twice cancels; a start that failed says why
+        assert_eq!(
+            said("", RecordingEnd::Cancelled, false, false),
+            of("Gravação não iniciada", "")
+        );
+        assert_eq!(
+            said("", RecordingEnd::Failed, false, false),
+            of("Gravação não iniciada", "Não foi possível gravar a tela.")
+        );
+        // its end may be missing, and saved all the same
+        let early = recording_notice("/v/a.mp4".to_owned(), RecordingEnd::Failed, true, false);
+        assert_eq!(
+            (early.summary.as_str(), early.body.as_str(), early.path.as_str()),
+            (
+                "Gravação salva",
+                "O fim da gravação pode estar faltando por causa de um erro.",
+                "/v/a.mp4"
+            )
+        );
+        assert_eq!(
+            said("", RecordingEnd::Failed, true, false),
+            of("Gravação não salva", "Não foi possível gravar a tela.")
+        );
+        assert_eq!(
+            said("/v/a.mp4", RecordingEnd::Saved, true, true),
+            of("Gravação salva", "Faltou som na gravação.")
+        );
+        assert_eq!(
+            said("/v/a.mp4", RecordingEnd::Saved, true, false),
+            of("Gravação salva", "a.mp4")
+        );
+        assert_eq!(
+            said("/v/a.mp4", RecordingEnd::DiskFull, true, true),
+            of(
+                "Gravação salva",
+                "A gravação parou porque o disco está quase cheio.\nFaltou som na gravação."
+            )
+        );
+    }
 }

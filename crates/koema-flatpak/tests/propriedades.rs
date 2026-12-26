@@ -19,8 +19,10 @@ use proptest::prelude::*;
 // ---------------------------------------------------------------------------------------- harness
 
 fn config(default: u32) -> ProptestConfig {
-    let mut config = ProptestConfig::default();
-    config.failure_persistence = None;
+    let mut config = ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    };
     if std::env::var_os("PROPTEST_CASES").is_none() {
         config.cases = default;
     }

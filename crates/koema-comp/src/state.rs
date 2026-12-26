@@ -67,7 +67,7 @@ use crate::{
     animation::Clock,
     arrangement::monitor_id,
     cursor::Cursor,
-    focus::{KeyboardFocusTarget, Owed},
+    focus::{By, KeyboardFocusTarget, Owed},
     frame::{self, pending_title_bar_height},
     handlers::{compositor, xdg_shell},
     tiling::Area,
@@ -193,6 +193,14 @@ pub struct State {
     pub seat: Seat<Self>,
     /// The window that had the keyboard before a superfície ancorada took it, to give it back.
     pub(crate) focus_before_layer: Option<WindowElement>,
+    /// The toplevels whose app took their picture away: no window until they are drawn again.
+    pub(crate) undrawn: Vec<smithay::wayland::shell::xdg::ToplevelSurface>,
+    /// When a monitor last came or went, on the monotonic clock.
+    pub(crate) monitors_changed_at: Option<Duration>,
+    /// A prompt that may be made again after that: nobody has the keyboard meanwhile.
+    pub(crate) prompt_wait: Option<crate::focus::PromptWait>,
+    /// The layer surface that had the keyboard to itself as the last monitor went, for the next one.
+    pub(crate) layer_with_no_monitor: Option<smithay::desktop::LayerSurface>,
     /// The window to give the keyboard back to once its monitor is back.
     pub(crate) focus_owed: Option<Owed>,
     /// The Koema Shell told to give the keyboard to its taskbar, and when: it may, for a second.
@@ -205,9 +213,9 @@ pub struct State {
         smithay::reexports::wayland_server::backend::ClientId,
         std::time::Duration,
     )>,
-    /// The bar of the Ilha that had the keyboard when a Painel took it from it, to give it back
-    /// to when the Painel goes.
-    pub(crate) island_before_panel:
+    /// The layer surface that gets the keyboard when the one that has it goes: the bar of the Ilha
+    /// a Painel took it from, or a Painel opened while another had it to itself.
+    pub(crate) layer_before_layer:
         Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
     pub(crate) title_bar_pointer: frame::TitleBarPointer,
     pub cursor: Cursor,
@@ -234,6 +242,8 @@ pub struct State {
     /// Tiling, and that one: the first keeps the look of the focus until the arrangement with
     /// the new one shows.
     pub(crate) kept_focus_look: Option<(WindowElement, WindowElement)>,
+    /// Which window may take the keyboard as it draws first.
+    pub(crate) turns: crate::turns::Turns,
     /// The Áreas de Trabalho, by number, a rule sent a window to that were not there, which
     /// the log told once.
     pub missing_workspaces_told: Vec<u32>,
@@ -271,6 +281,8 @@ pub struct State {
     /// A key reached the lock screen or the login screen since it got the keyboard: the nudge
     /// is then no more (see [`State::nudge_screen_reader`]).
     pub(crate) screen_reader_keys: bool,
+    /// What the leitor de tela asked of the keyboard.
+    pub(crate) reader_keys: crate::reader_keys::ReaderKeys,
     /// `appearance.toml` was read at least once.
     pub(crate) appearance_known: bool,
     /// The login screen's folder: where a session tells the next login screen the user's
@@ -636,10 +648,14 @@ impl State {
             xwayland: XWaylandProcess::default(),
             seat,
             focus_before_layer: None,
+            monitors_changed_at: None,
+            prompt_wait: None,
+            layer_with_no_monitor: None,
+            undrawn: Vec::new(),
             focus_owed: None,
             taskbar_keyboard_asked: None,
             island_keyboard_asked: None,
-            island_before_panel: None,
+            layer_before_layer: None,
             title_bar_pointer: Default::default(),
             cursor: Cursor::default(),
             redraw_queued: true,
@@ -651,6 +667,7 @@ impl State {
             clipboard: Default::default(),
             layout_wait: None,
             kept_focus_look: None,
+            turns: Default::default(),
             missing_workspaces_told: Vec::new(),
             openings: Vec::new(),
             movings: Vec::new(),
@@ -666,6 +683,7 @@ impl State {
             screen_reader: None,
             screen_reader_nudge: None,
             screen_reader_keys: false,
+            reader_keys: Default::default(),
             appearance_known: false,
             login_state_dir: None,
             connected: Vec::new(),
@@ -737,6 +755,9 @@ impl State {
     /// told what changed and the replies queued for clients are sent.
     pub fn after_dispatch(&mut self) {
         self.end_layout_wait_when_due();
+        // after the pictures the layout held, before anyone is told who has the keyboard
+        self.settle_turns();
+        self.end_prompt_wait_when_due();
         self.space.refresh();
         self.refresh_clipboard();
         self.popups.cleanup();
@@ -753,6 +774,8 @@ impl State {
         self.tell_sharing(Instant::now());
         self.tell_events();
         self.refresh_lock();
+        self.replace_dead_locker();
+        self.end_nudge_if_given();
         self.recording_tick();
         self.refresh_idle();
         self.sync_pointer_constraint();
@@ -1059,8 +1082,16 @@ impl State {
                 .collect();
             for output in coming {
                 self.mirrors.retain(|mirror| *mirror != output);
+                let waiting = self.layer_with_no_monitor.take();
+                // not the session's first, with no surface there to be made again
+                if waiting.is_some() || self.space.outputs().next().is_some() {
+                    self.monitors_changed();
+                }
                 let owners = self.window_owners();
                 self.space.map_output(&output, (0, 0));
+                if let Some(layer) = waiting.filter(smithay::utils::IsAlive::alive) {
+                    let _ = layer_map_for_output(&output).map_layer(&layer);
+                }
                 // fractional even when whole: apps that only know whole scales get the next one up
                 let scale = Scale::Fractional(self.scale_for(&output));
                 output.change_current_state(None, None, Some(scale), None);
@@ -1092,6 +1123,7 @@ impl State {
     /// go to a monitor that stays, clients are told it is gone and the monitors to its right
     /// move left to close the gap.
     fn retire(&mut self, output: &Output) {
+        self.monitors_changed();
         self.fail_captures(Some(output));
         // unplugged or a mirror now, no picture of its own comes any more
         let name = output.name();
@@ -1101,12 +1133,31 @@ impl State {
         self.stop_ext_sessions(output);
         // a dragged window would be put back on screen by the drag
         self.end_grab();
+        let exclusive = self.exclusive_layer();
+        let typed_in = self.focused_layer().filter(|layer| Some(layer) == exclusive.as_ref());
         let mut layers = layer_map_for_output(output);
+        let mut stays = None;
         for layer in layers.layers().cloned().collect::<Vec<_>>() {
-            layer.layer_surface().send_close();
             layers.unmap_layer(&layer);
+            if Some(&layer) == exclusive.as_ref() && !Self::named_its_monitor(&layer) {
+                stays = Some(layer);
+            } else {
+                layer.layer_surface().send_close();
+            }
         }
         drop(layers);
+        // the one with the keyboard to itself is moved, not closed, unless it named this monitor: a
+        // password half typed in it would go on in a window
+        if let Some(layer) = stays {
+            match self.space.outputs().find(|other| *other != output) {
+                Some(other) => _ = layer_map_for_output(other).map_layer(&layer),
+                None => self.layer_with_no_monitor = Some(layer),
+            }
+        } else if let Some(layer) = typed_in.filter(Self::named_its_monitor)
+            && self.layer_for(layer.wl_surface()).is_none()
+        {
+            self.wait_for_prompt(&layer);
+        }
         self.move_workspaces_away(output);
         let owners = self.window_owners();
         self.space.unmap_output(output);
@@ -1728,25 +1779,44 @@ impl State {
     }
 
     /// Gives `window` the keyboard focus and raises it above the others; `None` unfocuses all.
-    pub(crate) fn focus_window(&mut self, window: Option<WindowElement>, serial: Serial) {
-        self.give_focus(window, serial, true);
+    /// One that has not drawn yet gets it at its first picture (see [`crate::turns`]).
+    pub(crate) fn focus_window(&mut self, window: Option<WindowElement>, serial: Serial, by: By) {
+        self.give_focus(window, serial, true, by);
     }
 
     /// [`focus_window`](Self::focus_window), raising `window` or leaving every window where it
     /// is in front of or behind the others.
-    pub(crate) fn give_focus(&mut self, window: Option<WindowElement>, serial: Serial, raise: bool) {
+    pub(crate) fn give_focus(&mut self, window: Option<WindowElement>, serial: Serial, raise: bool, by: By) {
+        if !self.may_give_focus(window.as_ref(), by) {
+            return;
+        }
+        let target = self.show_focus(window.as_ref(), raise, by);
+        if by == By::Turn
+            && let Some(target) = target.as_ref().filter(|w| self.painel_holds_against(w))
+        {
+            // it looks active, as any window under a Painel, and gets the keyboard after it
+            self.focus_before_layer = Some(target.clone());
+            target.set_asks_attention(true);
+            return;
+        }
+        self.set_keyboard_focus(target.map(KeyboardFocusTarget::Window), serial);
+    }
+
+    /// All of [`give_focus`](Self::give_focus) but the keyboard: `window` is in front and looks
+    /// active. The window that is to have the keyboard with it is returned.
+    pub(crate) fn show_focus(&mut self, window: Option<&WindowElement>, raise: bool, by: By) -> Option<WindowElement> {
         // the focus going on elsewhere than to the window opening
         if self
             .kept_focus_look
             .as_ref()
-            .is_some_and(|(_, new)| Some(new) != window.as_ref())
+            .is_some_and(|(_, new)| Some(new) != window && (by != By::Itself || new.has_picture()))
         {
             self.release_focus_look();
         }
         // who gets the keyboard and looks active: the modal child on screen of the window, if any;
         // the family is raised from `window` all the same
-        let target = window.as_ref().map(|w| self.modal_front(w));
-        match &window {
+        let target = window.map(|w| self.modal_front(w));
+        match window {
             Some(window) => {
                 self.note_focus(window);
                 // its dialogs (X11 or Wayland), and theirs, stay in front of it
@@ -1791,13 +1861,13 @@ impl State {
                 toplevel.send_pending_configure();
             }
         }
-        self.set_keyboard_focus(target.map(KeyboardFocusTarget::Window), serial);
+        target
     }
 
     /// The window that gets the keyboard when `window` is to: its modal child that is on screen
-    /// (mapped: not minimised, on the Área de Trabalho shown) and the one most in front, and in
-    /// turn its own modal child; `window` itself when it has none.
-    fn modal_front(&self, window: &WindowElement) -> WindowElement {
+    /// (drawn and mapped: not minimised, on the Área de Trabalho shown) and the one most in front,
+    /// and in turn its own modal child; `window` itself when it has none.
+    pub(crate) fn modal_front(&self, window: &WindowElement) -> WindowElement {
         let mut front = window.clone();
         let mut seen = vec![front.clone()]; // an app may make two windows each other's parent
         // the elements go from back to front
@@ -1805,7 +1875,7 @@ impl State {
             .space
             .elements()
             .rev()
-            .find(|w| w.is_modal_child() && w.is_child_of(&front) && !seen.contains(w))
+            .find(|w| w.is_modal_child() && w.is_child_of(&front) && !seen.contains(w) && w.has_picture())
         {
             seen.push(modal.clone());
             front = modal.clone();
@@ -1830,7 +1900,7 @@ impl State {
         let next = || successor.or_else(|| self.front_window_near(output.as_ref()));
         if self.focused_window().as_ref() == Some(window) {
             let next = next();
-            self.focus_window(next, SERIAL_COUNTER.next_serial());
+            self.focus_window(next, SERIAL_COUNTER.next_serial(), By::Itself);
         } else if self.focus_before_layer.as_ref() == Some(window) {
             // it looks active meanwhile, as the one that closed did
             self.focus_before_layer = next();

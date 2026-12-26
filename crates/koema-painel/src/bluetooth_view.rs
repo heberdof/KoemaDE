@@ -199,21 +199,38 @@ impl View {
     /// The found devices: one that came is added at the end, one that went is taken away, and
     /// the others are not touched, so that the keyboard does not jump while BlueZ finds more.
     fn show_nearby(self: &Rc<Self>, nearby: &[NearbyShown]) {
-        self.nearby.0.set_visible(self.source.attending());
         let mut rows = self.nearby_rows.borrow_mut();
-        let gone: Vec<usize> = (0..rows.len())
-            .filter(|&at| !nearby.iter().any(|device| device.path == rows[at].path))
-            .collect();
-        for at in gone.into_iter().rev() {
-            let row = rows.remove(at);
-            let focused = row.pair.is_focus();
-            self.nearby.1.remove(&row.root);
-            if focused {
-                // the next device, or the one before it, or the switch
-                match rows.get(at).or_else(|| rows.last()) {
-                    Some(next) => next.pair.grab_focus(),
-                    None => self.switch.grab_focus(),
-                };
+        // where the keyboard is, asked before the section may be hidden, which takes it away
+        let held = rows.iter().enumerate().find_map(|(at, row)| {
+            let on_line = row.root.is_focus();
+            (on_line || row.pair.is_focus()).then(|| (at, row.path.clone(), on_line))
+        });
+        self.nearby.0.set_visible(self.source.attending());
+        let listed = |path: &str| nearby.iter().any(|device| device.path == path);
+        // how many stay before the one with the keyboard: where the next one will be
+        let at = held.as_ref().map_or(0, |(at, ..)| {
+            rows[..*at].iter().filter(|row| listed(&row.path)).count()
+        });
+        rows.retain(|row| {
+            let stays = listed(&row.path);
+            if !stays {
+                self.nearby.1.remove(&row.root);
+            }
+            stays
+        });
+        if let Some((_, path, on_line)) = held
+            && !listed(&path)
+        {
+            // paired: its line among the paired ones. Else from the line only the switch, and from
+            // Parear the next device, or the one before it
+            if let Some(line) = self.paired(&path) {
+                hold(&line);
+            } else if let Some(next) = rows.get(at).or_else(|| rows.last())
+                && !on_line
+            {
+                next.pair.grab_focus();
+            } else {
+                self.switch.grab_focus();
             }
         }
         for device in nearby {
@@ -238,6 +255,7 @@ impl View {
         let pair = gtk::Button::builder().child(&gtk::Label::new(None)).build();
         pair.set_valign(gtk::Align::Center);
         line.end.append(&pair);
+        holding(&line.root);
         self.nearby.1.append(&line.root);
         pair.connect_clicked(glib::clone!(
             #[weak(rename_to = view)]
@@ -278,15 +296,30 @@ impl View {
         if !had_the_keyboard {
             return;
         }
+        // accepted: the device is among the paired ones now
+        if let Some(line) = self.paired(&path) {
+            hold(&line);
+            return;
+        }
         let rows = self.nearby_rows.borrow();
         match rows.iter().find(|row| row.path == path) {
             Some(row) if row.pair.is_sensitive() => {
                 row.pair.grab_focus();
             }
-            _ => {
+            // greyed while it pairs: the device's line takes the keyboard, and says which
+            // device it is; an Enter there turns nothing off, as one on the switch would
+            Some(row) => hold(&row.root),
+            None => {
                 self.switch.grab_focus();
             }
         }
+    }
+
+    /// The line of a paired device, while the list is shown: not with the adapter off.
+    fn paired(&self, path: &str) -> Option<gtk::Box> {
+        let rows = self.rows.borrow();
+        let row = rows.iter().find(|row| row.path == path)?;
+        self.devices.0.get_visible().then(|| row.root.clone())
     }
 
     /// Parear, in the question: what is asked is answered.
@@ -322,24 +355,44 @@ impl View {
             .root
             .set_visible(shown.on && shown.devices.is_empty());
 
-        // the question goes when its device does
+        // the question goes when its device does; with the keyboard in it, as from the device
+        let mut left = None;
         let asked = self.forget.asked.borrow().clone();
-        if asked.is_some_and(|path| !shown.devices.iter().any(|device| device.path == path)) {
+        if let Some(path) = asked.filter(|path| !shown.devices.iter().any(|device| device.path == *path)) {
+            if self
+                .forget
+                .root
+                .state_flags()
+                .contains(gtk::StateFlags::FOCUS_WITHIN)
+            {
+                left = Some(path);
+            }
             self.forget.close();
         }
-        self.show_devices(&shown.devices);
+        self.show_devices(&shown.devices, left);
     }
 
     /// The paired devices: made anew only when the devices change, so that a button keeps the
-    /// keyboard through a change of state or of battery.
-    fn show_devices(self: &Rc<Self>, devices: &[DeviceShown]) {
+    /// keyboard through a change of state or of battery. Made anew, the keyboard stays with its
+    /// device.
+    fn show_devices(self: &Rc<Self>, devices: &[DeviceShown], left: Option<String>) {
         let mut rows = self.rows.borrow_mut();
         let same = rows.len() == devices.len()
             && rows
                 .iter()
                 .zip(devices)
                 .all(|(row, device)| row.path == device.path);
+        // where the keyboard is, asked before its row goes: the device, and which of its controls
+        let mut held = None;
         if !same {
+            held = rows.iter().enumerate().find_map(|(at, row)| {
+                if left.as_ref() == Some(&row.path) {
+                    return Some((at, row.path.clone(), 0));
+                }
+                let controls = [row.root.is_focus(), row.connect.is_focus(), row.forget.is_focus()];
+                let control = controls.iter().position(|has| *has)?;
+                Some((at, row.path.clone(), control))
+            });
             for row in rows.drain(..) {
                 self.devices.1.remove(&row.root);
             }
@@ -347,6 +400,25 @@ impl View {
         }
         for (row, device) in rows.iter().zip(devices) {
             row.show(device);
+        }
+        let Some((at, path, control)) = held else {
+            return;
+        };
+        match rows.iter().find(|row| row.path == path) {
+            Some(row) if control == 1 && row.connect.is_sensitive() => {
+                row.connect.grab_focus();
+            }
+            Some(row) if control == 2 => {
+                row.forget.grab_focus();
+            }
+            Some(row) => hold(&row.root),
+            // its device went: the next one's line, or the one before it, or the switch
+            None => match rows.get(at).or_else(|| rows.last()) {
+                Some(next) => hold(&next.root),
+                None => {
+                    self.switch.grab_focus();
+                }
+            },
         }
     }
 
@@ -364,6 +436,7 @@ impl View {
         forget.set_valign(gtk::Align::Center);
         line.end.append(&connect);
         line.end.append(&forget);
+        holding(&line.root);
         self.devices.1.append(&line.root);
         connect.connect_clicked(glib::clone!(
             #[weak(rename_to = view)]
@@ -417,6 +490,47 @@ impl View {
     }
 }
 
+/// Gives the keyboard to a device's line.
+fn hold(line: &gtk::Box) {
+    line.set_focusable(true);
+    line.grab_focus();
+}
+
+/// A line that may hold the keyboard: focusable only while it does (no stop for Tab), and Enter and
+/// Space do nothing on it, not even start a search.
+fn holding(line: &gtk::Box) {
+    let focus = gtk::EventControllerFocus::new();
+    focus.connect_leave(|focus| {
+        if let Some(line) = focus.widget() {
+            line.set_focusable(false);
+        }
+    });
+    line.add_controller(focus);
+    let keys = gtk::EventControllerKey::new();
+    keys.connect_key_pressed(|keys, key, _, _| {
+        use gtk::gdk::Key;
+        let on_line = keys.widget().is_some_and(|line| line.is_focus());
+        let presses = [
+            Key::space,
+            Key::KP_Space,
+            Key::Return,
+            Key::KP_Enter,
+            Key::ISO_Enter,
+        ];
+        match on_line && presses.contains(&key) {
+            true => glib::Propagation::Stop,
+            false => glib::Propagation::Proceed,
+        }
+    });
+    line.add_controller(keys);
+}
+
+/// What a line says when it has the keyboard.
+fn say(line: &gtk::Box, name: &str, more: &str) {
+    let said = format!("{name}, {more}");
+    line.update_property(&[gtk::accessible::Property::Label(&said)]);
+}
+
 impl NearbyRow {
     fn show(&self, device: &NearbyShown) {
         // plain text, whatever the name has in it
@@ -438,6 +552,13 @@ impl NearbyRow {
         self.pair.set_sensitive(!device.pairing);
         self.pair
             .update_property(&[gtk::accessible::Property::Label(&accessible)]);
+        // what the line says when it has the keyboard: what is read on it
+        let now = if device.pairing {
+            &device.state
+        } else {
+            &device.kind
+        };
+        say(&self.root, &device.name, now);
     }
 }
 
@@ -457,6 +578,7 @@ impl Row {
         self.details.set_label(&line);
         self.details.set_visible(!line.is_empty());
         self.details.set_tooltip_text(Some(&line));
+        say(&self.root, &device.name, &line);
         // the button says what a click does; while it is tried, what is being done
         let (label, accessible) = match (device.trying, device.connected) {
             (true, _) => (device.state.clone(), device.state.clone()),
@@ -474,7 +596,12 @@ impl Row {
         if let Some(text) = self.connect.child().and_downcast::<gtk::Label>() {
             text.set_label(&label);
         }
+        let had = self.connect.is_focus();
         self.connect.set_sensitive(!device.trying);
+        // greyed, it drops the keyboard: the device's line takes it
+        if had && device.trying {
+            hold(&self.root);
+        }
         self.connect
             .update_property(&[gtk::accessible::Property::Label(&accessible)]);
         // TRANSLATORS: the button that forgets a paired Bluetooth device, {device} its name
@@ -698,7 +825,9 @@ impl Ask {
     /// Closes the question and empties the field; the device it was about and whether the
     /// keyboard was in it, if it was open.
     fn close(&self) -> Option<(String, bool)> {
-        let had_the_keyboard = self.entry.is_focus() || self.pair.is_focus() || self.cancel.is_focus();
+        // the keyboard is in the text inside the entry, never on the entry itself
+        let typing = self.entry.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN);
+        let had_the_keyboard = typing || self.pair.is_focus() || self.cancel.is_focus();
         self.entry.set_text("");
         self.reveal.set_active(false);
         let asking = self.asking.take()?;

@@ -29,7 +29,7 @@ use smithay::{
     wayland::{Dispatch2, GlobalDispatch2},
 };
 
-use crate::{State, window::WindowElement};
+use crate::{State, focus::By, state::ClientState, window::WindowElement};
 
 /// The bound window lists and the windows they were told of.
 #[derive(Default)]
@@ -45,6 +45,8 @@ struct Toplevel {
     sent: Snapshot,
     /// one per bound list, with the `wl_output`s it was told the window entered
     handles: Vec<(ZwlrForeignToplevelHandleV1, Vec<WlOutput>)>,
+    /// of those handles, the ones told a parent, with the parent's
+    parents: Vec<(ZwlrForeignToplevelHandleV1, ZwlrForeignToplevelHandleV1)>,
     /// where a list shows it, relative to one of its surfaces: the last `set_rectangle`
     rectangle: Option<(WlSurface, Rectangle<i32, Logical>)>,
 }
@@ -60,6 +62,40 @@ struct Snapshot {
 }
 
 impl ForeignToplevels {
+    /// Tells each handle whose child its window is, or that it is no longer one, if that changed. Once
+    /// every window has its handle: a child may be announced before its parent.
+    fn tell_parents(&mut self) {
+        for at in 0..self.toplevels.len() {
+            let child = &self.toplevels[at];
+            let parent = (self.toplevels.iter())
+                .find(|t| t.window != child.window && child.window.is_child_of(&t.window));
+            if parent.is_none() && child.parents.is_empty() {
+                continue;
+            }
+            let mut told = Vec::new();
+            // the event came in version 3
+            for (handle, _) in child.handles.iter().filter(|(h, _)| h.version() >= 3) {
+                // shortcut: a client with two lists is told one's parent in the other; keep each
+                // handle's list with it if one ever binds two
+                let mut of_parent = parent.iter().flat_map(|parent| &parent.handles);
+                let wanted = of_parent
+                    .find(|(h, _)| h.client() == handle.client())
+                    .map(|(h, _)| h);
+                let before = child
+                    .parents
+                    .iter()
+                    .find(|(h, _)| h == handle)
+                    .map(|(_, parent)| parent);
+                if wanted != before {
+                    handle.parent(wanted);
+                    handle.done();
+                }
+                told.extend(wanted.map(|parent| (handle.clone(), parent.clone())));
+            }
+            self.toplevels[at].parents = told;
+        }
+    }
+
     /// The open window `handle` stands for.
     pub(crate) fn window_of(&self, handle: &ZwlrForeignToplevelHandleV1) -> Option<WindowElement> {
         self.toplevels
@@ -213,6 +249,7 @@ impl State {
                         window,
                         sent: snapshot,
                         handles: Vec::new(),
+                        parents: Vec::new(),
                         rectangle: None,
                     };
                     for manager in &lists.managers {
@@ -222,6 +259,33 @@ impl State {
                 }
             }
         }
+        lists.tell_parents();
+    }
+
+    /// The modal child of `window`: the front one on screen, else the last of those hidden or minimised.
+    /// An X11 one too, though it may name any program's window as its parent (see
+    /// [`WindowElement::is_modal_child`]): it gains nothing, an X11 program can already bring its own
+    /// window forward with the keyboard, and without it closing its parent would show nothing.
+    fn modal_child_of(&self, window: &WindowElement) -> Option<WindowElement> {
+        let modal = |w: &WindowElement| w.is_modal_child() || w.x11_surface().is_some_and(|s| s.is_modal());
+        let on_screen = self.space.elements().rev().cloned();
+        let listed = self.listed_windows().into_iter().rev().map(|(w, _)| w);
+        on_screen
+            .chain(listed)
+            .find(|w| w != window && w.is_child_of(window) && modal(w))
+    }
+
+    /// `client` got the last press of all: what it asks now, the user asked it.
+    fn pressed_last(&self, client: &Client) -> bool {
+        let pressed = |data: &ClientState| *data.last_press.lock().unwrap();
+        self.last_press.is_some() && client.get_data::<ClientState>().and_then(pressed) == self.last_press
+    }
+
+    /// `window`, on screen or minimised, is of an Área de Trabalho shown.
+    fn is_of_area_shown(&self, window: &WindowElement) -> bool {
+        let shown = self.workspaces.values().map(|w| &w.list[w.visible]);
+        let mut minimized = shown.flat_map(|workspace| &workspace.minimized);
+        self.space.elements().any(|w| w == window) || minimized.any(|(w, _)| w == window)
     }
 }
 
@@ -286,7 +350,7 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, State> for Handle {
     fn request(
         &self,
         state: &mut State,
-        _client: &Client,
+        client: &Client,
         handle: &ZwlrForeignToplevelHandleV1,
         request: zwlr_foreign_toplevel_handle_v1::Request,
         _dh: &DisplayHandle,
@@ -300,9 +364,21 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, State> for Handle {
         // shortcut: maximising acts only on a window on screen, not on one on a hidden Área
         // de Trabalho or minimised; upgrade if a Barra de Tarefas offers it there
         let on_screen = state.space.elements().any(|w| *w == window);
+        let mut to_user = window.clone();
+        if let Request::Close = request {
+            window.close();
+            // its app does not close it while a modal child is open: that one is what the user has to see
+            let Some(child) = state.modal_child_of(&window) else {
+                return;
+            };
+            // asked with no press of the user's, or from another Área, it takes them from nothing
+            if !state.pressed_last(client) || !state.is_of_area_shown(&child) {
+                return state.window_asks_attention(&child);
+            }
+            to_user = child;
+        }
         match request {
-            Request::Activate { .. } => state.activate_window(&window),
-            Request::Close => window.close(),
+            Request::Activate { .. } | Request::Close => state.activate_window(&to_user, By::User),
             Request::SetMinimized => state.minimize_window(&window),
             Request::UnsetMinimized => state.unminimize_window(&window),
             Request::SetMaximized if on_screen => state.set_maximized(&window, true),

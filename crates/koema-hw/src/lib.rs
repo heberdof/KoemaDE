@@ -186,10 +186,38 @@ impl Driver {
     pub fn packages32(self) -> &'static [&'static str] {
         match self {
             Driver::Nvidia(nvidia::Branch::Current) => &["lib32-nvidia-utils"],
-            // the 580 branch has no 32-bit package in the repositories yet
+            // not in the repositories yet: left aside until it is
+            Driver::Nvidia(nvidia::Branch::Legacy580) => &["lib32-nvidia-580xx-utils"],
             _ => &[],
         }
     }
+}
+
+/// The 32-bit Vulkan driver Steam needs for each video card of the plan, each once. Without one on
+/// its command line `pacman` takes the first that provides it, NVIDIA's, which on any other card
+/// is dead weight and on one with the open driver turns that driver off.
+pub fn drivers32_of_steam(items: &[Item]) -> Vec<&'static str> {
+    let of = |item: &Item| match (item.driver, item.device.vendor) {
+        (Driver::Nvidia(nvidia::Branch::Current), _) => Some("lib32-nvidia-utils"),
+        // not in the repositories yet: asked for by name, so that no other takes its place
+        (Driver::Nvidia(nvidia::Branch::Legacy580), _) => Some("lib32-nvidia-580xx-utils"),
+        (Driver::Nvidia(nvidia::Branch::Nouveau), _) => Some("lib32-vulkan-nouveau"),
+        (_, 0x8086) => Some("lib32-vulkan-intel"),
+        (_, 0x1002) => Some("lib32-vulkan-radeon"),
+        _ => None,
+    };
+    let cards = items.iter().filter(|item| item.kind == Kind::Video);
+    let mut drivers: Vec<&str> = Vec::new();
+    for driver in cards.filter_map(of) {
+        if !drivers.contains(&driver) {
+            drivers.push(driver);
+        }
+    }
+    // a virtual machine, or a card nothing here knows: the one that draws with the processor
+    if drivers.is_empty() {
+        drivers.push("lib32-vulkan-swrast");
+    }
+    drivers
 }
 
 /// One device of the plan and the driver chosen for it.

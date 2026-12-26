@@ -71,6 +71,24 @@ msgstr "a XKB le falta alguna de estas distribuciones o variantes:"
 msgid "Koema Comp: não foi possível iniciar a tela de bloqueio {program}: {error}"
 msgstr "Koema Comp: no se pudo iniciar la pantalla de bloqueo {program}: {error}"
 
+msgid "A sessão não foi trancada: a tela de bloqueio não respondeu."
+msgstr "La sesión no se bloqueó: la pantalla de bloqueo no respondió."
+
+msgid "O computador dormiu sem trancar: não há tela de bloqueio instalada."
+msgstr "El equipo se suspendió sin bloquearse: no hay ninguna pantalla de bloqueo instalada."
+
+msgid "Koema Comp: a tela de bloqueio não respondeu várias vezes seguidas; a sessão não foi trancada"
+msgstr "Koema Comp: la pantalla de bloqueo no respondió varias veces seguidas; la sesión no se bloqueó"
+
+msgid "Koema Comp: a tela de bloqueio não respondeu, e a sessão não foi trancada; iniciando outra"
+msgstr "Koema Comp: la pantalla de bloqueo no respondió, y la sesión no se bloqueó; iniciando otra"
+
+msgid "Koema Comp: a tela de bloqueio terminou várias vezes seguidas; a sessão continua trancada, e pedir o bloqueio de novo inicia outra"
+msgstr "Koema Comp: la pantalla de bloqueo terminó varias veces seguidas; la sesión sigue bloqueada, y pedir el bloqueo de nuevo inicia otra"
+
+msgid "Koema Comp: a tela de bloqueio terminou com a sessão trancada; iniciando outra"
+msgstr "Koema Comp: la pantalla de bloqueo terminó con la sesión bloqueada; iniciando otra"
+
 #, rust-format
 msgid "Koema Comp: sem o logind: o bloqueio antes de suspender e o pedido de bloqueio do sistema não funcionam ({error})."
 msgstr "Koema Comp: sin logind: el bloqueo antes de suspender y la solicitud de bloqueo del sistema no funcionan ({error})."
@@ -132,7 +150,7 @@ msgid "Koema Comp: socket Wayland {socket}"
 msgstr "Koema Comp: socket Wayland {socket}"
 
 msgid "Koema Comp: o koema-shell não está na pasta do koema-comp; seguindo sem o Koema Shell. Compile-o com `cargo build` ou indique o executável com `--shell CAMINHO`."
-msgstr "Koema Comp: koema-shell no está en la carpeta de koema-comp; se continúa sin Koema Shell. Compílelo con `cargo build` o indique el ejecutable con `--shell RUTA`."
+msgstr "Koema Comp: koema-shell no está en la carpeta de koema-comp; se continúa sin Koema Shell. Compílalo con `cargo build` o indica el ejecutable con `--shell RUTA`."
 
 msgid "Koema Comp: sem o koema-lock (ao lado do koema-comp ou em /usr/bin) e o arquivo do PAM (/etc/pam.d/koema-lock); a sessão segue sem bloqueio, sem apagar a tela nem suspender por ociosidade."
 msgstr "Koema Comp: sin koema-lock (junto a koema-comp o en /usr/bin) y el archivo de PAM (/etc/pam.d/koema-lock); la sesión sigue sin bloqueo, sin apagar la pantalla ni suspender por inactividad."
@@ -209,6 +227,13 @@ msgstr "Koema Comp: {app} mantiene la pantalla encendida: {reason}"
 msgid "Koema Comp: {error}"
 msgstr "Koema Comp: {error}"
 
+#, rust-format
+msgid "Koema Comp: sem o barramento da sessão: as teclas do leitor de tela não funcionam ({error})."
+msgstr "Koema Comp: sin el bus de la sesión: las teclas del lector de pantalla no funcionan ({error})."
+
+msgid "Koema Comp: outro programa responde por org.freedesktop.a11y.Manager; as teclas do leitor de tela não funcionam."
+msgstr "Koema Comp: otro programa responde por org.freedesktop.a11y.Manager; las teclas del lector de pantalla no funcionan."
+
 msgid "Koema Comp: outro programa responde por org.freedesktop.ScreenSaver; os pedidos de tela ligada vão a ele."
 msgstr "Koema Comp: otro programa responde por org.freedesktop.ScreenSaver; las solicitudes de pantalla encendida van a él."
 
@@ -251,7 +276,7 @@ msgstr "Koema Comp: la regla envía la ventana al espacio de trabajo {number}, q
 
 #, rust-format
 msgid "não foi possível tomar o assento ({error}). Rode o koema-comp num TTY, numa sessão do systemd-logind ou com o seatd."
-msgstr "no se pudo tomar el asiento ({error}). Ejecute koema-comp en un TTY, en una sesión de systemd-logind o con seatd."
+msgstr "no se pudo tomar el asiento ({error}). Ejecuta koema-comp en un TTY, en una sesión de systemd-logind o con seatd."
 
 #, rust-format
 msgid "nenhuma placa de vídeo encontrada no assento {seat}."
@@ -277,7 +302,7 @@ msgid "Koema Comp: tela cheia direta ligada por KOEMA_COMP_DIRECT_SCANOUT; só o
 msgstr "Koema Comp: pantalla completa directa activada por KOEMA_COMP_DIRECT_SCANOUT; solo se usa el plano primario"
 
 msgid "Koema Comp: KOEMA_COMP_DIRECT_SCANOUT sem efeito: a placa de vídeo não tem nó de renderização"
-msgstr "Koema Comp: KOEMA_COMP_DIRECT_SCANOUT sin efecto: la tarjeta de vídeo no tiene nodo de renderizado"
+msgstr "Koema Comp: KOEMA_COMP_DIRECT_SCANOUT sin efecto: la tarjeta de video no tiene nodo de renderizado"
 
 msgid "Koema Comp: sincronia explícita desligada por KOEMA_COMP_NO_EXPLICIT_SYNC; ela não é oferecida"
 msgstr "Koema Comp: sincronización explícita desactivada por KOEMA_COMP_NO_EXPLICIT_SYNC; no se ofrece"
@@ -505,7 +530,7 @@ msgid "Grade"
 msgstr "Cuadrícula"
 
 msgid "o nome do arquivo é o de um layout embutido; dê outro nome a ele"
-msgstr "el nombre del archivo es el de un diseño integrado; asígnele otro nombre"
+msgstr "el nombre del archivo es el de un diseño integrado; asígnale otro nombre"
 
 msgid "column precisa ser uma lista de [[column]]"
 msgstr "column debe ser una lista de [[column]]"
@@ -665,8 +690,14 @@ msgstr "nombre de clave no válido"
 msgid "precisa ser um número inteiro de {min} a {max}"
 msgstr "debe ser un número entero de {min} a {max}"
 
-msgid "não foi possível gravar o arquivo:"
-msgstr "no se pudo guardar el archivo:"
+msgid "Não foi possível gravar: o disco está cheio."
+msgstr "No se pudo guardar: el disco está lleno."
+
+msgid "Não foi possível gravar: a pasta das configurações está protegida contra gravação."
+msgstr "No se pudo guardar: la carpeta de configuración está protegida contra escritura."
+
+msgid "Não foi possível gravar a mudança."
+msgstr "No se pudo guardar el cambio."
 
 msgid "precisa ser uma lista de nomes entre aspas"
 msgstr "debe ser una lista de nombres entre comillas"
@@ -852,7 +883,7 @@ msgid "Abre o Painel de Configurações na lista de todos os atalhos. Padrão: M
 msgstr "Abre Configuración en la lista de todos los atajos. Predeterminado: Mod+Shift+A."
 
 msgid "Alterna entre as janelas de todas as Áreas de Trabalho, a usada mais recentemente primeiro: segure o modificador e aperte a tecla de novo para avançar (com Shift, para voltar); soltar o modificador escolhe a janela e Esc cancela. Padrão: Alt+Tab na sessão real; no modo janela, Mod+Ctrl+Tab, porque o Alt+Tab é do sistema hospedeiro."
-msgstr "Alterna entre las ventanas de todos los espacios de trabajo, la usada más recientemente primero: mantenga presionado el modificador y presione la tecla de nuevo para avanzar (con Shift, para volver); al soltar el modificador se elige la ventana y Esc cancela. Predeterminado: Alt+Tab en la sesión real; en el modo ventana, Mod+Ctrl+Tab, porque Alt+Tab es del sistema anfitrión."
+msgstr "Alterna entre las ventanas de todos los espacios de trabajo, la usada más recientemente primero: mantén presionado el modificador y presiona la tecla de nuevo para avanzar (con Shift, para volver); al soltar el modificador se elige la ventana y Esc cancela. Predeterminado: Alt+Tab en la sesión real; en el modo ventana, Mod+Ctrl+Tab, porque Alt+Tab es del sistema anfitrión."
 
 msgid "Alterna para o próximo layout do teclado."
 msgstr "Alterna a la siguiente distribución del teclado."
@@ -966,7 +997,7 @@ msgid "Este sistema não tem kernel em /boot (é o sistema vivo?): a imagem de b
 msgstr "Este sistema no tiene kernel en /boot (¿es el sistema vivo?): la imagen de arranque (mkinitcpio) no se rehízo ni se comprobó, y no se puso ninguna marca de prueba en GRUB. Los paquetes y los módulos están instalados; `modprobe nvidia` ya los carga."
 
 msgid "As bibliotecas de 32 bits da NVIDIA (lib32-nvidia-utils), de que o Steam e o Proton precisam, não estão instaladas. Com rede, ligue o repositório multilib em /etc/pacman.conf, atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw instalar` de novo."
-msgstr "Las bibliotecas de 32 bits de NVIDIA (lib32-nvidia-utils), que Steam y Proton necesitan, no están instaladas. Con conexión de red, active el repositorio multilib en /etc/pacman.conf, actualice todo el sistema (`sudo pacman -Syu`) y ejecute `sudo koema-hw instalar` de nuevo."
+msgstr "Las bibliotecas de 32 bits de NVIDIA (lib32-nvidia-utils), que Steam y Proton necesitan, no están instaladas. Con conexión de red, activa el repositorio multilib en /etc/pacman.conf, actualiza todo el sistema (`sudo pacman -Syu`) y ejecuta `sudo koema-hw instalar` de nuevo."
 
 #, rust-format
 msgid "Falta o módulo da NVIDIA para o kernel {kernel}."
@@ -985,11 +1016,11 @@ msgid "O driver guardado é para o kernel {theirs}, e o sistema tem {ours}. Nada
 msgstr "El controlador guardado es para el kernel {theirs}, y el sistema tiene {ours}. No se instaló nada."
 
 msgid "As listas de pacotes dos repositórios ainda não foram baixadas. Atualize o sistema inteiro primeiro; nada foi instalado."
-msgstr "Las listas de paquetes de los repositorios aún no se han descargado. Actualice primero todo el sistema; no se instaló nada."
+msgstr "Las listas de paquetes de los repositorios aún no se han descargado. Actualiza primero todo el sistema; no se instaló nada."
 
 #, rust-format
 msgid "O kernel instalado ({ours}) não é o dos repositórios ({theirs}). Atualize o sistema inteiro primeiro; nada foi instalado."
-msgstr "El kernel instalado ({ours}) no es el de los repositorios ({theirs}). Actualice primero todo el sistema; no se instaló nada."
+msgstr "El kernel instalado ({ours}) no es el de los repositorios ({theirs}). Actualiza primero todo el sistema; no se instaló nada."
 
 #, rust-format
 msgid "O pacman não conseguiu instalar: {packages}"
@@ -999,13 +1030,13 @@ msgid "O mkinitcpio falhou ao refazer a imagem de boot."
 msgstr "mkinitcpio falló al rehacer la imagen de arranque."
 
 msgid "Se falta o módulo para um kernel, atualize o sistema inteiro e rode `koema-hw instalar` de novo."
-msgstr "Si falta el módulo para un kernel, actualice todo el sistema y ejecute `koema-hw instalar` de nuevo."
+msgstr "Si falta el módulo para un kernel, actualiza todo el sistema y ejecuta `koema-hw instalar` de nuevo."
 
 msgid "Nenhum dispositivo de vídeo, rede, som, Bluetooth ou câmera foi encontrado."
-msgstr "No se encontró ningún dispositivo de vídeo, red, sonido, Bluetooth ni cámara."
+msgstr "No se encontró ningún dispositivo de video, red, sonido, Bluetooth ni cámara."
 
 msgid "Vídeo (a placa da tela)"
-msgstr "Vídeo (la tarjeta de la pantalla)"
+msgstr "Video (la tarjeta de la pantalla)"
 
 msgid "Vídeo"
 msgstr "Video"
@@ -1050,14 +1081,73 @@ msgstr "Nada que instalar."
 msgid "A instalar: {packages}"
 msgstr "Para instalar: {packages}"
 
-msgid "uso: koema-hw [instalar [--pacotes PASTA] | conferir]"
-msgstr "uso: koema-hw [instalar [--pacotes CARPETA] | conferir]"
+msgid "uso: koema-hw [instalar [--pacotes PASTA] | conferir | steam]"
+msgstr "uso: koema-hw [instalar [--pacotes CARPETA] | conferir | steam]"
 
 msgid "O próximo início vai entrar no vídeo seguro. Rode `koema-hw instalar` para consertar."
-msgstr "El próximo inicio entrará en el vídeo seguro. Ejecute `koema-hw instalar` para arreglarlo."
+msgstr "El próximo inicio entrará en el video seguro. Ejecuta `koema-hw instalar` para arreglarlo."
 
 msgid "koema-hw instalar precisa ser rodado como administrador (root)."
 msgstr "koema-hw instalar debe ejecutarse como administrador (root)."
+
+msgid "koema-hw steam precisa ser rodado como administrador (root)."
+msgstr "koema-hw steam debe ejecutarse como administrador (root)."
+
+msgid "O driver da NVIDIA não está instalado. Rode `sudo koema-hw instalar` e depois `sudo koema-hw steam`."
+msgstr "El controlador de NVIDIA no está instalado. Ejecuta `sudo koema-hw instalar` y después `sudo koema-hw steam`."
+
+msgid "O Steam não foi instalado: os repositórios não oferecem {packages}, ou o sistema não está atualizado. Ligue o repositório multilib em /etc/pacman.conf, atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw steam` de novo."
+msgstr "No se instaló Steam: los repositorios no ofrecen {packages}, o el sistema no está actualizado. Activa el repositorio multilib en /etc/pacman.conf, actualiza todo el sistema (`sudo pacman -Syu`) y vuelve a ejecutar `sudo koema-hw steam`."
+
+#: crates/koema-hw/src/apply.rs
+msgid "Esta placa usa o driver da NVIDIA do ramo 580, e o KoemaOS ainda não tem a parte de 32 bits dele, de que o Steam precisa. Nada foi instalado e não há nada para consertar na sua máquina. Não instale o Steam pelo `pacman` nem pela Loja: eles trariam o driver de outra placa."
+msgstr "Esta tarjeta usa el controlador de NVIDIA de la rama 580, y KoemaOS todavía no tiene su parte de 32 bits, que Steam necesita. No se instaló nada y no hay nada que arreglar en tu equipo. No instales Steam con `pacman` ni desde la Tienda: traerían el controlador de otra tarjeta."
+
+#: crates/koema-hw/src/apply.rs
+msgid "A parte de 32 bits do driver da NVIDIA do ramo 580 ainda não existe no KoemaOS: o Steam foi instalado para a outra placa de vídeo desta máquina."
+msgstr "La parte de 32 bits del controlador de NVIDIA de la rama 580 todavía no está en KoemaOS: Steam se instaló para la otra tarjeta de video de este equipo."
+
+#: crates/koema-hw/src/apply.rs
+msgid "O Steam não foi instalado: o sistema não está atualizado. Atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw steam` de novo."
+msgstr "No se instaló Steam: el sistema no está actualizado. Actualiza todo el sistema (`sudo pacman -Syu`) y vuelve a ejecutar `sudo koema-hw steam`."
+
+#: crates/koema-hw/src/apply.rs
+msgid "O driver da NVIDIA está instalado e não serve para esta máquina. Rode `sudo koema-hw instalar` para tirá-lo antes de reiniciar."
+msgstr "El controlador de NVIDIA está instalado y no sirve para este equipo. Ejecuta `sudo koema-hw instalar` para quitarlo antes de reiniciar."
+
+#: crates/koema-hw/src/apply.rs
+msgid "O Steam não foi instalado: este é o sistema vivo, que roda da memória. Instale o KoemaOS no disco e rode `sudo koema-hw steam` depois."
+msgstr "No se instaló Steam: este es el sistema vivo, que funciona desde la memoria. Instala KoemaOS en el disco y ejecuta `sudo koema-hw steam` después."
+
+#: crates/koema-hw/src/apply.rs
+msgid "O Steam não foi instalado: as listas de pacotes ainda não foram baixadas. Atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw steam` de novo."
+msgstr "No se instaló Steam: las listas de paquetes todavía no se han descargado. Actualiza todo el sistema (`sudo pacman -Syu`) y vuelve a ejecutar `sudo koema-hw steam`."
+
+#: crates/koema-hw/src/apply.rs
+msgid "O pacman não terminou: ou a resposta foi «não», ou houve um erro, explicado logo acima. Se foi um erro ao baixar, atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw steam` de novo."
+msgstr "pacman no terminó: o la respuesta fue «no», o hubo un error, explicado justo arriba. Si fue un error al descargar, actualiza todo el sistema (`sudo pacman -Syu`) y vuelve a ejecutar `sudo koema-hw steam`."
+
+msgid "Nada foi removido nem instalado: os repositórios não oferecem {packages}, ou o sistema não está atualizado. Ligue o repositório multilib em /etc/pacman.conf, atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw instalar` de novo."
+msgstr "No se quitó ni se instaló nada: los repositorios no ofrecen {packages}, o el sistema no está actualizado. Activa el repositorio multilib en /etc/pacman.conf, actualiza todo el sistema (`sudo pacman -Syu`) y ejecuta `sudo koema-hw instalar` de nuevo."
+
+msgid "O driver não pôde ser baixado; nada foi removido nem instalado. O motivo está logo acima. Confira a rede e o espaço em disco, atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw instalar` de novo."
+msgstr "No se pudo descargar el controlador; no se quitó ni se instaló nada. El motivo está justo arriba. Comprueba la red y el espacio en disco, actualiza todo el sistema (`sudo pacman -Syu`) y vuelve a ejecutar `sudo koema-hw instalar`."
+
+msgid "O driver não pôde ser baixado; nada foi instalado. O motivo está logo acima. Confira a rede e o espaço em disco, atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw instalar` de novo."
+msgstr "No se pudo descargar el controlador; no se instaló nada. El motivo está justo arriba. Comprueba la red y el espacio en disco, actualiza todo el sistema (`sudo pacman -Syu`) y vuelve a ejecutar `sudo koema-hw instalar`."
+
+msgid "Esta placa usa o driver da NVIDIA do ramo 580, e o KoemaOS ainda não tem esse driver: a placa fica com o driver aberto (nouveau)."
+msgstr "Esta tarjeta usa el controlador de NVIDIA de la rama 580, y KoemaOS todavía no tiene ese controlador: la tarjeta se queda con el controlador abierto (nouveau)."
+
+#: crates/koema-hw/src/apply.rs
+msgid "A outra placa da NVIDIA desta máquina é do ramo 580, e o KoemaOS ainda não tem o driver dela: ligue o monitor na placa mais nova."
+msgstr "La otra tarjeta NVIDIA de este equipo es de la rama 580, y KoemaOS todavía no tiene su controlador: conecta el monitor a la tarjeta más nueva."
+
+msgid "Reinicie o computador para terminar."
+msgstr "Reinicia el equipo para terminar."
+
+msgid "Já foi removido: {packages}."
+msgstr "Ya se quitó: {packages}."
 
 msgid "Tudo certo: o próximo boot tem o driver de cada dispositivo."
 msgstr "Todo bien: el próximo arranque tiene el controlador de cada dispositivo."
@@ -1117,7 +1207,7 @@ msgid "Nova senha:"
 msgstr "Nueva contraseña:"
 
 msgid "Repita a nova senha:"
-msgstr "Repita la nueva contraseña:"
+msgstr "Repite la nueva contraseña:"
 
 #, rust-format
 msgid "A conta está travada por {n} tentativa de senha errada."
@@ -1149,7 +1239,7 @@ msgid "Trocando a senha de {user}."
 msgstr "Cambiando la contraseña de {user}."
 
 msgid "Esta conta expirou. Fale com o administrador do sistema."
-msgstr "Esta cuenta expiró. Comuníquese con el administrador del sistema."
+msgstr "Esta cuenta expiró. Comunícate con el administrador del sistema."
 
 msgid "A senha nova é longa demais."
 msgstr "La contraseña nueva es demasiado larga."
@@ -1158,7 +1248,7 @@ msgid "A senha nova é curta demais."
 msgstr "La contraseña nueva es demasiado corta."
 
 msgid "Essa senha já foi usada. Escolha outra."
-msgstr "Esa contraseña ya se usó. Elija otra."
+msgstr "Esa contraseña ya se usó. Elige otra."
 
 msgid "Nenhuma senha foi digitada."
 msgstr "No se escribió ninguna contraseña."
@@ -1173,7 +1263,7 @@ msgid "Usuário ou senha incorretos."
 msgstr "Usuario o contraseña incorrectos."
 
 msgid "Tentativas demais. Espere um pouco e tente de novo."
-msgstr "Demasiados intentos. Espere un momento e intente de nuevo."
+msgstr "Demasiados intentos. Espera un momento e inténtalo de nuevo."
 
 msgid "Esta conta não pode entrar agora."
 msgstr "Esta cuenta no puede iniciar sesión ahora."
@@ -1182,7 +1272,7 @@ msgid "A senha venceu e não pôde ser trocada."
 msgstr "La contraseña venció y no se pudo cambiar."
 
 msgid "A senha nova foi recusada: é fraca demais, ou as duas digitações não são iguais. Tente de novo."
-msgstr "La contraseña nueva fue rechazada: es demasiado débil, o las dos entradas no coinciden. Intente de nuevo."
+msgstr "La contraseña nueva fue rechazada: es demasiado débil, o las dos entradas no coinciden. Inténtalo de nuevo."
 
 #, rust-format
 msgid "{file}: falta `theme`, o nome de um Tema"
@@ -1195,13 +1285,13 @@ msgid "Usuário"
 msgstr "Usuario"
 
 msgid "Vídeo seguro: o último início não chegou à tela, e o KoemaOS voltou sozinho para este modo. O driver da placa de vídeo não foi carregado. Para consertar, entre, abra um terminal e rode: sudo koema-hw instalar"
-msgstr "Vídeo seguro: el último inicio no llegó a la pantalla, y KoemaOS volvió solo a este modo. El controlador de la tarjeta de vídeo no se cargó. Para arreglarlo, entre, abra una terminal y ejecute: sudo koema-hw instalar"
+msgstr "Video seguro: el último inicio no llegó a la pantalla, y KoemaOS volvió solo a este modo. El controlador de la tarjeta de video no se cargó. Para arreglarlo, entra, abre una terminal y ejecuta: sudo koema-hw instalar"
 
 msgid "Vídeo seguro: depois de uma atualização faltou o driver da placa de vídeo para o kernel novo. Para consertar, entre, abra um terminal e rode: sudo koema-hw instalar"
-msgstr "Vídeo seguro: tras una actualización faltó el controlador de la tarjeta de vídeo para el kernel nuevo. Para arreglarlo, entre, abra una terminal y ejecute: sudo koema-hw instalar"
+msgstr "Video seguro: tras una actualización faltó el controlador de la tarjeta de video para el kernel nuevo. Para arreglarlo, entra, abre una terminal y ejecuta: sudo koema-hw instalar"
 
 msgid "Vídeo seguro: o driver da placa de vídeo não foi carregado. Para voltar ao normal, reinicie e escolha KoemaOS no menu."
-msgstr "Vídeo seguro: el controlador de la tarjeta de vídeo no se cargó. Para volver a lo normal, reinicie y elija KoemaOS en el menú."
+msgstr "Video seguro: el controlador de la tarjeta de video no se cargó. Para volver a lo normal, reinicia y elige KoemaOS en el menú."
 
 msgid "Cancelar"
 msgstr "Cancelar"
@@ -1240,7 +1330,7 @@ msgid "Não foi possível usar essa imagem como foto."
 msgstr "No se pudo usar esa imagen como foto."
 
 msgid "A sua própria conta não pode ser apagada."
-msgstr "Su propia cuenta no se puede eliminar."
+msgstr "Tu propia cuenta no se puede eliminar."
 
 msgid "É a única conta de administrador: não pode ser apagada."
 msgstr "Es la única cuenta de administrador: no se puede eliminar."
@@ -1580,7 +1670,7 @@ msgstr "Todo el día: el aviso cuenta desde las {time}."
 
 #, rust-format
 msgid "Confira a data e a hora. Exemplo: {example}"
-msgstr "Revise la fecha y la hora. Ejemplo: {example}"
+msgstr "Revisa la fecha y la hora. Ejemplo: {example}"
 
 msgid "Salvar em:"
 msgstr "Guardar en:"
@@ -1671,7 +1761,7 @@ msgid "O que capturar"
 msgstr "Qué capturar"
 
 msgid "Foto ou vídeo"
-msgstr "Foto o vídeo"
+msgstr "Foto o video"
 
 msgid "Gravar uma janela ainda não é possível."
 msgstr "Aún no es posible grabar una ventana."
@@ -1734,7 +1824,7 @@ msgid "Conectar"
 msgstr "Conectar"
 
 msgid "Digite a senha da rede"
-msgstr "Escriba la contraseña de la red"
+msgstr "Escribe la contraseña de la red"
 
 msgid "A senha tem de 8 a 63 caracteres"
 msgstr "La contraseña debe tener de 8 a 63 caracteres"
@@ -1798,8 +1888,20 @@ msgstr "Grabación guardada"
 msgid "A gravação parou porque o disco está quase cheio."
 msgstr "La grabación se detuvo porque el disco está casi lleno."
 
+msgid "O fim da gravação pode estar faltando por causa de um erro."
+msgstr "Puede faltar el final de la grabación por un error."
+
+msgid "Faltou som na gravação."
+msgstr "Falta sonido en la grabación."
+
+msgid "Gravação não iniciada"
+msgstr "La grabación no empezó"
+
+msgid "O disco está quase cheio. Libere espaço para gravar a tela."
+msgstr "El disco está casi lleno. Libera espacio para grabar la pantalla."
+
 msgid "Abrir o vídeo"
-msgstr "Abrir el vídeo"
+msgstr "Abrir el video"
 
 msgid "Koema Shell: o símbolo do botão Iniciar não carregou:"
 msgstr "Koema Shell: no se cargó el símbolo del botón Inicio:"
@@ -2042,6 +2144,10 @@ msgstr "Clima"
 msgid "Mudar de cidade"
 msgstr "Cambiar de ciudad"
 
+msgctxt "package"
+msgid "Atualizar"
+msgstr "Actualizar"
+
 msgid "Atualizar"
 msgstr "Actualizar"
 
@@ -2077,7 +2183,7 @@ msgid "Não foi possível guardar a cidade: {why}"
 msgstr "No se pudo guardar la ciudad: {why}"
 
 msgid "Escolha uma cidade para ver o clima"
-msgstr "Elija una ciudad para ver el clima"
+msgstr "Elige una ciudad para ver el clima"
 
 msgid "Buscando o clima…"
 msgstr "Buscando el clima…"
@@ -2171,7 +2277,7 @@ msgid "Celular"
 msgstr "Teléfono"
 
 msgid "Computador"
-msgstr "Computadora"
+msgstr "Equipo"
 
 msgid "Câmera de vídeo"
 msgstr "Cámara de video"
@@ -2230,7 +2336,7 @@ msgid "Bloqueado pelo sistema"
 msgstr "Bloqueado por el sistema"
 
 msgid "Aguarde…"
-msgstr "Espere…"
+msgstr "Espera…"
 
 msgid "Conectando…"
 msgstr "Conectando…"
@@ -2259,43 +2365,43 @@ msgstr "Vinculando…"
 
 #, rust-format
 msgid "Confirme que o código {code} aparece em {device}"
-msgstr "Confirme que el código {code} aparece en {device}"
+msgstr "Confirma que el código {code} aparece en {device}"
 
 #. TRANSLATORS: pairing, {device} asks to pair with this computer
 #, rust-format
 msgid "{device} quer parear com este computador"
-msgstr "{device} quiere vincularse con esta computadora"
+msgstr "{device} quiere vincularse con este equipo"
 
 #. TRANSLATORS: pairing, {device} wants a PIN typed here
 #, rust-format
 msgid "Digite o PIN de {device}"
-msgstr "Escriba el PIN de {device}"
+msgstr "Escribe el PIN de {device}"
 
 #. TRANSLATORS: pairing, {device} wants a number typed here
 #, rust-format
 msgid "Digite o código de {device}"
-msgstr "Escriba el código de {device}"
+msgstr "Escribe el código de {device}"
 
 #, rust-format
 msgid "Digite {code} em {device} e aperte Enter"
-msgstr "Escriba {code} en {device} y presione Enter"
+msgstr "Escribe {code} en {device} y presiona Enter"
 
 #, rust-format
 msgid "Não foi possível conectar a {device}: ele não oferece nada que este computador saiba usar."
-msgstr "No se pudo conectar con {device}: no ofrece nada que esta computadora sepa usar."
+msgstr "No se pudo conectar con {device}: no ofrece nada que este equipo sepa usar."
 
 #. TRANSLATORS: a paired Bluetooth device refused to connect, {device} its name
 #, rust-format
 msgid "{device} recusou a conexão. Se continuar, esqueça o aparelho e pareie de novo."
-msgstr "{device} rechazó la conexión. Si continúa, olvide el dispositivo y vuelva a vincularlo."
+msgstr "{device} rechazó la conexión. Si continúa, olvida el dispositivo y vuelve a vincularlo."
 
 msgid "O Bluetooth está ocupado. Tente de novo em instantes."
-msgstr "Bluetooth está ocupado. Intente de nuevo en unos instantes."
+msgstr "Bluetooth está ocupado. Inténtalo de nuevo en unos instantes."
 
 #. TRANSLATORS: a Bluetooth device did not connect, {device} its name
 #, rust-format
 msgid "Não foi possível conectar a {device}. Deixe-o ligado e perto, e tente de novo."
-msgstr "No se pudo conectar con {device}. Manténgalo encendido y cerca, e intente de nuevo."
+msgstr "No se pudo conectar con {device}. Mantenlo encendido y cerca, e inténtalo de nuevo."
 
 #. TRANSLATORS: a Bluetooth device did not disconnect, {device} its name
 #, rust-format
@@ -2320,10 +2426,10 @@ msgid "O pareamento foi cancelado."
 msgstr "Se canceló la vinculación."
 
 msgid "O aparelho não respondeu a tempo. Tente de novo."
-msgstr "El dispositivo no respondió a tiempo. Intente de nuevo."
+msgstr "El dispositivo no respondió a tiempo. Inténtalo de nuevo."
 
 msgid "Não foi possível falar com o aparelho. Deixe-o ligado e perto, e tente de novo."
-msgstr "No se pudo comunicar con el dispositivo. Manténgalo encendido y cerca, e intente de nuevo."
+msgstr "No se pudo comunicar con el dispositivo. Mantenlo encendido y cerca, e inténtalo de nuevo."
 
 msgid "Este aparelho já está pareado."
 msgstr "Este dispositivo ya está vinculado."
@@ -2340,7 +2446,7 @@ msgid "Não foi possível desbloquear o Bluetooth: {error}"
 msgstr "No se pudo desbloquear Bluetooth: {error}"
 
 msgid "Pareado, mas não foi possível conectar agora. Tente Conectar na lista."
-msgstr "Vinculado, pero no se pudo conectar ahora. Pruebe Conectar en la lista."
+msgstr "Vinculado, pero no se pudo conectar ahora. Prueba Conectar en la lista."
 
 msgid "Koema Shell: o Koema Comp não ofereceu o Desfoque"
 msgstr "Koema Shell: Koema Comp no ofreció el desenfoque"
@@ -2546,7 +2652,7 @@ msgid "Disco conectado"
 msgstr "Disco conectado"
 
 msgid "Há arquivos em uso no disco. Feche os programas que os usam e tente de novo."
-msgstr "Hay archivos en uso en el disco. Cierre los programas que los usan e intente de nuevo."
+msgstr "Hay archivos en uso en el disco. Cierra los programas que los usan e inténtalo de nuevo."
 
 msgid "O sistema não permitiu a operação para esta sessão."
 msgstr "El sistema no permitió la operación para esta sesión."
@@ -2573,10 +2679,10 @@ msgstr "No se pudo expulsar {name}"
 
 #, rust-format
 msgid "Pode remover {name} com segurança"
-msgstr "Puede quitar {name} de forma segura"
+msgstr "Puedes quitar {name} de forma segura"
 
 msgid "O disco já pode ser tirado do computador."
-msgstr "El disco ya se puede sacar de la computadora."
+msgstr "El disco ya se puede sacar del equipo."
 
 msgid "Ejetar"
 msgstr "Expulsar"
@@ -2696,7 +2802,7 @@ msgstr "No se pudo cargar el archivo: {why}"
 
 #, rust-format
 msgid "{why} Corrija o arquivo, ou ponha-o de lado para começar um calendário novo."
-msgstr "{why} Corrija el archivo, o apártelo para empezar un calendario nuevo."
+msgstr "{why} Corrige el archivo, o apártalo para empezar un calendario nuevo."
 
 msgid "Koema Shell: erro no arquivo da Ilha, a Ilha em vigor continua:"
 msgstr "Koema Shell: error en el archivo de la Isla, sigue la Isla vigente:"
@@ -2824,7 +2930,7 @@ msgstr "Se conectó a {network}, pero la red no asignó una dirección"
 
 #, rust-format
 msgid "Não foi possível entrar em {network}: confira o usuário, a senha e o certificado"
-msgstr "No se pudo conectar a {network}: revise el usuario, la contraseña y el certificado"
+msgstr "No se pudo conectar a {network}: revisa el usuario, la contraseña y el certificado"
 
 #. TRANSLATORS: the Wi-Fi's password was not the right one, {network} the network's name
 #, rust-format
@@ -2868,16 +2974,16 @@ msgid "Os dois"
 msgstr "Ambos"
 
 msgid "Digite o usuário"
-msgstr "Escriba el usuario"
+msgstr "Escribe el usuario"
 
 msgid "Digite a senha"
-msgstr "Escriba la contraseña"
+msgstr "Escribe la contraseña"
 
 msgid "Escolha o certificado do usuário"
-msgstr "Elija el certificado del usuario"
+msgstr "Elige el certificado del usuario"
 
 msgid "Escolha a chave do usuário"
-msgstr "Elija la clave del usuario"
+msgstr "Elige la clave del usuario"
 
 msgid "Um arquivo é dado pelo caminho completo, de /"
 msgstr "Un archivo se indica con la ruta completa, desde /"
@@ -2886,7 +2992,7 @@ msgid "O texto é longo demais"
 msgstr "El texto es demasiado largo"
 
 msgid "Escolha o arquivo PAC ou deixe o provisionamento ligado"
-msgstr "Elija el archivo PAC o deje activado el aprovisionamiento"
+msgstr "Elige el archivo PAC o deja activado el aprovisionamiento"
 
 msgid "1 notificação"
 msgstr "1 notificación"
@@ -2939,13 +3045,13 @@ msgid "É preciso a senha de administrador para mudar os limites de outra conta.
 msgstr "Se necesita la contraseña de administrador para cambiar los límites de otra cuenta."
 
 msgid "É preciso a senha de administrador para mudar os limites da sua conta."
-msgstr "Se necesita la contraseña de administrador para cambiar los límites de su cuenta."
+msgstr "Se necesita la contraseña de administrador para cambiar los límites de tu cuenta."
 
 msgid "É preciso a senha de administrador para ver os limites de outra conta."
 msgstr "Se necesita la contraseña de administrador para ver los límites de otra cuenta."
 
 msgid "É preciso a senha de administrador para ver os limites da sua conta."
-msgstr "Se necesita la contraseña de administrador para ver los límites de su cuenta."
+msgstr "Se necesita la contraseña de administrador para ver los límites de tu cuenta."
 
 msgid "É preciso a senha de administrador para ligar ou desligar uma conexão de rede."
 msgstr "Se necesita la contraseña de administrador para activar o desactivar una conexión de red."
@@ -2968,7 +3074,7 @@ msgstr[0] "({n} minuto para desbloquear)"
 msgstr[1] "({n} minutos para desbloquear)"
 
 msgid "A senha não está certa. Tente de novo."
-msgstr "La contraseña no es correcta. Intente de nuevo."
+msgstr "La contraseña no es correcta. Inténtalo de nuevo."
 
 msgid "Koema Shell: o agente do polkit não foi oferecido:"
 msgstr "Koema Shell: no se ofreció el agente de polkit:"
@@ -3018,7 +3124,7 @@ msgid "Desempenho"
 msgstr "Rendimiento"
 
 msgid "o computador está no colo"
-msgstr "la computadora está sobre las piernas"
+msgstr "el equipo está sobre las piernas"
 
 msgid "a temperatura está alta"
 msgstr "la temperatura está alta"
@@ -3137,7 +3243,7 @@ msgid "Concluído"
 msgstr "Completado"
 
 msgid "Use um endereço ipp://… ou o nome ou IP da impressora."
-msgstr "Use una dirección ipp://… o el nombre o la IP de la impresora."
+msgstr "Usa una dirección ipp://… o el nombre o la IP de la impresora."
 
 msgid "Endereço inválido."
 msgstr "Dirección no válida."
@@ -3303,7 +3409,7 @@ msgid "Este sistema não tem um serviço de hora automática (como o systemd-tim
 msgstr "Este sistema no tiene un servicio de hora automática (como systemd-timesyncd)."
 
 msgid "Data ou hora que não dá para usar. Escreva a data como 2026-12-31 e a hora como 14:30."
-msgstr "Fecha u hora no válida. Escriba la fecha como 2026-12-31 y la hora como 14:30."
+msgstr "Fecha u hora no válida. Escribe la fecha como 2026-12-31 y la hora como 14:30."
 
 msgid "Não foi possível mudar a data e a hora: o sistema não autorizou."
 msgstr "No se pudo cambiar la fecha y la hora: el sistema no lo autorizó."
@@ -3421,16 +3527,16 @@ msgid "O sistema foi atualizado."
 msgstr "El sistema se actualizó."
 
 msgid "O sistema foi atualizado. Reinicie o computador para terminar."
-msgstr "El sistema se actualizó. Reinicie la computadora para terminar."
+msgstr "El sistema se actualizó. Reinicia el equipo para terminar."
 
 msgid "Sem conexão com a internet. Confira a rede e tente de novo."
-msgstr "Sin conexión a internet. Revise la red e intente de nuevo."
+msgstr "Sin conexión a internet. Revisa la red e inténtalo de nuevo."
 
 msgid "Não foi possível baixar os pacotes. Confira a rede e tente de novo."
-msgstr "No se pudieron descargar los paquetes. Revise la red e intente de nuevo."
+msgstr "No se pudieron descargar los paquetes. Revisa la red e inténtalo de nuevo."
 
 msgid "Outro programa está mexendo nos pacotes (o pacman, por exemplo). Espere ele terminar e tente de novo."
-msgstr "Otro programa está usando los paquetes (pacman, por ejemplo). Espere a que termine e intente de nuevo."
+msgstr "Otro programa está usando los paquetes (pacman, por ejemplo). Espera a que termine e inténtalo de nuevo."
 
 msgid "Um pacote não tem uma assinatura confiável, e por isso nada foi instalado."
 msgstr "Un paquete no tiene una firma de confianza, por eso no se instaló nada."
@@ -3439,7 +3545,7 @@ msgid "Não há espaço livre no disco para atualizar."
 msgstr "No hay espacio libre en el disco para actualizar."
 
 msgid "Não foi possível terminar. Tente de novo."
-msgstr "No se pudo terminar. Intente de nuevo."
+msgstr "No se pudo terminar. Inténtalo de nuevo."
 
 msgid "O sistema não autorizou."
 msgstr "El sistema no lo autorizó."
@@ -3447,9 +3553,17 @@ msgstr "El sistema no lo autorizó."
 msgid "Foi cancelado."
 msgstr "Se canceló."
 
+#. TRANSLATORS: in the window of a password request that was cancelled, while another waits
+msgid "Há outro pedido de senha esperando."
+msgstr "Hay otra solicitud de contraseña en espera."
+
+#. TRANSLATORS: always in the window where the keyring or gpg asks for a password
+msgid "Pedido feito por um programa. Não é o pedido de administrador do KoemaOS."
+msgstr "Solicitud hecha por un programa. No es la solicitud de administrador de KoemaOS."
+
 #, rust-format
 msgid "O pacman.conf bloqueia {} e o serviço de atualizações não respeita esse bloqueio. Atualize pelo terminal, com sudo pacman -Syu."
-msgstr "pacman.conf bloquea {} y el servicio de actualizaciones no respeta ese bloqueo. Actualice desde la terminal, con sudo pacman -Syu."
+msgstr "pacman.conf bloquea {} y el servicio de actualizaciones no respeta ese bloqueo. Actualiza desde la terminal, con sudo pacman -Syu."
 
 msgid "Procurando atualizações"
 msgstr "Buscando actualizaciones"
@@ -3464,7 +3578,7 @@ msgid "Não foi possível saber se há atualizações"
 msgstr "No se pudo saber si hay actualizaciones"
 
 msgid "Um dos repositórios não pôde ser lido. Para ver o motivo, rode no terminal: sudo pacman -Syu"
-msgstr "No se pudo leer uno de los repositorios. Para ver el motivo, ejecute en la terminal: sudo pacman -Syu"
+msgstr "No se pudo leer uno de los repositorios. Para ver el motivo, ejecuta en la terminal: sudo pacman -Syu"
 
 #, rust-format
 msgid "{count} atualização"
@@ -3480,6 +3594,36 @@ msgstr "Koema Shell: actualizaciones:"
 
 msgid "Ver atualizações"
 msgstr "Ver actualizaciones"
+
+msgid "Atualizações do sistema suspensas por enquanto"
+msgstr "Actualizaciones del sistema suspendidas por ahora"
+
+msgid "Para proteger o seu computador, o KoemaOS suspendeu as atualizações do sistema."
+msgstr "Para proteger tu equipo, KoemaOS suspendió las actualizaciones del sistema."
+
+msgid "Motivo:"
+msgstr "Motivo:"
+
+msgid "Já estamos resolvendo. Assim que estiver resolvido, as atualizações serão liberadas e você receberá um aviso. Enquanto isso, pode continuar usando o computador normalmente."
+msgstr "Ya lo estamos resolviendo. En cuanto esté resuelto, las actualizaciones se liberarán y recibirás un aviso. Mientras tanto, puedes seguir usando el equipo normalmente."
+
+msgid "Atualizações liberadas"
+msgstr "Actualizaciones liberadas"
+
+msgid "O problema foi resolvido. Há atualizações para instalar, e já é seguro atualizar."
+msgstr "El problema se resolvió. Hay actualizaciones para instalar y ya es seguro actualizar."
+
+msgid "O problema foi resolvido e já é seguro atualizar."
+msgstr "El problema se resolvió y ya es seguro actualizar."
+
+msgid "A suspensão das atualizações terminou"
+msgstr "La suspensión de las actualizaciones terminó"
+
+msgid "O prazo da suspensão acabou e as atualizações voltaram a funcionar, mas ainda não confirmamos que o problema foi resolvido. Antes de atualizar, veja os avisos em koemaos.com.br."
+msgstr "El plazo de la suspensión se cumplió y las actualizaciones vuelven a funcionar, pero todavía no confirmamos que el problema se haya resuelto. Antes de actualizar, consulta los avisos en koemaos.com.br."
+
+msgid "As atualizações do sistema estão suspensas por enquanto, e este aplicativo precisa delas. O pedido fica guardado e continua sozinho depois que elas forem liberadas e instaladas."
+msgstr "Las actualizaciones del sistema están suspendidas por ahora y esta aplicación las necesita. El pedido queda guardado y sigue solo cuando se liberen y se instalen."
 
 #. TRANSLATORS: a number with one decimal, as {whole} and {tenth}: 1,5 in Portuguese
 #. and Spanish, 1.5 in English. Only the mark between the two changes.
@@ -3695,7 +3839,7 @@ msgid "Mostrar a área de trabalho"
 msgstr "Mostrar el escritorio"
 
 msgid "Layout do Tiling: clique para o próximo, clique direito para o anterior; a roda do mouse percorre"
-msgstr "Diseño del Tiling: haga clic para el siguiente, clic derecho para el anterior; la rueda del mouse los recorre"
+msgstr "Diseño del Tiling: haz clic para el siguiente, clic derecho para el anterior; la rueda del mouse los recorre"
 
 msgid "Monóculo"
 msgstr "Monóculo"
@@ -3715,7 +3859,7 @@ msgid "Próxima"
 msgstr "Siguiente"
 
 msgid "Quem administra o computador escolheu que esta conta não usa AppImage nem AUR."
-msgstr "Quien administra el computador decidió que esta cuenta no usa AppImage ni AUR."
+msgstr "Quien administra el equipo decidió que esta cuenta no usa AppImage ni AUR."
 
 msgid "abrir o arquivo"
 msgstr "abrir el archivo"
@@ -3827,10 +3971,10 @@ msgstr "El proyecto, la versión o el archivo ya no está allí."
 
 #, rust-format
 msgid "O site limitou os pedidos; tente de novo às {}."
-msgstr "El sitio limitó las solicitudes; inténtelo de nuevo a las {}."
+msgstr "El sitio limitó las solicitudes; inténtalo de nuevo a las {}."
 
 msgid "O site limitou os pedidos; tente mais tarde."
-msgstr "El sitio limitó las solicitudes; inténtelo más tarde."
+msgstr "El sitio limitó las solicitudes; inténtalo más tarde."
 
 #, rust-format
 msgid "O site respondeu com o erro {}."
@@ -3843,7 +3987,7 @@ msgid "Esta versão não tem um AppImage certo para este processador."
 msgstr "Esta versión no tiene un AppImage adecuado para este procesador."
 
 msgid "Esta versão tem mais de um AppImage para este processador, e a Loja não sabe qual escolher. Baixe o arquivo à mão pelo site do projeto."
-msgstr "Esta versión tiene más de un AppImage para este procesador, y la Tienda no sabe cuál elegir. Descargue el archivo a mano desde el sitio del proyecto."
+msgstr "Esta versión tiene más de un AppImage para este procesador, y la Tienda no sabe cuál elegir. Descarga el archivo a mano desde el sitio del proyecto."
 
 msgid "O arquivo veio maior do que o anunciado."
 msgstr "El archivo llegó más grande de lo anunciado."
@@ -3878,7 +4022,7 @@ msgstr "No se pudo {}: {}"
 
 #, rust-format
 msgid "O aplicativo {} não abriu depois da atualização. Escolha \"voltar à versão anterior\" no Painel de Configurações ou na Loja."
-msgstr "La aplicación {} no abrió después de la actualización. Elija \"volver a la versión anterior\" en el Panel de Configuración o en la Tienda."
+msgstr "La aplicación {} no abrió después de la actualización. Elige \"volver a la versión anterior\" en el Panel de Configuración o en la Tienda."
 
 msgid "abrir o aplicativo"
 msgstr "abrir la aplicación"
@@ -3962,7 +4106,7 @@ msgid "Sem conexão com o AUR, ou ele não respondeu."
 msgstr "Sin conexión con el AUR, o no respondió."
 
 msgid "O AUR limitou os pedidos; tente mais tarde."
-msgstr "El AUR limitó las solicitudes; inténtelo más tarde."
+msgstr "El AUR limitó las solicitudes; inténtalo más tarde."
 
 #, rust-format
 msgid "O AUR respondeu com o erro {}."
@@ -4130,7 +4274,7 @@ msgid "Decodifica dados codificados"
 msgstr "Decodifica datos codificados"
 
 msgid "Veja o que são os dados decodificados e o que se faz com eles."
-msgstr "Mire qué son los datos decodificados y qué se hace con ellos."
+msgstr "Mira qué son los datos decodificados y qué se hace con ellos."
 
 msgid "Abre uma conexão de rede pelo terminal"
 msgstr "Abre una conexión de red desde la terminal"
@@ -4142,7 +4286,7 @@ msgid "Acessa chaves, senhas ou dados do navegador"
 msgstr "Accede a claves, contraseñas o datos del navegador"
 
 msgid "Estes arquivos guardam os seus acessos. Montar ou instalar um pacote nunca os usa."
-msgstr "Estos archivos guardan sus accesos. Compilar o instalar un paquete nunca los usa."
+msgstr "Estos archivos guardan tus accesos. Compilar o instalar un paquete nunca los usa."
 
 msgid "Muda quem pode virar administrador"
 msgstr "Cambia quién puede ser administrador"
@@ -4166,19 +4310,19 @@ msgid "Roda um texto montado na hora"
 msgstr "Ejecuta un texto armado al momento"
 
 msgid "Com eval o comando que de fato roda não aparece no script. Veja de onde vem o texto."
-msgstr "Con eval el comando que realmente se ejecuta no aparece en el script. Vea de dónde viene el texto."
+msgstr "Con eval el comando que realmente se ejecuta no aparece en el script. Mira de dónde viene el texto."
 
 msgid "Pede direitos de administrador durante a montagem"
 msgstr "Pide derechos de administrador durante la compilación"
 
 msgid "A montagem roda como o seu usuário e não deve precisar de administrador."
-msgstr "La compilación se ejecuta como su usuario y no debe necesitar administrador."
+msgstr "La compilación se ejecuta como tu usuario y no debe necesitar administrador."
 
 msgid "Mexe na pasta pessoal"
 msgstr "Toca la carpeta personal"
 
 msgid "Pacotes se instalam em pastas do sistema. Veja o que se lê ou escreve na pasta pessoal."
-msgstr "Los paquetes se instalan en carpetas del sistema. Vea qué se lee o escribe en la carpeta personal."
+msgstr "Los paquetes se instalan en carpetas del sistema. Mira qué se lee o escribe en la carpeta personal."
 
 msgid "Configura algo para rodar sozinho"
 msgstr "Configura algo para que se ejecute solo"
@@ -4190,7 +4334,7 @@ msgid "Liga ou inicia um serviço"
 msgstr "Activa o inicia un servicio"
 
 msgid "Quem liga os serviços de um pacote deve ser você."
-msgstr "Quien activa los servicios de un paquete debe ser usted."
+msgstr "Quien activa los servicios de un paquete debes ser tú."
 
 msgid "Dá direitos elevados a um programa"
 msgstr "Da derechos elevados a un programa"
@@ -4214,13 +4358,13 @@ msgid "Roda um script embutido em outra linguagem"
 msgstr "Ejecuta un script incrustado en otro lenguaje"
 
 msgid "Leia o código embutido com o mesmo cuidado que o resto."
-msgstr "Lea el código incrustado con el mismo cuidado que el resto."
+msgstr "Lee el código incrustado con el mismo cuidado que el resto."
 
 msgid "Tem um bloco longo de dados codificados"
 msgstr "Tiene un bloque largo de datos codificados"
 
 msgid "Blocos codificados podem esconder um programa. Veja no que são decodificados."
-msgstr "Los bloques codificados pueden ocultar un programa. Vea en qué se decodifican."
+msgstr "Los bloques codificados pueden ocultar un programa. Mira en qué se decodifican."
 
 msgid "Roda um comando assim que o PKGBUILD é lido"
 msgstr "Ejecuta un comando en cuanto se lee el PKGBUILD"
@@ -4252,7 +4396,7 @@ msgid "O endereço de download não se lê"
 msgstr "La dirección de descarga no se puede leer"
 
 msgid "Descubra de onde esta fonte vem de verdade."
-msgstr "Descubra de dónde viene realmente esta fuente."
+msgstr "Descubre de dónde viene realmente esta fuente."
 
 msgid "Monta o que estiver no repositório naquele momento"
 msgstr "Compila lo que haya en el repositorio en ese momento"
@@ -4285,7 +4429,7 @@ msgid "Roda como administrador na instalação"
 msgstr "Se ejecuta como administrador al instalar"
 
 msgid "O script de instalação roda com direitos de administrador quando o pacote é instalado, atualizado ou removido. Leia-o inteiro."
-msgstr "El script de instalación se ejecuta con derechos de administrador cuando se instala, actualiza o elimina el paquete. Léalo entero."
+msgstr "El script de instalación se ejecuta con derechos de administrador cuando se instala, actualiza o elimina el paquete. Léelo entero."
 
 msgid "É um programa já compilado"
 msgstr "Es un programa ya compilado"
@@ -4294,7 +4438,7 @@ msgid "O arquivo não é texto"
 msgstr "El archivo no es texto"
 
 msgid "Um programa pronto não pode ser lido nesta revisão: confie só se confiar em quem o fez."
-msgstr "Un programa ya hecho no se puede leer en esta revisión: confíe solo si confía en quien lo hizo."
+msgstr "Un programa ya hecho no se puede leer en esta revisión: confía solo si confías en quien lo hizo."
 
 msgid "Não há o que ler neste arquivo (imagens e dados costumam ser assim)."
 msgstr "No hay nada que leer en este archivo (las imágenes y los datos suelen ser así)."
@@ -4309,13 +4453,13 @@ msgid "A leitura automática não conseguiu ler tudo"
 msgstr "La lectura automática no pudo leerlo todo"
 
 msgid "Alguma linha é complicada demais para a leitura automática. Leia a receita inteira com cuidado."
-msgstr "Alguna línea es demasiado complicada para la lectura automática. Lea la receta entera con cuidado."
+msgstr "Alguna línea es demasiado complicada para la lectura automática. Lee la receta entera con cuidado."
 
 msgid "Tem um caractere que muda a direção do texto"
 msgstr "Tiene un carácter que cambia la dirección del texto"
 
 msgid "O texto pode parecer uma coisa na tela e ser outra para o computador. É assim que se esconde código à vista."
-msgstr "El texto puede parecer una cosa en pantalla y ser otra para el ordenador. Así se oculta código a plena vista."
+msgstr "El texto puede parecer una cosa en pantalla y ser otra para el equipo. Así se oculta código a plena vista."
 
 msgid "Tem um caractere invisível"
 msgstr "Tiene un carácter invisible"
@@ -4402,19 +4546,19 @@ msgid "O Flatpak não está instalado neste computador."
 msgstr "Flatpak no está instalado en este equipo."
 
 msgid "O programa auxiliar do Flatpak não foi encontrado; reinstale a Loja."
-msgstr "No se encontró el programa auxiliar de Flatpak; reinstale la Tienda."
+msgstr "No se encontró el programa auxiliar de Flatpak; reinstala la Tienda."
 
 msgid "O programa auxiliar do Flatpak parou no meio do trabalho. Nada foi deixado pela metade; tente de novo."
-msgstr "El programa auxiliar de Flatpak se detuvo a mitad del trabajo. No quedó nada a medias; inténtelo de nuevo."
+msgstr "El programa auxiliar de Flatpak se detuvo a mitad del trabajo. No quedó nada a medias; inténtalo de nuevo."
 
 msgid "O programa auxiliar do Flatpak respondeu algo que a Loja não entende, e por isso foi parado."
 msgstr "El programa auxiliar de Flatpak respondió algo que la Tienda no entiende, y por eso se detuvo."
 
 msgid "Sem conexão com a internet, ou o Flathub não respondeu. Confira a rede e tente de novo."
-msgstr "Sin conexión a internet, o Flathub no respondió. Revise la red e inténtelo de nuevo."
+msgstr "Sin conexión a internet, o Flathub no respondió. Revisa la red e inténtalo de nuevo."
 
 msgid "Não há espaço livre suficiente no disco. Libere espaço e tente de novo."
-msgstr "No hay suficiente espacio libre en el disco. Libere espacio e inténtelo de nuevo."
+msgstr "No hay suficiente espacio libre en el disco. Libera espacio e inténtalo de nuevo."
 
 msgid "A senha foi recusada, ou esta conta não pode instalar ou remover aplicativos."
 msgstr "Se rechazó la contraseña, o esta cuenta no puede instalar ni quitar aplicaciones."
@@ -4449,10 +4593,10 @@ msgid "A assinatura do que foi baixado não confere com a chave do repositório,
 msgstr "La firma de lo descargado no coincide con la clave del repositorio, y por eso no se instaló nada."
 
 msgid "O que ia ser feito mudou desde que você viu (o repositório foi atualizado). Veja de novo antes de continuar."
-msgstr "Lo que se iba a hacer cambió desde que lo vio (el repositorio se actualizó). Revíselo de nuevo antes de continuar."
+msgstr "Lo que se iba a hacer cambió desde que lo viste (el repositorio se actualizó). Revísalo de nuevo antes de continuar."
 
 msgid "Já existe um repositório chamado flathub que não é o Flathub de verdade (outro endereço ou outra chave). Ele não foi mexido; remova-o ou renomeie-o para ligar o Flatpak."
-msgstr "Ya existe un repositorio llamado flathub que no es el Flathub de verdad (otra dirección u otra clave). No se tocó; quítelo o cámbiele el nombre para activar Flatpak."
+msgstr "Ya existe un repositorio llamado flathub que no es el Flathub de verdad (otra dirección u otra clave). No se tocó; quítalo o cámbiale el nombre para activar Flatpak."
 
 msgid "Este plano não é do tipo pedido."
 msgstr "Este plan no es del tipo pedido."
@@ -4485,7 +4629,7 @@ msgid "Pede um acesso que a Loja não reconhece: {}"
 msgstr "Pide un acceso que la Tienda no reconoce: {}"
 
 msgid "A Loja não sabe o que isto permite; trate como um acesso amplo até saber."
-msgstr "La Tienda no sabe qué permite esto; trátelo como un acceso amplio hasta saberlo."
+msgstr "La Tienda no sabe qué permite esto; trátalo como un acceso amplio hasta saberlo."
 
 msgid "Lê todos os arquivos do computador"
 msgstr "Lee todos los archivos del equipo"
@@ -4494,16 +4638,16 @@ msgid "Lê e altera todos os arquivos do computador"
 msgstr "Lee y modifica todos los archivos del equipo"
 
 msgid "Inclui as suas pastas, as dos outros usuários e discos conectados."
-msgstr "Incluye sus carpetas, las de otros usuarios y los discos conectados."
+msgstr "Incluye tus carpetas, las de otros usuarios y los discos conectados."
 
 msgid "Lê todos os seus arquivos pessoais"
-msgstr "Lee todos sus archivos personales"
+msgstr "Lee todos tus archivos personales"
 
 msgid "Lê e altera todos os seus arquivos pessoais"
-msgstr "Lee y modifica todos sus archivos personales"
+msgstr "Lee y modifica todos tus archivos personales"
 
 msgid "Fotos, documentos, senhas salvas em arquivos e tudo o mais que está na sua pasta pessoal."
-msgstr "Fotos, documentos, contraseñas guardadas en archivos y todo lo demás que está en su carpeta personal."
+msgstr "Fotos, documentos, contraseñas guardadas en archivos y todo lo demás que está en tu carpeta personal."
 
 msgid "Lê os programas e bibliotecas do sistema"
 msgstr "Lee los programas y bibliotecas del sistema"
@@ -4537,11 +4681,11 @@ msgstr "Plantillas"
 
 #, rust-format
 msgid "Lê a sua pasta {}"
-msgstr "Lee su carpeta {}"
+msgstr "Lee tu carpeta {}"
 
 #, rust-format
 msgid "Lê e altera a sua pasta {}"
-msgstr "Lee y modifica su carpeta {}"
+msgstr "Lee y modifica tu carpeta {}"
 
 #, rust-format
 msgid "Lê uma pasta dentro de {}"
@@ -4552,7 +4696,7 @@ msgid "Lê e altera uma pasta dentro de {}"
 msgstr "Lee y modifica una carpeta dentro de {}"
 
 msgid "O aplicativo vê o que você guardou ali."
-msgstr "La aplicación ve lo que usted guardó allí."
+msgstr "La aplicación ve lo que guardaste allí."
 
 msgid "Lê as pastas que decidem o que o sistema abre e permite"
 msgstr "Lee las carpetas que deciden qué abre y permite el sistema"
@@ -4582,14 +4726,14 @@ msgid "Usa o chaveiro, as chaves GPG ou SSH do sistema"
 msgstr "Usa el llavero, las claves GPG o SSH del sistema"
 
 msgid "Com elas o aplicativo pode agir em seu nome e ler senhas guardadas."
-msgstr "Con ellas la aplicación puede actuar en su nombre y leer contraseñas guardadas."
+msgstr "Con ellas la aplicación puede actuar en tu nombre y leer contraseñas guardadas."
 
 #, rust-format
 msgid "Usa o ponto de comunicação {} da sua sessão"
-msgstr "Usa el punto de comunicación {} de su sesión"
+msgstr "Usa el punto de comunicación {} de tu sesión"
 
 msgid "São os pontos por onde os programas da sua sessão conversam entre si."
-msgstr "Son los puntos por donde los programas de su sesión conversan entre sí."
+msgstr "Son los puntos por donde los programas de tu sesión conversan entre sí."
 
 #, rust-format
 msgid "Lê a pasta {}"
@@ -4609,7 +4753,7 @@ msgid "do sistema"
 msgstr "del sistema"
 
 msgid "da sua sessão"
-msgstr "de su sesión"
+msgstr "de tu sesión"
 
 #, rust-format
 msgid "Vê que o serviço {} existe"
@@ -4643,7 +4787,7 @@ msgid "Usa a internet"
 msgstr "Usa internet"
 
 msgid "Pode enviar e receber dados pela internet e pela sua rede local."
-msgstr "Puede enviar y recibir datos por internet y por su red local."
+msgstr "Puede enviar y recibir datos por internet y por tu red local."
 
 msgid "Compartilha memória com outros programas"
 msgstr "Comparte memoria con otros programas"
@@ -4652,13 +4796,13 @@ msgid "Necessário a programas gráficos antigos; deixa o aplicativo trocar dado
 msgstr "Necesario para programas gráficos antiguos; deja que la aplicación intercambie datos con ellos."
 
 msgid "Vê tudo o que você digita em aplicativos antigos"
-msgstr "Ve todo lo que escribe en aplicaciones antiguas"
+msgstr "Ve todo lo que escribes en aplicaciones antiguas"
 
 msgid "Programas antigos (X11) não são separados uns dos outros: este pode ler o teclado e a tela deles."
 msgstr "Los programas antiguos (X11) no están separados entre sí: este puede leer el teclado y la pantalla de ellos."
 
 msgid "Se o sistema gráfico moderno faltar, vê o que você digita em aplicativos antigos"
-msgstr "Si falta el sistema gráfico moderno, ve lo que escribe en aplicaciones antiguas"
+msgstr "Si falta el sistema gráfico moderno, ve lo que escribes en aplicaciones antiguas"
 
 msgid "Só usa o modo antigo (X11) quando o moderno não está lá."
 msgstr "Solo usa el modo antiguo (X11) cuando el moderno no está."
@@ -4682,7 +4826,7 @@ msgid "Pode ouvir o microfone a qualquer momento enquanto está aberto."
 msgstr "Puede escuchar el micrófono en cualquier momento mientras está abierto."
 
 msgid "Fala livremente com todos os programas da sua sessão"
-msgstr "Habla libremente con todos los programas de su sesión"
+msgstr "Habla libremente con todos los programas de tu sesión"
 
 msgid "Pode abrir outros programas fora do isolamento e controlar o ambiente de trabalho."
 msgstr "Puede abrir otros programas fuera del aislamiento y controlar el escritorio."
@@ -4694,16 +4838,16 @@ msgid "Pode pedir ao sistema coisas que só um administrador deveria pedir, dent
 msgstr "Puede pedirle al sistema cosas que solo un administrador debería pedir, dentro de las reglas de cada servicio."
 
 msgid "Usa as suas chaves SSH para entrar em servidores"
-msgstr "Usa sus claves SSH para entrar en servidores"
+msgstr "Usa tus claves SSH para entrar en servidores"
 
 msgid "Pode agir em seu nome nos servidores que você acessa."
-msgstr "Puede actuar en su nombre en los servidores que usted usa."
+msgstr "Puede actuar en tu nombre en los servidores que tú usas."
 
 msgid "Usa as suas chaves GPG para assinar e abrir mensagens"
-msgstr "Usa sus claves GPG para firmar y abrir mensajes"
+msgstr "Usa tus claves GPG para firmar y abrir mensajes"
 
 msgid "Pode assinar em seu nome."
-msgstr "Puede firmar en su nombre."
+msgstr "Puede firmar en tu nombre."
 
 msgid "Usa leitores de cartão inteligente"
 msgstr "Usa lectores de tarjetas inteligentes"
@@ -4820,13 +4964,13 @@ msgid "Só vê quais aparelhos existem, e só os que o aplicativo indica."
 msgstr "Solo ve qué aparatos existen, y solo los que la aplicación indica."
 
 msgid "Pede acessos muito amplos ao seu computador. Instale só se você confia em quem o fez."
-msgstr "Pide accesos muy amplios a su equipo. Instálela solo si confía en quien la hizo."
+msgstr "Pide accesos muy amplios a tu equipo. Instálala solo si confías en quien la hizo."
 
 msgid "Pede alguns acessos além do básico. Veja a lista abaixo."
-msgstr "Pide algunos accesos además de lo básico. Vea la lista de abajo."
+msgstr "Pide algunos accesos además de lo básico. Mira la lista de abajo."
 
 msgid "Pede acessos que a Loja não reconhece. Veja a lista abaixo."
-msgstr "Pide accesos que la Tienda no reconoce. Vea la lista de abajo."
+msgstr "Pide accesos que la Tienda no reconoce. Mira la lista de abajo."
 
 msgid "Pede poucos acessos, mas isso não garante que o aplicativo seja bom ou confiável."
 msgstr "Pide pocos accesos, pero eso no garantiza que la aplicación sea buena o confiable."
@@ -4841,10 +4985,10 @@ msgid "Na sessão ao vivo a Loja só mostra os aplicativos. Instale o KoemaOS pa
 msgstr "En la sesión en vivo la Tienda solo muestra las aplicaciones. Instala KoemaOS para instalarlas."
 
 msgid "Quem administra o computador escolheu que esta conta não instala aplicativos do Flathub."
-msgstr "Quien administra el computador decidió que esta cuenta no instala aplicaciones de Flathub."
+msgstr "Quien administra el equipo decidió que esta cuenta no instala aplicaciones de Flathub."
 
 msgid "Quem administra o computador escolheu que esta conta não instala aplicativos."
-msgstr "Quien administra el computador decidió que esta cuenta no instala aplicaciones."
+msgstr "Quien administra el equipo decidió que esta cuenta no instala aplicaciones."
 
 msgid "não abriu o aplicativo:"
 msgstr "no se pudo abrir la aplicación:"
@@ -4881,10 +5025,10 @@ msgid "Este endereço parece levar a um site, mas leva a {}. É um truque comum 
 msgstr "Esta dirección parece ir a un sitio, pero va a {}. Es un truco común para engañar. No se hizo nada."
 
 msgid "Este endereço não é de um site da internet (é do seu computador ou de uma rede local). Nada foi feito."
-msgstr "Esta dirección no es de un sitio de internet (es de su computadora o de una red local). No se hizo nada."
+msgstr "Esta dirección no es de un sitio de internet (es de tu equipo o de una red local). No se hizo nada."
 
 msgid "Muitos pedidos de uma vez. Peça um de cada vez. Nada foi feito."
-msgstr "Demasiados pedidos a la vez. Pida uno por vez. No se hizo nada."
+msgstr "Demasiados pedidos a la vez. Pide uno por vez. No se hizo nada."
 
 msgid "Sem aplicativos"
 msgstr "Sin aplicaciones"
@@ -4893,14 +5037,14 @@ msgid "Não achei esse aplicativo"
 msgstr "No encontré esa aplicación"
 
 msgid "Ele não está mais na lista de aplicativos. Volte e procure de novo."
-msgstr "Ya no está en la lista de aplicaciones. Vuelva y busque de nuevo."
+msgstr "Ya no está en la lista de aplicaciones. Vuelve y busca de nuevo."
 
 #, rust-format
 msgid "de {}"
 msgstr "de {}"
 
 msgid "Não consegui trazer as fotos agora. Confira a conexão com a internet."
-msgstr "No pude traer las fotos ahora. Revise la conexión a internet."
+msgstr "No pude traer las fotos ahora. Revisa la conexión a internet."
 
 #, rust-format
 msgid "Foto {} de {}"
@@ -4986,7 +5130,7 @@ msgstr "no se pudo leer"
 
 #, rust-format
 msgid "Um AppImage é um arquivo de um site que ninguém do KoemaOS conferiu. Ele roda com o seu acesso: pode ler e mudar tudo o que é seu. Qualquer pessoa publica no {site}: só instale se confiar em quem faz o projeto {projeto}."
-msgstr "Un AppImage es un archivo de un sitio que nadie de KoemaOS revisó. Se ejecuta con su acceso: puede leer y cambiar todo lo suyo. Cualquiera publica en {site}: instálelo solo si confía en quien hace el proyecto {projeto}."
+msgstr "Un AppImage es un archivo de un sitio que nadie de KoemaOS revisó. Se ejecuta con tu acceso: puede leer y cambiar todo lo tuyo. Cualquiera publica en {site}: instálalo solo si confías en quien hace el proyecto {projeto}."
 
 #, rust-format
 msgid "O endereço leva a outro site: o arquivo vem de {}."
@@ -5000,7 +5144,7 @@ msgid "criar a pasta de downloads"
 msgstr "crear la carpeta de descargas"
 
 msgid "Nada foi guardado no computador."
-msgstr "No se guardó nada en la computadora."
+msgstr "No se guardó nada en el equipo."
 
 msgid "Não deu para abrir"
 msgstr "No se pudo abrir"
@@ -5012,7 +5156,7 @@ msgid "AppImages não liberados"
 msgstr "AppImages no permitidos"
 
 msgid "Quem administra o computador escolheu que esta conta não usa AppImage nem AUR. Nada foi baixado nem instalado."
-msgstr "Quien administra el computador decidió que esta cuenta no usa AppImage ni AUR. No se descargó ni se instaló nada."
+msgstr "Quien administra el equipo decidió que esta cuenta no usa AppImage ni AUR. No se descargó ni se instaló nada."
 
 msgid "Ver as configurações"
 msgstr "Ver la configuración"
@@ -5021,7 +5165,7 @@ msgid "Os AppImages estão desligados"
 msgstr "Los AppImages están desactivados"
 
 msgid "Chegou um pedido para instalar um AppImage, mas esta opção está desligada. Nada foi baixado nem instalado. Se quiser, ligue \"AppImage\" nas configurações da Loja e peça de novo."
-msgstr "Ha llegado una petición para instalar un AppImage, pero esta opción está desactivada. No se ha descargado ni instalado nada. Si quiere, active \"AppImage\" en la configuración de la Tienda y vuelva a pedirlo."
+msgstr "Ha llegado una petición para instalar un AppImage, pero esta opción está desactivada. No se ha descargado ni instalado nada. Si quieres, activa \"AppImage\" en la configuración de la Tienda y vuelve a pedirlo."
 
 msgid "Não consegui ler o arquivo."
 msgstr "No pude leer el archivo."
@@ -5036,24 +5180,24 @@ msgid "Esta conta não pode ver este aplicativo."
 msgstr "Esta cuenta no puede ver esta aplicación."
 
 msgid "Este arquivo é de um aplicativo do Flathub. Para instalar, ligue \"Flatpak\" nas configurações da Loja e abra o arquivo de novo."
-msgstr "Este archivo es de una aplicación de Flathub. Para instalarla, active \"Flatpak\" en la configuración de la Tienda y abra el archivo de nuevo."
+msgstr "Este archivo es de una aplicación de Flathub. Para instalarla, activa \"Flatpak\" en la configuración de la Tienda y abre el archivo de nuevo."
 
 msgid "A Loja não achou este aplicativo no catálogo do Flathub."
 msgstr "La Tienda no encontró esta aplicación en el catálogo de Flathub."
 
 msgid "A Loja ainda está lendo o catálogo. Abra o arquivo de novo daqui a pouco."
-msgstr "La Tienda todavía está leyendo el catálogo. Abra el archivo de nuevo en un momento."
+msgstr "La Tienda todavía está leyendo el catálogo. Abre el archivo de nuevo en un momento."
 
 #, rust-format
 msgid "Um AppImage é um arquivo de um site que ninguém do KoemaOS conferiu. Ele roda com o seu acesso: pode ler e mudar tudo o que é seu. Só instale se confiar em {}."
-msgstr "Un AppImage es un archivo de un sitio que nadie de KoemaOS revisó. Se ejecuta con su acceso: puede leer y cambiar todo lo suyo. Instálelo solo si confía en {}."
+msgstr "Un AppImage es un archivo de un sitio que nadie de KoemaOS revisó. Se ejecuta con tu acceso: puede leer y cambiar todo lo tuyo. Instálalo solo si confías en {}."
 
 msgid "Baixa do site"
 msgstr "Se descarga del sitio"
 
 #, rust-format
 msgid "Este nome usa letras que imitam outras: escrito como as imita, parece \"{}\". Confira se é o site que você espera."
-msgstr "Este nombre usa letras que imitan a otras: escrito como las imita, parece \"{}\". Compruebe que es el sitio que espera."
+msgstr "Este nombre usa letras que imitan a otras: escrito como las imita, parece \"{}\". Comprueba que es el sitio que esperas."
 
 msgid "Conferindo o arquivo no site…"
 msgstr "Comprobando el archivo en el sitio…"
@@ -5068,7 +5212,7 @@ msgid "o site diz que é um AppImage"
 msgstr "el sitio dice que es un AppImage"
 
 msgid "O projeto tem mais de um arquivo para este computador. Escolha um:"
-msgstr "El proyecto tiene más de un archivo para esta computadora. Elija uno:"
+msgstr "El proyecto tiene más de un archivo para este equipo. Elige uno:"
 
 #, rust-format
 msgid "Dá para atualizar pelo Painel de Configurações: as versões novas saem de {}."
@@ -5084,16 +5228,16 @@ msgid "Isto não é um arquivo comum."
 msgstr "Esto no es un archivo común."
 
 msgid "Do seu computador"
-msgstr "De su computadora"
+msgstr "De tu equipo"
 
 msgid "De onde vem"
 msgstr "De dónde viene"
 
 msgid "Não vai se atualizar sozinho, a menos que o próprio arquivo diga de onde saem as versões novas e você aceite depois."
-msgstr "No se actualizará solo, a menos que el propio archivo diga de dónde salen las versiones nuevas y usted lo acepte después."
+msgstr "No se actualizará solo, a menos que el propio archivo diga de dónde salen las versiones nuevas y tú lo aceptes después."
 
 msgid "Um AppImage é um arquivo que ninguém do KoemaOS conferiu. Ele roda com o seu acesso: pode ler e mudar tudo o que é seu. Só instale se confiar em quem o fez."
-msgstr "Un AppImage es un archivo que nadie de KoemaOS revisó. Se ejecuta con su acceso: puede leer y cambiar todo lo suyo. Instálelo solo si confía en quien lo hizo."
+msgstr "Un AppImage es un archivo que nadie de KoemaOS revisó. Se ejecuta con tu acceso: puede leer y cambiar todo lo tuyo. Instálalo solo si confías en quien lo hizo."
 
 msgid "AppImage"
 msgstr "AppImage"
@@ -5121,7 +5265,7 @@ msgstr "No se actualizará solo."
 
 #, rust-format
 msgid "O arquivo diz que as versões novas saem de {}. Isso só vale se você aceitar, na página AppImages, depois de guardar."
-msgstr "El archivo dice que las versiones nuevas salen de {}. Eso solo vale si usted lo acepta, en la página AppImages, después de guardar."
+msgstr "El archivo dice que las versiones nuevas salen de {}. Eso solo vale si tú lo aceptas, en la página AppImages, después de guardar."
 
 msgid "O arquivo foi lido sem ser aberto. Ele diz que é:"
 msgstr "El archivo se leyó sin abrirlo. Dice que es:"
@@ -5134,7 +5278,7 @@ msgid "Salvo em {pasta}. Não foi aberto nem instalado. Veio de {site}."
 msgstr "Guardado en {pasta}. No se ha abierto ni instalado. Ha venido de {site}."
 
 msgid "o seu computador"
-msgstr "su computadora"
+msgstr "tu equipo"
 
 msgid "Baixando…"
 msgstr "Descargando…"
@@ -5144,7 +5288,7 @@ msgstr "Leyendo el archivo sin abrirlo…"
 
 #, rust-format
 msgid "Este arquivo é para outro tipo de processador ({}) e não roda neste computador."
-msgstr "Este archivo es para otro tipo de procesador ({}) y no funciona en esta computadora."
+msgstr "Este archivo es para otro tipo de procesador ({}) y no funciona en este equipo."
 
 msgid "Guardando…"
 msgstr "Guardando…"
@@ -5171,7 +5315,7 @@ msgid "O endereço do arquivo, ou da página do projeto no GitHub, GitLab ou Cod
 msgstr "La dirección del archivo, o de la página del proyecto en GitHub, GitLab o Codeberg. La Tienda pregunta antes de descargar."
 
 msgid "Cole aqui o link do AppImage"
-msgstr "Pegue aquí el enlace del AppImage"
+msgstr "Pega aquí el enlace del AppImage"
 
 msgid "Link do AppImage"
 msgstr "Enlace del AppImage"
@@ -5183,7 +5327,7 @@ msgid "Escolher um arquivo"
 msgstr "Elegir un archivo"
 
 msgid "Um AppImage que já está no seu computador. Você também pode soltar o arquivo nesta página."
-msgstr "Un AppImage que ya está en su computadora. También puede soltar el archivo en esta página."
+msgstr "Un AppImage que ya está en tu equipo. También puedes soltar el archivo en esta página."
 
 msgid "Escolher um AppImage"
 msgstr "Elegir un AppImage"
@@ -5195,7 +5339,7 @@ msgid "A Loja não atualiza nada. A página Atualizações do Painel de Configur
 msgstr "La Tienda no actualiza nada. La página Actualizaciones de Configuración muestra las versiones nuevas de los AppImages que tienen Origem y los actualiza."
 
 msgid "A Loja não atualiza nada. Para os AppImages se atualizarem, ligue \"Atualizar os AppImages pelo Painel de Configurações\" nas configurações da Loja: a atualização é feita no Painel."
-msgstr "La Tienda no actualiza nada. Para que los AppImages se actualicen, active \"Actualizar los AppImages desde Configuración\" en la configuración de la Tienda: la actualización se hace en Configuración."
+msgstr "La Tienda no actualiza nada. Para que los AppImages se actualicen, activa \"Actualizar los AppImages desde Configuración\" en la configuración de la Tienda: la actualización se hace en Configuración."
 
 msgid "Abrir Atualizações"
 msgstr "Abrir Actualizaciones"
@@ -5213,7 +5357,7 @@ msgid "Não consegui ler os AppImages instalados."
 msgstr "No pude leer los AppImages instalados."
 
 msgid "Solte um arquivo que termina em .AppImage."
-msgstr "Suelte un archivo que termine en .AppImage."
+msgstr "Suelta un archivo que termine en .AppImage."
 
 #, rust-format
 msgid "Este aplicativo está com o registro quebrado: {}"
@@ -5235,7 +5379,7 @@ msgid "a versão anterior está guardada"
 msgstr "la versión anterior está guardada"
 
 msgid "O arquivo mudou desde que foi guardado. Não abra: remova e instale de novo."
-msgstr "El archivo cambió desde que se guardó. No lo abra: quítelo e instálelo de nuevo."
+msgstr "El archivo cambió desde que se guardó. No lo abras: quítalo e instálalo de nuevo."
 
 #, rust-format
 msgid "O arquivo sumiu ou está quebrado: {}"
@@ -5274,7 +5418,7 @@ msgstr "No se pudo volver"
 
 #, rust-format
 msgid "O próprio arquivo diz que as versões novas saem de {}. Ninguém conferiu isso: aceite só se confiar nele. Aceitando, o Painel de Configurações passa a procurar versões novas lá."
-msgstr "El propio archivo dice que las versiones nuevas salen de {}. Nadie lo revisó: acepte solo si confía en él. Si acepta, Configuración buscará versiones nuevas allí."
+msgstr "El propio archivo dice que las versiones nuevas salen de {}. Nadie lo revisó: acepta solo si confías en él. Si aceptas, Configuración buscará versiones nuevas allí."
 
 #, rust-format
 msgid "Atualizar {} por esse projeto?"
@@ -5293,7 +5437,7 @@ msgid "O AUR está desligado"
 msgstr "El AUR está desactivado"
 
 msgid "Para ver pacotes do AUR, ligue o AUR em Configurações."
-msgstr "Para ver paquetes del AUR, active el AUR en Configuración."
+msgstr "Para ver paquetes del AUR, activa el AUR en Configuración."
 
 #, rust-format
 msgid "Buscando a receita de {}"
@@ -5306,14 +5450,14 @@ msgid "Não consegui abrir a receita"
 msgstr "No pude abrir la receta"
 
 msgid "Tente de novo daqui a pouco."
-msgstr "Inténtelo de nuevo en un momento."
+msgstr "Inténtalo de nuevo en un momento."
 
 #, rust-format
 msgid "{} já está nos repositórios do sistema. Uma receita do AUR não pode tomar o lugar dele, e por isso a Loja não oferece instalar esta."
 msgstr "{} ya está en los repositorios del sistema. Una receta del AUR no puede ocupar su lugar, y por eso la Tienda no ofrece instalar esta."
 
 msgid "A receita mudou enquanto você lia. Esta é a nova: leia outra vez antes de aceitar."
-msgstr "La receta cambió mientras la leía. Esta es la nueva: léala otra vez antes de aceptar."
+msgstr "La receta cambió mientras la leía. Esta es la nueva: léela otra vez antes de aceptar."
 
 msgid "AUR, receita da comunidade"
 msgstr "AUR, receta de la comunidad"
@@ -5378,8 +5522,8 @@ msgstr "La lectura no encontró nada."
 #, rust-format
 msgid "A leitura achou {} coisa para você olhar."
 msgid_plural "A leitura achou {} coisas para você olhar."
-msgstr[0] "La lectura encontró {} cosa para que usted mire."
-msgstr[1] "La lectura encontró {} cosas para que usted mire."
+msgstr[0] "La lectura encontró {} cosa para que mires."
+msgstr[1] "La lectura encontró {} cosas para que mires."
 
 #, rust-format
 msgid "Em {}."
@@ -5410,7 +5554,7 @@ msgid "Ver a linha de: {}"
 msgstr "Ver la línea de: {}"
 
 msgid "O que mudou desde a receita que você aceitou"
-msgstr "Qué cambió desde la receta que aceptó"
+msgstr "Qué cambió desde la receta que aceptaste"
 
 #, rust-format
 msgid "A receita aceita era da versão {}; esta é da {}."
@@ -5457,13 +5601,13 @@ msgid "Não precisa de nada de outras receitas do AUR."
 msgstr "No necesita nada de otras recetas del AUR."
 
 msgid "Precisa de pacotes do AUR, e você já aceitou as receitas deles."
-msgstr "Necesita paquetes del AUR, y usted ya aceptó sus recetas."
+msgstr "Necesita paquetes del AUR, y ya aceptaste sus recetas."
 
 #, rust-format
 msgid "Precisa de {} pacote do AUR além deste: {}. A Loja vai mostrar a receita dele para você ler e aceitar antes de montar qualquer coisa. Pode haver outras depois dessa."
 msgid_plural "Precisa de {} pacotes do AUR além deste: {}. A Loja vai mostrar a receita de cada um para você ler e aceitar antes de montar qualquer coisa. Pode haver outras depois dessas."
-msgstr[0] "Necesita {} paquete del AUR además de este: {}. La Tienda mostrará su receta para que la lea y la acepte antes de construir nada. Puede haber otras después."
-msgstr[1] "Necesita {} paquetes del AUR además de este: {}. La Tienda mostrará la receta de cada uno para que la lea y la acepte antes de construir nada. Puede haber otras después."
+msgstr[0] "Necesita {} paquete del AUR además de este: {}. La Tienda mostrará su receta para que la leas y la aceptes antes de construir nada. Puede haber otras después."
+msgstr[1] "Necesita {} paquetes del AUR además de este: {}. La Tienda mostrará la receta de cada uno para que la leas y la aceptes antes de construir nada. Puede haber otras después."
 
 #, rust-format
 msgid "Dos repositórios, a Loja vai instalar antes: {}."
@@ -5471,7 +5615,7 @@ msgstr "De los repositorios, la Tienda instalará antes: {}."
 
 #, rust-format
 msgid "Só servem para montar: {}. No fim a Loja pergunta se você quer removê-los."
-msgstr "Solo sirven para construir: {}. Al final la Tienda pregunta si quiere quitarlos."
+msgstr "Solo sirven para construir: {}. Al final la Tienda pregunta si quieres quitarlos."
 
 #, rust-format
 msgid "Não achei em lugar nenhum: {}. Sem isso o pacote não monta."
@@ -5485,10 +5629,10 @@ msgstr "La lista de dependencias es demasiado grande para que la Tienda la siga.
 
 #, rust-format
 msgid "Não consegui guardar o que você aceitou: {} Nada foi instalado."
-msgstr "No pude guardar lo que aceptó: {} No se instaló nada."
+msgstr "No pude guardar lo que aceptaste: {} No se instaló nada."
 
 msgid "Não consegui guardar o que você aceitou. Nada foi instalado."
-msgstr "No pude guardar lo que aceptó. No se instaló nada."
+msgstr "No pude guardar lo que aceptaste. No se instaló nada."
 
 msgid "A receita aceita não pôde ser lida de volta. Nada foi instalado."
 msgstr "La receta aceptada no se pudo leer de nuevo. No se instaló nada."
@@ -5516,7 +5660,7 @@ msgstr "Primero vienen los programas de los repositorios que la construcción ne
 
 #, rust-format
 msgid "A montagem de {} não deu certo sem internet. Algumas receitas baixam arquivos enquanto montam, e a Loja não tem como mostrar antes o que vem. Quer montar de novo com internet?"
-msgstr "La construcción de {} no funcionó sin internet. Algunas recetas descargan archivos mientras se construyen, y la Tienda no puede mostrar antes lo que llega. ¿Quiere construir de nuevo con internet?"
+msgstr "La construcción de {} no funcionó sin internet. Algunas recetas descargan archivos mientras se construyen, y la Tienda no puede mostrar antes lo que llega. ¿Quieres construir de nuevo con internet?"
 
 msgid "Montar com internet"
 msgstr "Construir con internet"
@@ -5532,7 +5676,7 @@ msgid "A receita de {} não está aceita, ou mudou depois de aceita. O pacote n�
 msgstr "La receta de {} no está aceptada, o cambió después de aceptarla. El paquete no se instaló."
 
 msgid "Abra a página do pacote, leia a receita e aceite de novo."
-msgstr "Abra la página del paquete, lea la receta y acepte de nuevo."
+msgstr "Abre la página del paquete, lee la receta y acepta de nuevo."
 
 msgid "A montagem parou de repente. O pacote não foi instalado."
 msgstr "La construcción se detuvo de repente. El paquete no se instaló."
@@ -5558,7 +5702,7 @@ msgid "Instalando o pacote"
 msgstr "Instalando el paquete"
 
 msgid "Não foi possível terminar. Tente de novo daqui a pouco."
-msgstr "No se pudo terminar. Inténtelo de nuevo en un momento."
+msgstr "No se pudo terminar. Inténtalo de nuevo en un momento."
 
 msgid "Nada foi mudado."
 msgstr "No se cambió nada."
@@ -5568,7 +5712,7 @@ msgid "O instalador do sistema não aceitou um dos arquivos montados. {}"
 msgstr "El instalador del sistema no aceptó uno de los archivos construidos. {}"
 
 msgid "Tente de novo."
-msgstr "Inténtelo de nuevo."
+msgstr "Inténtalo de nuevo."
 
 #, rust-format
 msgid "O instalador do sistema viu que instalar o pacote mexeria em mais do que ele mesmo, e por isso não instalou. {}"
@@ -5578,7 +5722,7 @@ msgid "O pacman não conseguiu terminar a instalação. O que ele disse está em
 msgstr "pacman no pudo terminar la instalación. Lo que dijo está en «Ver lo que escribió la construcción»."
 
 msgid "Confira em Instalados se o pacote ficou no computador."
-msgstr "Compruebe en Instaladas si el paquete quedó en el computador."
+msgstr "Comprueba en Instaladas si el paquete quedó en el equipo."
 
 #, rust-format
 msgid "O instalador do sistema recusou o pedido. {}"
@@ -5587,8 +5731,8 @@ msgstr "El instalador del sistema rechazó la solicitud. {}"
 #, rust-format
 msgid "{names} só serviu para montar {title}, e nenhum outro programa precisa dele. Quer remover?"
 msgid_plural "{names} só serviram para montar {title}, e nenhum outro programa precisa deles. Quer remover?"
-msgstr[0] "{names} solo sirvió para construir {title}, y ningún otro programa lo necesita. ¿Quiere quitarlo?"
-msgstr[1] "{names} solo sirvieron para construir {title}, y ningún otro programa los necesita. ¿Quiere quitarlos?"
+msgstr[0] "{names} solo sirvió para construir {title}, y ningún otro programa lo necesita. ¿Quieres quitarlo?"
+msgstr[1] "{names} solo sirvieron para construir {title}, y ningún otro programa los necesita. ¿Quieres quitarlos?"
 
 msgid "Os programas só da montagem ficaram no computador."
 msgstr "Los programas solo de la construcción quedaron en el equipo."
@@ -5609,23 +5753,23 @@ msgid "Procurando no AUR…"
 msgstr "Buscando en el AUR…"
 
 msgid "Não consegui procurar no AUR agora. Tente de novo daqui a pouco."
-msgstr "No pude buscar en el AUR ahora. Inténtelo de nuevo en un momento."
+msgstr "No pude buscar en el AUR ahora. Inténtalo de nuevo en un momento."
 
 msgid "Pacotes feitos por pessoas da comunidade, que ninguém do KoemaOS revisou."
 msgstr "Paquetes hechos por personas de la comunidad, que nadie de KoemaOS ha revisado."
 
 msgid "Cuidado: qualquer pessoa pode publicar no AUR, e um pacote pode trazer código malicioso. Ligue só se souber avaliar a receita."
-msgstr "Cuidado: cualquiera puede publicar en el AUR, y un paquete puede traer código malicioso. Actívelo solo si sabe evaluar la receta."
+msgstr "Cuidado: cualquiera puede publicar en el AUR, y un paquete puede traer código malicioso. Actívalo solo si sabes evaluar la receta."
 
 msgid "O AUR está desligado. Nada foi removido: os programas que você instalou do AUR continuam no computador, e as ferramentas de montagem também. Para tirar um programa, use Instalados."
-msgstr "El AUR está desactivado. No se quitó nada: los programas que instaló del AUR siguen en el equipo, y las herramientas de construcción también. Para quitar un programa, use Instalados."
+msgstr "El AUR está desactivado. No se quitó nada: los programas que instalaste del AUR siguen en el equipo, y las herramientas de construcción también. Para quitar un programa, usa Instalados."
 
 #, rust-format
 msgid "Não consegui gravar a escolha: {}"
 msgstr "No pude guardar la elección: {}"
 
 msgid "Na sessão ao vivo a Loja não instala nada. Instale o KoemaOS primeiro; depois você liga o AUR aqui."
-msgstr "En la sesión en vivo la Tienda no instala nada. Instale primero KoemaOS; después activa el AUR aquí."
+msgstr "En la sesión en vivo la Tienda no instala nada. Instala primero KoemaOS; después activa el AUR aquí."
 
 msgid "Fechar"
 msgstr "Cerrar"
@@ -5634,13 +5778,13 @@ msgid "O AUR é uma coleção de receitas que qualquer pessoa pode enviar. Ningu
 msgstr "El AUR es una colección de recetas que cualquiera puede enviar. Nadie de KoemaOS ni de Arch Linux revisó lo que hay en ellas."
 
 msgid "Os programas do AUR rodam com o mesmo acesso que você tem aos seus arquivos, e são instalados com a senha de administrador."
-msgstr "Los programas del AUR se ejecutan con el mismo acceso que usted tiene a sus archivos, y se instalan con la contraseña de administrador."
+msgstr "Los programas del AUR se ejecutan con el mismo acceso que tú tienes a tus archivos, y se instalan con la contraseña de administrador."
 
 msgid "Um programa do AUR demora mais: ele é montado neste computador, e não baixado pronto."
 msgstr "Un programa del AUR tarda más: se construye en este equipo, no se descarga listo."
 
 msgid "Com o AUR ligado, o que você digita na busca também vai para o site aur.archlinux.org."
-msgstr "Con el AUR activado, lo que usted escribe en la búsqueda también va al sitio aur.archlinux.org."
+msgstr "Con el AUR activado, lo que escribes en la búsqueda también va al sitio aur.archlinux.org."
 
 msgid "Calculando o tamanho das ferramentas de montagem…"
 msgstr "Calculando el tamaño de las herramientas de construcción…"
@@ -5649,7 +5793,7 @@ msgid "Ligar o AUR"
 msgstr "Activar el AUR"
 
 msgid "Instalando as ferramentas de montagem. Acompanhe na Fila: o AUR liga sozinho quando elas estiverem prontas."
-msgstr "Instalando las herramientas de construcción. Siga en la Cola: el AUR se activa solo cuando estén listas."
+msgstr "Instalando las herramientas de construcción. Sigue en la Cola: el AUR se activa solo cuando estén listas."
 
 msgid "Ferramentas do AUR"
 msgstr "Herramientas del AUR"
@@ -5662,7 +5806,7 @@ msgid "As ferramentas foram instaladas, mas não consegui gravar a escolha: {}"
 msgstr "Las herramientas se instalaron, pero no pude guardar la elección: {}"
 
 msgid "Ligue o AUR de novo em Configurações."
-msgstr "Active el AUR de nuevo en Configuración."
+msgstr "Activa el AUR de nuevo en Configuración."
 
 msgid "As ferramentas de montagem já estão no computador: não há nada para baixar."
 msgstr "Las herramientas de construcción ya están en el equipo: no hay nada que descargar."
@@ -5694,7 +5838,7 @@ msgstr "La Tienda no ve lo que hay dentro de {}, por eso no sabe si la extensió
 
 #, rust-format
 msgid "Na página de extensões do {} (a Loja tentou abrir), procure \"Loja do KoemaOS\" e escolha Remover. Se a página não abriu, abra o menu do navegador e vá em Extensões."
-msgstr "En la página de extensiones de {} (la Tienda intentó abrirla), busque \"Tienda de KoemaOS\" y elija Quitar. Si la página no se abrió, abra el menú del navegador y vaya a Extensiones."
+msgstr "En la página de extensiones de {} (la Tienda intentó abrirla), busca \"Tienda de KoemaOS\" y elige Quitar. Si la página no se abrió, abre el menú del navegador y ve a Extensiones."
 
 msgid "Flatpak"
 msgstr "Flatpak"
@@ -5706,10 +5850,10 @@ msgid "o navegador não tem entrada no menu"
 msgstr "el navegador no tiene entrada en el menú"
 
 msgid "Um AppImage é um programa num só arquivo, de um site. Ninguém do KoemaOS o conferiu, e ele roda com o seu acesso: pode ler e mudar tudo o que é seu. Antes de cada um, a Loja mostra de que site vem e pergunta."
-msgstr "Un AppImage es un programa en un solo archivo, de un sitio. Nadie de KoemaOS lo revisó, y se ejecuta con su acceso: puede leer y cambiar todo lo suyo. Antes de cada uno, la Tienda muestra de qué sitio viene y pregunta."
+msgstr "Un AppImage es un programa en un solo archivo, de un sitio. Nadie de KoemaOS lo revisó, y se ejecuta con tu acceso: puede leer y cambiar todo lo tuyo. Antes de cada uno, la Tienda muestra de qué sitio viene y pregunta."
 
 msgid "Quer a extensão da Loja no seu navegador? Ela segura o download de um AppImage e entrega o link à Loja, que pergunta antes de baixar. Ela só vê os downloads, não as páginas."
-msgstr "¿Quiere la extensión de la Tienda en su navegador? Retiene la descarga de un AppImage y entrega el enlace a la Tienda, que pregunta antes de descargar. Solo ve las descargas, no las páginas."
+msgstr "¿Quieres la extensión de la Tienda en tu navegador? Retiene la descarga de un AppImage y entrega el enlace a la Tienda, que pregunta antes de descargar. Solo ve las descargas, no las páginas."
 
 msgid "Ver a extensão"
 msgstr "Ver la extensión"
@@ -5723,11 +5867,11 @@ msgstr "AppImages activados"
 #, rust-format
 msgid "A Loja deixou de mostrar a página dos AppImages. O {} AppImage que você instalou continua no computador e continua abrindo pelo menu. Nada foi removido."
 msgid_plural "A Loja deixou de mostrar a página dos AppImages. Os {} AppImages que você instalou continuam no computador e continuam abrindo pelo menu. Nada foi removido."
-msgstr[0] "La Tienda dejó de mostrar la página de los AppImages. El {} AppImage que instaló sigue en la computadora y sigue abriéndose desde el menú. No se quitó nada."
-msgstr[1] "La Tienda dejó de mostrar la página de los AppImages. Los {} AppImages que instaló siguen en la computadora y siguen abriéndose desde el menú. No se quitó nada."
+msgstr[0] "La Tienda dejó de mostrar la página de los AppImages. El {} AppImage que instalaste sigue en el equipo y sigue abriéndose desde el menú. No se quitó nada."
+msgstr[1] "La Tienda dejó de mostrar la página de los AppImages. Los {} AppImages que instalaste siguen en el equipo y siguen abriéndose desde el menú. No se quitó nada."
 
 msgid "Quer remover todos agora? Os dados que eles guardaram por conta própria ficam onde estão."
-msgstr "¿Quiere quitarlos todos ahora? Los datos que guardaron por su cuenta quedan donde están."
+msgstr "¿Quieres quitarlos todos ahora? Los datos que guardaron por su cuenta quedan donde están."
 
 msgid "AppImages desligados"
 msgstr "AppImages desactivados"
@@ -6106,7 +6250,7 @@ msgid "Seriam trocados ou mudados: {}."
 msgstr "Se reemplazarían o cambiarían: {}."
 
 msgid "Atualize o sistema pelo Painel de Configurações e tente de novo."
-msgstr "Actualice el sistema en el Panel de Configuración y inténtelo de nuevo."
+msgstr "Actualiza el sistema en el Panel de Configuración y inténtalo de nuevo."
 
 #, rust-format
 msgid "O sistema faria com {} algo diferente do que foi montado (outra versão ou outra arquitetura). {}"
@@ -6130,14 +6274,14 @@ msgstr "{} forma parte del sistema."
 
 #, rust-format
 msgid "Se quiser mesmo trocar, remova {} antes, pela Loja."
-msgstr "Si de verdad quiere reemplazarlo, quite {} antes, desde la Tienda."
+msgstr "Si de verdad quieres reemplazarlo, quita {} antes, desde la Tienda."
 
 msgid "A Loja ainda não sabe o que faz parte do sistema, e por isso não instala. Feche e abra a Loja de novo e tente outra vez. O pacote não foi instalado."
-msgstr "La Tienda todavía no sabe qué forma parte del sistema, y por eso no instala. Cierre y abra la Tienda de nuevo e inténtelo otra vez. El paquete no se instaló."
+msgstr "La Tienda todavía no sabe qué forma parte del sistema, y por eso no instala. Cierra y abre la Tienda de nuevo e inténtalo otra vez. El paquete no se instaló."
 
 #, rust-format
 msgid "O arquivo de {} mudou depois de montado, e por isso não foi instalado. {} Tente de novo."
-msgstr "El archivo de {} cambió después de construido, y por eso no se instaló. {} Inténtelo de nuevo."
+msgstr "El archivo de {} cambió después de construido, y por eso no se instaló. {} Inténtalo de nuevo."
 
 #, rust-format
 msgid "O sistema não conseguiu fazer o plano da instalação ({}). {}"
@@ -6186,7 +6330,7 @@ msgid "Esta conta não pode ver este aplicativo"
 msgstr "Esta cuenta no puede ver esta aplicación"
 
 msgid "Quem administra o computador escolheu o que esta conta pode ver na Loja."
-msgstr "Quien administra el computador decidió qué puede ver esta cuenta en la Tienda."
+msgstr "Quien administra el equipo decidió qué puede ver esta cuenta en la Tienda."
 
 msgid "não consegui ler o catálogo:"
 msgstr "no pude leer el catálogo:"
@@ -6208,28 +6352,28 @@ msgid "não encontrado"
 msgstr "no encontrado"
 
 msgid "O serviço de pacotes do sistema parou no meio do caminho. O que ele já tinha começado pode ter sido feito: confira em Instalados. Depois tente de novo."
-msgstr "El servicio de paquetes del sistema se detuvo a mitad de camino. Lo que ya había empezado puede haberse hecho: revise en Instaladas. Luego inténtelo de nuevo."
+msgstr "El servicio de paquetes del sistema se detuvo a mitad de camino. Lo que ya había empezado puede haberse hecho: revisa en Instaladas. Luego inténtalo de nuevo."
 
 msgid "A senha de administrador não foi aceita, ou a janela da senha foi fechada. Nada foi mudado. Tente de novo e digite a senha."
-msgstr "La contraseña de administrador no fue aceptada, o se cerró la ventana de la contraseña. No se cambió nada. Inténtelo de nuevo y escriba la contraseña."
+msgstr "La contraseña de administrador no fue aceptada, o se cerró la ventana de la contraseña. No se cambió nada. Inténtalo de nuevo y escribe la contraseña."
 
 msgid "Faz parte do sistema, e por isso não pode ser removido."
 msgstr "Forma parte del sistema, por eso no se puede quitar."
 
 msgid "O arquivo montado mudou antes de ser instalado, e por isso o pacote não foi instalado. Tente de novo."
-msgstr "El archivo construido cambió antes de instalarse, y por eso el paquete no se instaló. Inténtelo de nuevo."
+msgstr "El archivo construido cambió antes de instalarse, y por eso el paquete no se instaló. Inténtalo de nuevo."
 
 msgid "A conexão com a internet falhou durante o download, ou o endereço do repositório não respondeu. Nada foi mudado no computador. Confira a rede e tente de novo."
-msgstr "La conexión a internet falló durante la descarga, o la dirección del repositorio no respondió. No se cambió nada en el computador. Revise la red e inténtelo de nuevo."
+msgstr "La conexión a internet falló durante la descarga, o la dirección del repositorio no respondió. No se cambió nada en el equipo. Revisa la red e inténtalo de nuevo."
 
 msgid "Um pacote não tem uma assinatura confiável, e por isso nada foi mudado."
 msgstr "Un paquete no tiene una firma de confianza, por eso no se cambió nada."
 
 msgid "A lista de pacotes do sistema mudou e o serviço de pacotes ainda não a leu. Nada foi mudado. Tente de novo daqui a um minuto."
-msgstr "La lista de paquetes del sistema cambió y el servicio de paquetes aún no la ha leído. No se cambió nada. Inténtelo de nuevo en un minuto."
+msgstr "La lista de paquetes del sistema cambió y el servicio de paquetes aún no la ha leído. No se cambió nada. Inténtalo de nuevo en un minuto."
 
 msgid "Não há espaço livre no disco. Apague alguma coisa e tente de novo."
-msgstr "No hay espacio libre en el disco. Borre algo e inténtelo de nuevo."
+msgstr "No hay espacio libre en el disco. Borra algo e inténtalo de nuevo."
 
 msgid "Outros programas precisam dele, e por isso ele não pode sair."
 msgstr "Otros programas lo necesitan, por eso no puede salir."
@@ -6253,10 +6397,10 @@ msgid "A Loja não achou este aplicativo no catálogo. Nada foi feito."
 msgstr "La Tienda no encontró esta aplicación en el catálogo. No se hizo nada."
 
 msgid "A Loja ainda não leu o catálogo. Tente de novo daqui a pouco. Nada foi feito."
-msgstr "La Tienda aún no leyó el catálogo. Intente de nuevo en un momento. No se hizo nada."
+msgstr "La Tienda aún no leyó el catálogo. Inténtalo de nuevo en un momento. No se hizo nada."
 
 msgid "Para ver este pacote do AUR, ligue o AUR nas configurações da Loja e peça de novo. Nada foi feito."
-msgstr "Para ver este paquete del AUR, active el AUR en la configuración de la Tienda y pídalo de nuevo. No se hizo nada."
+msgstr "Para ver este paquete del AUR, activa el AUR en la configuración de la Tienda y pídelo de nuevo. No se hizo nada."
 
 #, rust-format
 msgid "Não dá para fazer isso: {} teria de sair, e faz parte do sistema. Nada foi mudado."
@@ -6328,13 +6472,13 @@ msgid "{} de 5, {}"
 msgstr "{} de 5, {}"
 
 msgid "Não consegui falar com o serviço de avaliações agora. Confira a conexão com a internet."
-msgstr "No pude comunicarme con el servicio de reseñas ahora. Revise la conexión a internet."
+msgstr "No pude comunicarme con el servicio de reseñas ahora. Revisa la conexión a internet."
 
 msgid "Você já avaliou este aplicativo."
-msgstr "Usted ya escribió una reseña de esta aplicación."
+msgstr "Ya escribiste una reseña de esta aplicación."
 
 msgid "Você já votou nesta avaliação."
-msgstr "Usted ya votó en esta reseña."
+msgstr "Ya votaste en esta reseña."
 
 msgid "Avaliações"
 msgstr "Reseñas"
@@ -6343,7 +6487,7 @@ msgid "Procurando as avaliações…"
 msgstr "Buscando las reseñas…"
 
 msgid "Não consegui trazer as avaliações agora. Confira a conexão com a internet."
-msgstr "No pude traer las reseñas ahora. Revise la conexión a internet."
+msgstr "No pude traer las reseñas ahora. Revisa la conexión a internet."
 
 msgid "Ainda não há avaliações deste aplicativo."
 msgstr "Todavía no hay reseñas de esta aplicación."
@@ -6385,31 +6529,31 @@ msgid "Denunciar serve para o que é ofensivo, enganoso ou propaganda. Com duas 
 msgstr "Denunciar sirve para lo ofensivo, engañoso o publicitario. Con dos denuncias el servicio oculta la reseña para todos."
 
 msgid "Seu voto vai para o serviço de avaliações do GNOME e do KDE: qual avaliação, de qual aplicativo, o seu voto e um número sorteado que identifica esta conta neste computador. O serviço também vê o endereço de internet deste computador."
-msgstr "Su voto va al servicio de reseñas de GNOME y KDE: qué reseña, de qué aplicación, su voto y un número aleatorio que identifica esta cuenta en este equipo. El servicio también ve la dirección de internet de este equipo."
+msgstr "Tu voto va al servicio de reseñas de GNOME y KDE: qué reseña, de qué aplicación, tu voto y un número aleatorio que identifica esta cuenta en este equipo. El servicio también ve la dirección de internet de este equipo."
 
 msgid "Denunciar esta avaliação?"
 msgstr "¿Denunciar esta reseña?"
 
 msgid "Mandar o seu voto?"
-msgstr "¿Enviar su voto?"
+msgstr "¿Enviar tu voto?"
 
 msgid "Votar"
 msgstr "Votar"
 
 msgid "Você denunciou esta avaliação. Obrigado."
-msgstr "Usted denunció esta reseña. Gracias."
+msgstr "Denunciaste esta reseña. Gracias."
 
 msgid "Você votou nesta avaliação. Obrigado."
-msgstr "Usted votó en esta reseña. Gracias."
+msgstr "Votaste en esta reseña. Gracias."
 
 msgid "Escrever uma avaliação"
 msgstr "Escribir una reseña"
 
 msgid "O que vai para o serviço de avaliações do GNOME e do KDE quando você tocar em Enviar:"
-msgstr "Lo que va al servicio de reseñas de GNOME y KDE cuando usted pulse Enviar:"
+msgstr "Lo que va al servicio de reseñas de GNOME y KDE cuando pulses Enviar:"
 
 msgid "As estrelas, o título, o texto e o nome que você digitar (sem nome, vai «Anônimo»)."
-msgstr "Las estrellas, el título, el texto y el nombre que escriba (sin nombre, va «Anónimo»)."
+msgstr "Las estrellas, el título, el texto y el nombre que escribas (sin nombre, va «Anónimo»)."
 
 #, rust-format
 msgid "O aplicativo {} e a versão {}."
@@ -6420,10 +6564,10 @@ msgstr "desconocida"
 
 #, rust-format
 msgid "O idioma do seu sistema ({}) e que este computador usa o KoemaOS."
-msgstr "El idioma de su sistema ({}) y que este equipo usa KoemaOS."
+msgstr "El idioma de tu sistema ({}) y que este equipo usa KoemaOS."
 
 msgid "Um número sorteado que identifica esta conta neste computador para o serviço. Ele não diz quem você é, mas liga entre si todas as avaliações que você escrever."
-msgstr "Un número aleatorio que identifica esta cuenta en este equipo ante el servicio. No dice quién es usted, pero une entre sí todas las reseñas que escriba."
+msgstr "Un número aleatorio que identifica esta cuenta en este equipo ante el servicio. No dice quién eres, pero une entre sí todas las reseñas que escribas."
 
 msgid "O serviço também vê o endereço de internet deste computador."
 msgstr "El servicio también ve la dirección de internet de este equipo."
@@ -6439,7 +6583,7 @@ msgid "{} de {} letras"
 msgstr "{} de {} letras"
 
 msgid "Sua nota"
-msgstr "Su nota"
+msgstr "Tu nota"
 
 #, rust-format
 msgid "{} estrela"
@@ -6454,29 +6598,29 @@ msgid "Texto da avaliação"
 msgstr "Texto de la reseña"
 
 msgid "Sua avaliação"
-msgstr "Su reseña"
+msgstr "Tu reseña"
 
 msgid "Seu nome (se quiser)"
-msgstr "Su nombre (si desea)"
+msgstr "Tu nombre (si deseas)"
 
 msgid "Seu nome"
-msgstr "Su nombre"
+msgstr "Tu nombre"
 
 msgid "Deixe em branco para aparecer como Anônimo"
-msgstr "Déjelo en blanco para aparecer como Anónimo"
+msgstr "Déjalo en blanco para aparecer como Anónimo"
 
 msgid "Enviar"
 msgstr "Enviar"
 
 msgid "Enviando a sua avaliação…"
-msgstr "Enviando su reseña…"
+msgstr "Enviando tu reseña…"
 
 msgid "Obrigado! A sua avaliação foi enviada."
-msgstr "¡Gracias! Su reseña fue enviada."
+msgstr "¡Gracias! Tu reseña fue enviada."
 
 #, rust-format
 msgid "Não foi enviada. {} O que você escreveu continua guardado: toque em Escrever uma avaliação para tentar de novo."
-msgstr "No fue enviada. {} Lo que usted escribió sigue guardado: pulse Escribir una reseña para intentarlo de nuevo."
+msgstr "No fue enviada. {} Lo que escribiste sigue guardado: pulsa Escribir una reseña para intentarlo de nuevo."
 
 #, rust-format
 msgid "Só {} nota até agora: ainda é pouco para uma média."
@@ -6489,7 +6633,7 @@ msgid "{} de 5 estrelas: {}"
 msgstr "{} de 5 estrellas: {}"
 
 msgid "De onde a Loja traz aplicativos. Só o que você ligar aqui aparece nela."
-msgstr "De dónde trae aplicaciones la Tienda. Solo lo que active aquí aparece en ella."
+msgstr "De dónde trae aplicaciones la Tienda. Solo lo que actives aquí aparece en ella."
 
 msgid "Fontes"
 msgstr "Fuentes"
@@ -6507,7 +6651,7 @@ msgid "Ligado, a página Atualizações do Painel de Configurações atualiza ta
 msgstr "Activado, la página Actualizaciones de la Configuración también actualiza los AppImages. Desactivado, quedan como están. Solo vale con los AppImages activados."
 
 msgid "Programas que vêm num único arquivo, baixados do site de quem os faz. Ligado, a Loja deixa você instalar esses arquivos."
-msgstr "Programas que vienen en un único archivo, descargados del sitio de quien los hace. Activado, la Tienda le deja instalar esos archivos."
+msgstr "Programas que vienen en un único archivo, descargados del sitio de quien los hace. Activado, la Tienda te deja instalar esos archivos."
 
 msgid "Carregando os aplicativos"
 msgstr "Cargando las aplicaciones"
@@ -6519,25 +6663,25 @@ msgid "A lista de aplicativos não está neste computador"
 msgstr "La lista de aplicaciones no está en este equipo"
 
 msgid "Sem ela a Loja não tem o que mostrar. Ela vem no pacote archlinux-appstream-data: peça a quem cuida do computador para instalá-lo e abra a Loja de novo."
-msgstr "Sin ella la Tienda no tiene qué mostrar. Viene en el paquete archlinux-appstream-data: pida a quien cuida del equipo que lo instale y abra la Tienda de nuevo."
+msgstr "Sin ella la Tienda no tiene qué mostrar. Viene en el paquete archlinux-appstream-data: pide a quien cuida del equipo que lo instale y abre la Tienda de nuevo."
 
 msgid "Não consegui ler a lista de aplicativos"
 msgstr "No pude leer la lista de aplicaciones"
 
 msgid "O arquivo dela está estragado ou incompleto. Feche e abra a Loja de novo; se continuar assim, atualize o sistema pelo Painel de Configurações."
-msgstr "Su archivo está dañado o incompleto. Cierre y abra la Tienda de nuevo; si sigue así, actualice el sistema desde la Configuración."
+msgstr "Su archivo está dañado o incompleto. Cierra y abre la Tienda de nuevo; si sigue así, actualiza el sistema desde la Configuración."
 
 msgid "Não consegui saber o que está instalado: o serviço de pacotes do sistema não respondeu. Feche e abra a Loja de novo e tente outra vez."
-msgstr "No pude saber qué está instalado: el servicio de paquetes del sistema no respondió. Cierre y abra la Tienda de nuevo e inténtelo otra vez."
+msgstr "No pude saber qué está instalado: el servicio de paquetes del sistema no respondió. Cierra y abre la Tienda de nuevo e inténtalo otra vez."
 
 msgid "Não consegui saber o que está instalado: o serviço de pacotes do sistema deu um erro. Tente de novo daqui a pouco."
-msgstr "No pude saber qué está instalado: el servicio de paquetes del sistema dio un error. Intente de nuevo en un momento."
+msgstr "No pude saber qué está instalado: el servicio de paquetes del sistema dio un error. Inténtalo de nuevo en un momento."
 
 msgid "Nenhum aplicativo liberado para esta conta"
 msgstr "Ninguna aplicación disponible para esta cuenta"
 
 msgid "Aplicativos para o seu computador, escolhidos para você começar."
-msgstr "Aplicaciones para su equipo, elegidas para empezar."
+msgstr "Aplicaciones para tu equipo, elegidas para empezar."
 
 msgid "Destaques"
 msgstr "Destacadas"
@@ -6558,13 +6702,13 @@ msgstr "Resultados para «{}»"
 
 #, rust-format
 msgid "{} aplicativos achados; aqui estão os {} primeiros. Escreva mais uma palavra para afinar."
-msgstr "{} aplicaciones encontradas; aquí están las primeras {}. Escriba una palabra más para afinar."
+msgstr "{} aplicaciones encontradas; aquí están las primeras {}. Escribe una palabra más para afinar."
 
 msgid "Não achei nenhum aplicativo assim"
 msgstr "No encontré ninguna aplicación así"
 
 msgid "Confira se está escrito certo ou tente uma palavra mais simples, como o que o aplicativo faz (por exemplo, foto ou música)."
-msgstr "Revise que esté bien escrito o pruebe una palabra más simple, como lo que hace la aplicación (por ejemplo, foto o música)."
+msgstr "Revisa que esté bien escrito o prueba una palabra más simple, como lo que hace la aplicación (por ejemplo, foto o música)."
 
 msgid "Outros pacotes"
 msgstr "Otros paquetes"
@@ -6573,7 +6717,7 @@ msgid "Procurando outros pacotes…"
 msgstr "Buscando otros paquetes…"
 
 msgid "Não consegui procurar: o serviço de pacotes do sistema não respondeu. Tente de novo daqui a pouco."
-msgstr "No pude buscar: el servicio de paquetes del sistema no respondió. Intente de nuevo en un momento."
+msgstr "No pude buscar: el servicio de paquetes del sistema no respondió. Inténtalo de nuevo en un momento."
 
 msgid "Não consegui procurar: o serviço de pacotes do sistema deu um erro."
 msgstr "No pude buscar: el servicio de paquetes del sistema dio un error."
@@ -6588,7 +6732,7 @@ msgid "O serviço de pacotes do sistema não respondeu"
 msgstr "El servicio de paquetes del sistema no respondió"
 
 msgid "A Loja precisa dele para saber o que está instalado. Feche e abra a Loja de novo e tente outra vez."
-msgstr "La Tienda lo necesita para saber qué está instalado. Cierre y abra la Tienda de nuevo e inténtelo otra vez."
+msgstr "La Tienda lo necesita para saber qué está instalado. Cierra y abre la Tienda de nuevo e inténtalo otra vez."
 
 msgid "O serviço de pacotes do sistema deu um erro"
 msgstr "El servicio de paquetes del sistema dio un error"
@@ -6597,7 +6741,7 @@ msgid "Nenhum aplicativo instalado por aqui ainda"
 msgstr "Ninguna aplicación instalada desde aquí todavía"
 
 msgid "Os aplicativos que você instalar pela Loja aparecem nesta página, com o espaço que cada um ocupa."
-msgstr "Las aplicaciones que instale desde la Tienda aparecen en esta página, con el espacio que ocupa cada una."
+msgstr "Las aplicaciones que instales desde la Tienda aparecen en esta página, con el espacio que ocupa cada una."
 
 msgid "Ordenar por"
 msgstr "Ordenar por"
@@ -6878,7 +7022,7 @@ msgid "Procura e instala as atualizações do sistema e dos aplicativos."
 msgstr "Busca e instala las actualizaciones del sistema y de las aplicaciones."
 
 msgid "Na sessão ao vivo não há o que atualizar; instale o KoemaOS primeiro."
-msgstr "En la sesión en vivo no hay nada que actualizar; instale KoemaOS primero."
+msgstr "En la sesión en vivo no hay nada que actualizar; instala KoemaOS primero."
 
 msgid "atualizado"
 msgstr "actualizado"
@@ -6973,7 +7117,7 @@ msgid "Não foi possível procurar atualizações do AUR."
 msgstr "No fue posible buscar actualizaciones del AUR."
 
 msgid "Cada pacote do AUR é lido, montado e instalado na Loja: lá você vê o que mudou na receita e decide."
-msgstr "Cada paquete del AUR se lee, se arma y se instala en la Tienda: allí usted ve qué cambió en la receta y decide."
+msgstr "Cada paquete del AUR se lee, se arma y se instala en la Tienda: allí ves qué cambió en la receta y decides."
 
 #, rust-format
 msgid "{} → {}"
@@ -7013,7 +7157,7 @@ msgid "Andamento do Flatpak"
 msgstr "Progreso de Flatpak"
 
 msgid "Atualizado, menos o que pede permissões novas: esse espera a sua resposta."
-msgstr "Actualizado, salvo lo que pide permisos nuevos: eso espera su respuesta."
+msgstr "Actualizado, salvo lo que pide permisos nuevos: eso espera tu respuesta."
 
 #, rust-format
 msgid "Versão instalada: {}"
@@ -7064,6 +7208,12 @@ msgstr "Actualizar todo"
 msgid "o serviço de atualizações não começou o trabalho"
 msgstr "el servicio de actualizaciones no empezó el trabajo"
 
+msgid "As atualizações do AUR também estão suspensas por enquanto. Elas voltam quando as do sistema forem liberadas."
+msgstr "Las actualizaciones del AUR también están suspendidas por ahora. Volverán cuando se liberen las del sistema."
+
+msgid "o Flatpak e os AppImages"
+msgstr "Flatpak y los AppImages"
+
 msgid "o sistema, o Flatpak e os AppImages"
 msgstr "el sistema, Flatpak y los AppImages"
 
@@ -7096,7 +7246,7 @@ msgid "Atualizações do sistema"
 msgstr "Actualizaciones del sistema"
 
 msgid "Ligue o Bluetooth e conecte fones, teclado, mouse e outros aparelhos."
-msgstr "Encienda el Bluetooth y conecte auriculares, teclado, mouse y otros aparatos."
+msgstr "Enciende el Bluetooth y conecta auriculares, teclado, mouse y otros aparatos."
 
 msgid "Aparelhos pareados"
 msgstr "Dispositivos emparejados"
@@ -7160,7 +7310,7 @@ msgid "De 0 a 999999"
 msgstr "De 0 a 999999"
 
 msgid "Contas do computador"
-msgstr "Cuentas de la computadora"
+msgstr "Cuentas del equipo"
 
 msgid "Adicionar uma conta"
 msgstr "Agregar una cuenta"
@@ -7202,7 +7352,7 @@ msgid "O login automático precisa do greetd do KoemaOS: o arquivo de configura�
 msgstr "El inicio de sesión automático requiere el greetd de KoemaOS: su archivo de configuración no existe en este sistema."
 
 msgid "sua conta"
-msgstr "su cuenta"
+msgstr "tu cuenta"
 
 msgid "Tornar comum"
 msgstr "Hacer estándar"
@@ -7274,13 +7424,13 @@ msgid "{zone} · o relógio da placa guarda a hora local"
 msgstr "{zone} · el reloj de la placa base guarda la hora local"
 
 msgid "Desligue a hora automática para acertar à mão."
-msgstr "Desactive la hora automática para ajustarla a mano."
+msgstr "Desactiva la hora automática para ajustarla a mano."
 
 msgid "Qualidade dos efeitos"
 msgstr "Calidad de los efectos"
 
 msgid "Alto desenha todo o Vidro Líquido; baixo poupa o computador, sem sombra e com o Desfoque mais fraco."
-msgstr "Alto dibuja todo el Vidrio líquido; bajo ahorra el computador, sin sombra y con el Desenfoque más débil."
+msgstr "Alto dibuja todo el Vidrio líquido; bajo ahorra el equipo, sin sombra y con el Desenfoque más débil."
 
 msgid "Automático"
 msgstr "Automática"
@@ -7379,7 +7529,7 @@ msgid "Suspender na bateria depois de"
 msgstr "Suspender con batería después de"
 
 msgid "Quanto tempo sem ninguém mexer até o computador suspender, só enquanto ele está na bateria: na tomada ele nunca suspende sozinho."
-msgstr "Cuánto tiempo sin actividad hasta que la computadora se suspenda, solo mientras funciona con batería: conectada a la corriente nunca se suspende sola."
+msgstr "Cuánto tiempo sin actividad hasta que el equipo se suspenda, solo mientras funciona con batería: conectado a la corriente nunca se suspende solo."
 
 msgid "Quando ninguém mexe"
 msgstr "Cuando nadie lo usa"
@@ -7403,7 +7553,7 @@ msgid "Monitores"
 msgstr "Pantallas"
 
 msgid "Um aplicativo pede para ver a sua tela. Escolha o que compartilhar:"
-msgstr "Una aplicación solicita ver su pantalla. Elija qué compartir:"
+msgstr "Una aplicación solicita ver tu pantalla. Elige qué compartir:"
 
 msgid "Compartilhar"
 msgstr "Compartir"
@@ -7459,7 +7609,7 @@ msgid "Impressoras"
 msgstr "Impresoras"
 
 msgid "As impressoras do computador e da sua rede."
-msgstr "Las impresoras del equipo y de su red."
+msgstr "Las impresoras del equipo y de tu red."
 
 msgid "Suas impressoras"
 msgstr "Tus impresoras"
@@ -7495,7 +7645,7 @@ msgid "Não foi possível guardar a escolha:"
 msgstr "No se pudo guardar la elección:"
 
 msgid "Nenhuma impressora encontrada. Adicione uma pelo endereço."
-msgstr "No se encontró ninguna impresora. Agregue una mediante su dirección."
+msgstr "No se encontró ninguna impresora. Agrega una mediante su dirección."
 
 msgid "padrão"
 msgstr "predeterminada"
@@ -7545,10 +7695,10 @@ msgid "(não ligado)"
 msgstr "(no conectada)"
 
 msgid "Fora do Koema Comp o Painel de Configurações não sabe quais monitores há: os monitores de uma barra se escolhem dentro dele."
-msgstr "Fuera de Koema Comp, Configuración no sabe qué pantallas hay: abra Configuración dentro de Koema Comp para elegir las pantallas de una barra."
+msgstr "Fuera de Koema Comp, Configuración no sabe qué pantallas hay: abre Configuración dentro de Koema Comp para elegir las pantallas de una barra."
 
 msgid "Dê um nome à barra."
-msgstr "Asigne un nombre a la barra."
+msgstr "Asigna un nombre a la barra."
 
 msgid "Já há uma barra com esse nome."
 msgstr "Ya existe una barra con ese nombre."
@@ -7820,7 +7970,7 @@ msgid "Espelho de {name}: não tem escala nem lugar próprios."
 msgstr "Duplicado de {name}: no tiene escala ni lugar propios."
 
 msgid "Desligado. Ligue-o para escolher a resolução, a taxa e a escala."
-msgstr "Apagada. Enciéndala para elegir la resolución, la frecuencia y la escala."
+msgstr "Apagada. Enciéndela para elegir la resolución, la frecuencia y la escala."
 
 msgid "Normal"
 msgstr "Normal"
@@ -7844,7 +7994,23 @@ msgid "Desfazer"
 msgstr "Deshacer"
 
 msgid "O arranjo dos monitores: arraste um monitor para junto de outro, ou escolha um com Espaço e mova com as setas."
-msgstr "La disposición de las pantallas: arrastre una pantalla junto a otra, o elija una con Espacio y muévala con las flechas."
+msgstr "La disposición de las pantallas: arrastra una pantalla junto a otra, o elige una con Espacio y muévela con las flechas."
+
+#, rust-format
+msgid "{monitor}: agora à esquerda de {outro}"
+msgstr "{monitor}: ahora a la izquierda de {outro}"
+
+#, rust-format
+msgid "{monitor}: agora à direita de {outro}"
+msgstr "{monitor}: ahora a la derecha de {outro}"
+
+#, rust-format
+msgid "{monitor}: agora acima de {outro}"
+msgstr "{monitor}: ahora encima de {outro}"
+
+#, rust-format
+msgid "{monitor}: agora abaixo de {outro}"
+msgstr "{monitor}: ahora debajo de {outro}"
 
 msgid "Arranjo"
 msgstr "Disposición"
@@ -7892,6 +8058,9 @@ msgstr "Duplicar"
 msgid "Mostra neste monitor a imagem de outro."
 msgstr "Muestra en este monitor la imagen de otro."
 
+msgid "A configuração anterior voltou."
+msgstr "Se restauró la configuración anterior."
+
 msgid "Painel de Configurações: o arranjo não foi gravado:"
 msgstr "Configuración: no se guardó la disposición:"
 
@@ -7905,7 +8074,7 @@ msgid "O Koema Comp não disse se há touchpad: estas opções valem quando houv
 msgstr "Koema Comp no informó si hay un panel táctil: estas opciones se aplican cuando haya uno."
 
 msgid "Fora do Koema Comp não dá para saber se há touchpad: abra o Painel na sessão do KoemaOS."
-msgstr "Fuera de Koema Comp no se puede saber si hay un panel táctil: abra Configuración en la sesión de KoemaOS."
+msgstr "Fuera de Koema Comp no se puede saber si hay un panel táctil: abre Configuración en la sesión de KoemaOS."
 
 msgid "Velocidade do mouse"
 msgstr "Velocidad del mouse"
@@ -7977,7 +8146,7 @@ msgid "Touchpad"
 msgstr "Panel táctil"
 
 msgid "O Wi-Fi, o cabo e as redes que você já usou."
-msgstr "El Wi-Fi, el cable y las redes que ya usó."
+msgstr "El Wi-Fi, el cable y las redes que ya usaste."
 
 msgid "Redes ao alcance"
 msgstr "Redes al alcance"
@@ -8033,7 +8202,7 @@ msgid "O nome tem até 32 bytes"
 msgstr "El nombre tiene hasta 32 bytes"
 
 msgid "Digite o nome da rede"
-msgstr "Escriba el nombre de la red"
+msgstr "Escribe el nombre de la red"
 
 msgid "A senha salva dela também será apagada."
 msgstr "También se borrará su contraseña guardada."
@@ -8079,7 +8248,7 @@ msgid "{field}: escolher arquivo"
 msgstr "{field}: elegir archivo"
 
 msgid "Sem conferir o servidor, uma rede falsa com o mesmo nome pode pegar a sua senha."
-msgstr "Sin verificar el servidor, una red falsa con el mismo nombre puede robar su contraseña."
+msgstr "Sin verificar el servidor, una red falsa con el mismo nombre puede robar tu contraseña."
 
 #. TRANSLATORS: above the form of a company's Wi-Fi network, {network} its name
 #, rust-format
@@ -8162,7 +8331,7 @@ msgid "Mostrar aplicativos sem classificação"
 msgstr "Mostrar aplicaciones sin clasificación"
 
 msgid "Alguns aplicativos não dizem para que idade servem. Por segurança ficam escondidos na Loja e, se forem Flatpaks, também no Menu Iniciar, a menos que você ligue isto. Os programas do próprio sistema, como os Arquivos, não dizem a idade e continuam aparecendo no Menu Iniciar."
-msgstr "Algunas aplicaciones no dicen para qué edad sirven. Por seguridad quedan ocultas en la Tienda y, si son Flatpaks, también en el Menú Inicio, a menos que usted active esto. Los programas del propio sistema, como Archivos, no dicen la edad y siguen apareciendo en el Menú Inicio."
+msgstr "Algunas aplicaciones no dicen para qué edad sirven. Por seguridad quedan ocultas en la Tienda y, si son Flatpaks, también en el Menú Inicio, a menos que actives esto. Los programas del propio sistema, como Archivos, no dicen la edad y siguen apareciendo en el Menú Inicio."
 
 #, rust-format
 msgid "Marque os aplicativos que {nome} não pode abrir."
@@ -8416,10 +8585,10 @@ msgid "Todos os atalhos"
 msgstr "Todos los atajos"
 
 msgid "Seus atalhos"
-msgstr "Sus atajos"
+msgstr "Tus atajos"
 
 msgid "Combinações que abrem um programa seu, sem passar pelo Menu Iniciar."
-msgstr "Combinaciones que abren un programa suyo, sin pasar por el Menú Inicio."
+msgstr "Combinaciones que abren un programa tuyo, sin pasar por el Menú Inicio."
 
 msgid "Atalhos que rodam um comando"
 msgstr "Atajos que ejecutan un comando"
@@ -8428,7 +8597,7 @@ msgid "Atalhos"
 msgstr "Atajos"
 
 msgid "As combinações de teclas que fazem as coisas acontecerem. Para trocar uma, aperte a nova."
-msgstr "Las combinaciones de teclas que hacen que las cosas pasen. Para cambiar una, presione la nueva."
+msgstr "Las combinaciones de teclas que hacen que las cosas pasen. Para cambiar una, presiona la nueva."
 
 msgid "Toque de Super"
 msgstr "Toque de Super"
@@ -8452,14 +8621,14 @@ msgid "o atalho que roda"
 msgstr "el atajo que ejecuta"
 
 msgid "Mude ou apague antes aquele atalho, na lista dos que rodam um comando."
-msgstr "Cambie o elimine antes ese atajo, en la lista de los que ejecutan un comando."
+msgstr "Cambia o elimina antes ese atajo, en la lista de los que ejecutan un comando."
 
 #, rust-format
 msgid "{keys}, de {action}, é do atalho que roda {command}: mude ou apague antes aquele atalho."
-msgstr "{keys}, de {action}, pertenece al atajo que ejecuta {command}: cambie o elimine antes ese atajo."
+msgstr "{keys}, de {action}, pertenece al atajo que ejecuta {command}: cambia o elimina antes ese atajo."
 
 msgid "O comando não se lê: confira as aspas."
-msgstr "No se puede leer el comando: revise las comillas."
+msgstr "No se puede leer el comando: revisa las comillas."
 
 msgid "Sobre"
 msgstr "Acerca de"
@@ -8475,7 +8644,7 @@ msgid "Versão do sistema"
 msgstr "Versión del sistema"
 
 msgid "Nome do computador"
-msgstr "Nombre de la computadora"
+msgstr "Nombre del equipo"
 
 msgid "Placa de vídeo"
 msgstr "Tarjeta gráfica"
@@ -8499,7 +8668,7 @@ msgid "O KoemaOS"
 msgstr "KoemaOS"
 
 msgid "Este computador"
-msgstr "Esta computadora"
+msgstr "Este equipo"
 
 msgid "Pedir ajuda"
 msgstr "Pedir ayuda"
@@ -8595,7 +8764,7 @@ msgid "Aplicativos fixados"
 msgstr "Aplicaciones fijadas"
 
 msgid "A ordem dos aplicativos presos à barra; tire os que não quer."
-msgstr "El orden de las aplicaciones fijadas a la barra; quite las que no desee."
+msgstr "El orden de las aplicaciones fijadas a la barra; quita las que no desees."
 
 msgid "Temas"
 msgstr "Temas"
@@ -8610,7 +8779,7 @@ msgid "O estilo da Barra de Tarefas, do Menu Iniciar e do calendário, e o claro
 msgstr "El estilo de la barra de tareas, del Menú Inicio y del calendario, y si los paneles, el marco de las ventanas y las aplicaciones son claros u oscuros."
 
 msgid "Arruma as janelas lado a lado, sozinho. Escolha o layout, o espaço entre elas e as regras por aplicativo."
-msgstr "Ordena las ventanas una al lado de otra, solo. Elija el layout, el espacio entre ellas y las reglas por aplicación."
+msgstr "Ordena las ventanas una al lado de otra, solo. Elige el layout, el espacio entre ellas y las reglas por aplicación."
 
 msgid "Espaço e margem"
 msgstr "Espacio y margen"
@@ -8757,7 +8926,7 @@ msgid "Como as janelas se arrumam nesta Área de Trabalho."
 msgstr "Cómo se ordenan las ventanas en este espacio de trabajo."
 
 msgid "Fora do Koema Comp o Painel de Configurações não liga o Tiling nem escolhe o layout: abra-o na sessão do KoemaOS."
-msgstr "Fuera de Koema Comp Configuración no activa el Tiling ni elige el diseño: ábrala en la sesión de KoemaOS."
+msgstr "Fuera de Koema Comp Configuración no activa el Tiling ni elige el diseño: ábrela en la sesión de KoemaOS."
 
 msgid "O Koema Comp não respondeu agora. O Painel tenta de novo."
 msgstr "Koema Comp no respondió ahora. Configuración lo intenta de nuevo."
@@ -8766,7 +8935,7 @@ msgid "Usuários"
 msgstr "Usuarios"
 
 msgid "A sua conta, a sua senha e as outras contas deste computador."
-msgstr "Su cuenta, su contraseña y las otras cuentas de este equipo."
+msgstr "Tu cuenta, tu contraseña y las otras cuentas de este equipo."
 
 msgid "Não foi possível mudar o login automático: a senha de administrador não foi dada ou não foi aceita."
 msgstr "No se pudo cambiar el inicio de sesión automático: no se dio la contraseña de administrador o no fue aceptada."
@@ -8775,7 +8944,7 @@ msgid "Essa conta não pode entrar sozinha: só contas comuns, com um interpreta
 msgstr "Esta cuenta no puede iniciar sesión sola: solo las cuentas estándar, con un intérprete de comandos real."
 
 msgid "Essa conta ainda não escolheu a senha dela. Entre nela uma vez pela tela de login, escolha a senha, e só então ligue o login automático."
-msgstr "Esta cuenta aún no eligió su contraseña. Inicie sesión en ella una vez desde la pantalla de inicio de sesión, elija la contraseña y solo entonces active el inicio de sesión automático."
+msgstr "Esta cuenta aún no eligió su contraseña. Inicia sesión en ella una vez desde la pantalla de inicio de sesión, elige la contraseña y solo entonces activa el inicio de sesión automático."
 
 msgid "O login automático não está disponível: o arquivo de configuração do greetd do KoemaOS não existe."
 msgstr "El inicio de sesión automático no está disponible: no existe el archivo de configuración de greetd de KoemaOS."
@@ -8796,7 +8965,7 @@ msgid "Não foi possível ler o controle parental desta conta. Por segurança, e
 msgstr "No se pudo leer el control parental de esta cuenta. Por seguridad, queda con el límite más fuerte."
 
 msgid "Sua conta"
-msgstr "Su cuenta"
+msgstr "Tu cuenta"
 
 msgid "A foto que aparece no login e nas contas."
 msgstr "La foto que aparece en el inicio de sesión y en las cuentas."
@@ -8844,7 +9013,7 @@ msgid "Painel de Configurações: o arquivo não abriu:"
 msgstr "Configuración: el archivo no se abrió:"
 
 msgid "Apagar todos os seus atalhos?"
-msgstr "¿Eliminar todos sus atajos?"
+msgstr "¿Eliminar todos tus atajos?"
 
 msgid "Os atalhos que rodam um comando voltam ao padrão, que é nenhum."
 msgstr "Los atajos que ejecutan un comando vuelven al valor predeterminado, que es ninguno."
@@ -8891,7 +9060,7 @@ msgid "Este Tema tem um erro e a barra não o usa:"
 msgstr "Este tema tiene un error y la barra no lo usa:"
 
 msgid "Nenhum aplicativo fixado: fixe um pelo Menu Iniciar."
-msgstr "Ninguna aplicación fijada: fije una desde el Menú Inicio."
+msgstr "Ninguna aplicación fijada: fija una desde el Menú Inicio."
 
 msgid "Mover para cima"
 msgstr "Subir"
@@ -9097,7 +9266,7 @@ msgid "Trocar passa a combinação para cá, e {other} fica sem atalho."
 msgstr "Cambiar pasa la combinación aquí, y {other} queda sin atajo."
 
 msgid "Aperte a combinação… (Esc cancela)"
-msgstr "Presione la combinación… (Esc cancela)"
+msgstr "Presiona la combinación… (Esc cancela)"
 
 msgid "Gravar outra combinação"
 msgstr "Grabar otra combinación"
@@ -9136,7 +9305,7 @@ msgid "Gravar"
 msgstr "Guardar"
 
 msgid "Grave a combinação."
-msgstr "Grabe la combinación."
+msgstr "Graba la combinación."
 
 msgid "Prévia do Tiling"
 msgstr "Vista previa del Tiling"
@@ -9181,7 +9350,7 @@ msgid "Onde ela abriria"
 msgstr "Dónde se abriría"
 
 msgid "Digite aqui para experimentar o layout e a repetição"
-msgstr "Escriba aquí para probar la distribución y la repetición"
+msgstr "Escribe aquí para probar la distribución y la repetición"
 
 msgid "Campo para experimentar o teclado"
 msgstr "Campo para probar el teclado"
@@ -9246,7 +9415,7 @@ msgid "marcado como desatualizado"
 msgstr "marcado como desactualizado"
 
 msgid "Mais de um pacote serve para o que este programa precisa. A Loja escolheu um de cada; você pode trocar."
-msgstr "Más de un paquete sirve para lo que este programa necesita. La Tienda eligió uno de cada; puede cambiarlo."
+msgstr "Más de un paquete sirve para lo que este programa necesita. La Tienda eligió uno de cada; puedes cambiarlo."
 
 #, rust-format
 msgid "Trocar o pacote para {}"

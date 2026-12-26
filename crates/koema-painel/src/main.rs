@@ -19,6 +19,7 @@ mod impressoras_view;
 mod monitors_view;
 mod network_view;
 mod opening;
+mod saving;
 mod service;
 mod sobre_view;
 mod som_view;
@@ -111,5 +112,6 @@ fn main() -> glib::ExitCode {
             view::Painel::open(app, dir.borrow().clone(), system_bus)
         }
     });
+    koema_config::write_later(saving::save);
     app.run()
 }

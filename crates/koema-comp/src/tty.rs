@@ -82,6 +82,8 @@ struct Monitor {
     effects: BackgroundEffects,
     /// A frame is queued and its retrace has not come yet: the next one waits.
     frame_pending: bool,
+    /// That frame is of the locked session.
+    locked_frame: bool,
     /// Turned off by Koema Comp (see [`State::power_off_monitors`]): no signal until the next frame.
     dark: bool,
     /// When its last retrace came, on the monotonic clock: the frames after it are timed from it.
@@ -303,8 +305,12 @@ pub fn init_tty(
     };
     let retraced = with.clone();
     handle
-        .insert_source(drm_notifier, move |event, metadata, _| {
-            retraced(&mut |real_session| real_session.retraced(&event, metadata.as_ref()))
+        .insert_source(drm_notifier, move |event, metadata, state| {
+            retraced(&mut |real_session| {
+                if real_session.retraced(&event, metadata.as_ref()) {
+                    state.locked_frame_lost();
+                }
+            })
         })
         .map_err(|err| registration(err.error))?;
     let away_and_back = with.clone();
@@ -557,6 +563,7 @@ impl RealSession {
                 // the retrace of the frame the monitor here before had queued would otherwise be
                 // taken for this one's first
                 frame_pending: self.stale_retraces.contains(&crtc),
+                locked_frame: false,
                 dark: false,
                 last_retrace: None,
                 animated: None,
@@ -590,8 +597,10 @@ impl RealSession {
         }
     }
 
-    /// A retrace came: the frame it shows is on screen, and that monitor may draw the next.
-    fn retraced(&mut self, event: &DrmEvent, metadata: Option<&DrmEventMetadata>) {
+    /// A retrace came: the frame it shows is on screen, and that monitor may draw the next. Whether an
+    /// error may have lost a locked frame.
+    fn retraced(&mut self, event: &DrmEvent, metadata: Option<&DrmEventMetadata>) -> bool {
+        let failed_card = matches!(event, DrmEvent::Error(_));
         let monitors: Vec<&mut Monitor> = match event {
             DrmEvent::VBlank(crtc) => {
                 // owed or not, nothing more is to come for that CRTC
@@ -635,9 +644,17 @@ impl RealSession {
                 self.monitors.values_mut().filter(|m| m.frame_pending).collect()
             }
         };
+        let mut lost = false;
         for monitor in monitors {
-            monitor.submitted();
+            lost |= monitor.submitted();
+            // which of them was shown is not known: the next frame draws everything, or a check that
+            // finds nothing changed would count one nobody saw
+            if failed_card && std::mem::take(&mut monitor.locked_frame) {
+                monitor.drm_output.reset_buffers();
+                lost = true;
+            }
         }
+        lost
     }
 
     /// Another TTY took the screen: the input devices and the card are let go.
@@ -669,6 +686,7 @@ impl RealSession {
             if monitor.frame_pending {
                 monitor.submitted();
             }
+            monitor.locked_frame = false;
             monitor.drm_output.reset_buffers();
         }
         // the same for the retraces owed to monitors that went away
@@ -696,6 +714,9 @@ impl RealSession {
         for monitor in monitors {
             // only the check right after a retrace follows it: a later one would count the wait
             let retrace_read = monitor.retrace_read.take();
+            if !monitor.frame_pending && std::mem::take(&mut monitor.locked_frame) {
+                state.locked_frame_shown(&monitor.output);
+            }
             if state.monitors_off() {
                 monitor
                     .effects
@@ -783,8 +804,10 @@ impl Drop for RealSession {
 }
 
 impl Monitor {
-    /// The frame queued last is on screen: the next one may be drawn.
-    fn submitted(&mut self) {
+    /// The frame queued last is on screen: the next one may be drawn. Whether an error may have lost a
+    /// locked frame.
+    fn submitted(&mut self) -> bool {
+        let mut lost = false;
         if let Err(err) = self.drm_output.frame_submitted() {
             eprintln!(
                 "{}",
@@ -793,9 +816,14 @@ impl Monitor {
                     err
                 )
             );
+            if std::mem::take(&mut self.locked_frame) {
+                self.drm_output.reset_buffers();
+                lost = true;
+            }
         }
         // the drawing after this dispatch may go on
         self.frame_pending = false;
+        lost
     }
 
     /// Draws what changed and queues it for the next retrace; false when nothing was queued.
@@ -865,7 +893,11 @@ impl Monitor {
         }
         let sending = Instant::now();
         let queued = match drawn {
-            Ok(false) => return false,
+            Ok(false) => {
+                // the last one is still there
+                state.locked_frame_shown(&self.output);
+                return false;
+            }
             Ok(true) => match self.drm_output.queue_frame(()) {
                 // the card went to another TTY before its PauseSession came: `activate` redraws
                 Err(FrameError::DrmError(DrmError::Access(DrmAccessError { source, .. })))
@@ -889,6 +921,7 @@ impl Monitor {
         match queued {
             Ok(()) => {
                 self.frame_pending = true;
+                self.locked_frame = state.is_locked();
                 true
             }
             Err(err) => {
@@ -902,6 +935,7 @@ impl Monitor {
                 );
                 // what the buffers hold is unknown: the next frame draws everything
                 self.drm_output.reset_buffers();
+                state.locked_frame_lost();
                 false
             }
         }

@@ -16,7 +16,10 @@ use koema_config::movement;
 use koema_shell::volume::{self, App, Device, Mixer, Output, pulse::Source};
 
 use super::Volumes;
-use crate::bar::panel::{self, Panels};
+use crate::bar::{
+    panel::{self, Panels},
+    widget_panel,
+};
 
 /// How wide the Painel is, with its padding.
 const WIDTH: i32 = 360;
@@ -61,7 +64,15 @@ impl Volumes {
         );
         // out of what scrolls: the way to the page of the sound settings is always there
         root.append(&rule());
-        root.append(&footer(panels));
+        let footer = widget_panel::footer(
+            panels,
+            "preferences-system-symbolic",
+            &gettext("Configurações de som"),
+            koema_shell::volume::PAGE,
+            gettext("Koema Shell: volume:"),
+        );
+        footer.add_css_class("volume-footer");
+        root.append(&footer);
 
         let weak = root.downgrade();
         let show = move |mixer: &Mixer| {
@@ -171,34 +182,6 @@ fn nothing(text: &str) -> gtk::Box {
 fn icon_column(image: &gtk::Image) {
     image.set_size_request(32, -1);
     image.add_css_class("volume-icon");
-}
-
-/// The button that opens the page of the Painel de Configurações for the sound, and the Painel
-/// goes: what is there to change is changed there.
-fn footer(panels: &Panels) -> gtk::Button {
-    let icon = gtk::Image::from_icon_name("preferences-system-symbolic");
-    icon_column(&icon);
-    let line = line();
-    line.append(&icon);
-    let text = gettext("Configurações de som");
-    line.append(&name(&text));
-    let button = gtk::Button::builder().child(&line).build();
-    button.update_property(&[gtk::accessible::Property::Label(&text)]);
-    button.add_css_class("flat");
-    button.add_css_class("volume-footer");
-    let panels = panels.clone();
-    button.connect_clicked(move |_| {
-        let command = koema_shell::own_program::command(
-            "koema-painel",
-            &format!("--pagina {}", koema_shell::volume::PAGE),
-        );
-        let launched = koema_shell::accounts::parental::launch_command(&command);
-        if let Err(error) = launched {
-            eprintln!("{} {error}", gettext("Koema Shell: volume:"));
-        }
-        panels.close();
-    });
-    button
 }
 
 /// The button that mutes, the slider and the volume in percent: a device's or a program's.

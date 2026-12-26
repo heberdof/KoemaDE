@@ -49,6 +49,21 @@ pub struct Seen {
     last: std::sync::Mutex<Vec<Node>>,
 }
 
+/// What the app had the screen reader say (see [`Seen::announcements`]).
+pub struct Announcements {
+    context: glib::MainContext,
+    said: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    _subscription: gio::SignalSubscription,
+}
+
+impl Announcements {
+    /// Since the last time this was asked.
+    pub fn take(&self) -> Vec<String> {
+        while self.context.iteration(false) {}
+        std::mem::take(&mut self.said.lock().unwrap())
+    }
+}
+
 /// One thing in a window: a button, a label, a card.
 #[derive(Debug, Clone)]
 pub struct Node {
@@ -173,7 +188,82 @@ impl Seen {
         }
     }
 
+    /// What the apps of this bus have the screen reader say from now on, without being read.
+    #[allow(dead_code)] // only the Painel's tests listen
+    pub fn hear(&self) -> Heard {
+        let context = glib::MainContext::new();
+        let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = said.clone();
+        let subscription = context
+            .with_thread_default(|| {
+                self.conn.subscribe_to_signal(
+                    None,
+                    Some("org.a11y.atspi.Event.Object"),
+                    Some("Announcement"),
+                    None,
+                    None,
+                    gio::DBusSignalFlags::NONE,
+                    move |signal| {
+                        // the signal's (kind, priority, detail, words, properties)
+                        let words = signal.parameters.child_value(3).as_variant();
+                        if let Some(words) = words.and_then(|words| words.str().map(str::to_owned)) {
+                            heard.lock().unwrap().push(words);
+                        }
+                    },
+                )
+            })
+            .unwrap();
+        Heard {
+            context,
+            said,
+            _subscription: subscription,
+        }
+    }
     /// For the app's `AT_SPI_BUS_ADDRESS`.
+    /// Hears, from now on, what the app has the screen reader say.
+    pub fn announcements(&self) -> Announcements {
+        let context = glib::MainContext::new();
+        let said = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+        let heard = said.clone();
+        let subscription = context
+            .with_thread_default(|| {
+                self.conn.subscribe_to_signal(
+                    None,
+                    Some("org.a11y.atspi.Event.Object"),
+                    Some("Announcement"),
+                    None,
+                    None,
+                    gio::DBusSignalFlags::NONE,
+                    move |signal| {
+                        let text = signal.parameters.child_value(3).as_variant();
+                        let text = text.and_then(|text| text.get::<String>());
+                        heard.lock().unwrap().push(text.unwrap_or_default());
+                    },
+                )
+            })
+            .unwrap();
+        // GTK says nothing with nobody registered to hear it
+        let event = ("object:announcement", Vec::<String>::new(), "").to_variant();
+        self.conn
+            .call_sync(
+                Some("org.a11y.atspi.Registry"),
+                "/org/a11y/atspi/registry",
+                "org.a11y.atspi.Registry",
+                "RegisterEvent",
+                Some(&event),
+                None,
+                gio::DBusCallFlags::NONE,
+                -1,
+                gio::Cancellable::NONE,
+            )
+            .unwrap();
+        Announcements {
+            context,
+            said,
+            _subscription: subscription,
+        }
+    }
+
     pub fn address(&self) -> &str {
         &self.bus.address
     }
@@ -421,6 +511,31 @@ impl Seen {
         lines
     }
 
+    /// Puts `text` at the start of `node`, a text field, as a screen reader or an input method does: with
+    /// no key.
+    pub fn put(&self, node: &Node, text: &str) {
+        let args = (0i32, text, text.chars().count() as i32).to_variant();
+        self.done(node, "org.a11y.atspi.EditableText", "InsertText", args);
+    }
+
+    /// Chooses the child `index` of `list`, as a screen reader does.
+    pub fn choose(&self, list: &Node, index: usize) {
+        self.done(list, "org.a11y.atspi.Selection", "SelectChild", (index as i32,).to_variant());
+    }
+
+    /// Sets the value of `node`, a slider or a number field, as a screen reader does.
+    pub fn set_value(&self, node: &Node, value: f64) {
+        let args = ("org.a11y.atspi.Value", "CurrentValue", value.to_variant()).to_variant();
+        let properties = "org.freedesktop.DBus.Properties";
+        let done = self.call(&node.dest, &node.path, properties, "Set", Some(args));
+        assert!(done.is_some(), "{node:?} takes no value");
+    }
+
+    fn done(&self, node: &Node, interface: &str, method: &str, args: glib::Variant) {
+        let reply = self.call(&node.dest, &node.path, interface, method, Some(args));
+        assert_eq!(reply.and_then(|reply| reply.get::<(bool,)>()), Some((true,)), "{method} on {node:?}");
+    }
+
     /// Clicks `node`, as the pointer would: a button's own action, or a switch's. GTK gives one to its buttons
     /// alone: a label only in the role of a button, as the shell's clock, offers copying its
     /// text and the like, which would click nothing, so this fails there.
@@ -450,6 +565,21 @@ impl Seen {
             Some((click as i32,).to_variant()),
         );
         assert!(done.is_some(), "{node:?} has no action");
+    }
+}
+
+/// The announcements heard since [`Seen::hear`].
+pub struct Heard {
+    context: glib::MainContext,
+    said: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    _subscription: gio::SignalSubscription,
+}
+
+impl Heard {
+    #[allow(dead_code)] // only the Painel's tests listen
+    pub fn all(&self) -> Vec<String> {
+        while self.context.iteration(false) {}
+        self.said.lock().unwrap().clone()
     }
 }
 

@@ -96,6 +96,8 @@ pub enum Pairing {
     Fails(&'static str),
     /// Not answered until `CancelPairing`.
     Waits,
+    /// Asks the agent for a PIN and, answered, pairs when [`Bluez::finish_display`] says so.
+    PinThenWaits,
 }
 
 pub struct Script {
@@ -301,6 +303,16 @@ impl Bluez {
             .set(ADAPTER, ADAPTER1, "Discoverable", on.to_variant());
     }
 
+    /// A device `n` that BlueZ starts to list, as one paired by another program.
+    pub fn arrives(&self, n: u8, device: Interfaces) {
+        self.service.add(&device_path(n), device);
+    }
+
+    /// BlueZ forgets the device `n`, as one that left the air.
+    pub fn gone(&self, n: u8) {
+        self.service.remove(&device_path(n));
+    }
+
     /// The code shown for the device `n` is done with: its pairing goes on.
     pub fn finish_display(&self, n: u8) {
         self.log.lock().unwrap().displayed.push(device_path(n));
@@ -467,6 +479,13 @@ async fn pair(service: Service, log: Arc<Mutex<Log>>, path: String, pairing: Pai
                 Ok(())
             } else {
                 Err("org.bluez.Error.AuthenticationCanceled".to_owned())
+            }
+        }
+        Pairing::PinThenWaits => {
+            let _ = ask_agent(&service, &log, "RequestPinCode", (device,).to_variant()).await;
+            match wait().await {
+                true => Ok(()),
+                false => Err("org.bluez.Error.AuthenticationCanceled".to_owned()),
             }
         }
         Pairing::Waits => {

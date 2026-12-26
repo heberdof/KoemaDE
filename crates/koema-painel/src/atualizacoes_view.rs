@@ -7,15 +7,23 @@
 //!
 //! What the service says is shown as plain text, already cut by the model. PackageKit is started
 //! by the bus when it is first asked, so the page asks when it is shown, not before.
+//!
+//! During a Suspensão das atualizações the page says so in the place of the line that updates, and
+//! before an update starts the state is fetched, so that the click itself may find one out.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gettextrs::gettext;
-use gtk4::{self as gtk, gio, glib, prelude::*};
+use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
 use koema_painel::atualizacoes;
 use koema_shell::updates::{
-    Outcome, Update, absent_text, dbus::Source, header_text, held, held_text, outcome_text, running_text,
-    searching_text, size_text, total_size, unknown_text,
+    Activity, Outcome, Running, Update, absent_text, dbus::Source, error_text, header_text, held, held_text,
+    outcome_text, running_text, searching_text, size_text,
+    suspension::{self, Suspension},
+    total_size, unknown_text,
 };
 
 use crate::{
@@ -33,6 +41,12 @@ pub(crate) struct View {
     /// "Atualizar tudo", there while there are updates.
     update_line: ServiceLine,
     update: gtk::Button,
+    /// The Suspensão das atualizações, in the place of that line while there is one.
+    suspended: ServiceLine,
+    /// The state of the suspension is being fetched, before an update starts.
+    fetching: Cell<bool>,
+    /// Why the update asked for last did not even start.
+    not_started: RefCell<Option<String>>,
     /// What is running and how far, only while one of the buttons runs.
     progress: ServiceLine,
     bar: gtk::ProgressBar,
@@ -75,6 +89,9 @@ pub fn attach(column: &gtk::Box, system_bus: Option<&gio::DBusConnection>, dir: 
                 &gettext("Baixa e instala todas as atualizações da lista."),
             ),
             update: gtk::Button::with_label(&gettext("Atualizar tudo")),
+            suspended: ServiceLine::new("dialog-information-symbolic", &suspension::title(), ""),
+            fetching: Cell::default(),
+            not_started: RefCell::default(),
             progress: ServiceLine::new("emblem-system-symbolic", &gettext("Andamento"), ""),
             bar: gtk::ProgressBar::new(),
             list_section,
@@ -97,9 +114,17 @@ pub fn attach(column: &gtk::Box, system_bus: Option<&gio::DBusConnection>, dir: 
         }
     });
     crate::atualizacoes_fontes::attach(column, &view, dir, system_bus);
+    // a suspension that comes or ends while the page is open
+    let weak = Rc::downgrade(&view);
+    let follow = suspension::follow(&suspension::state_path(), move || {
+        // what changes during a fetch is said when it ends, by the window
+        if let Some(view) = weak.upgrade().filter(|view| !view.fetching.get()) {
+            view.show();
+        }
+    });
     // the page lives as long as the window: its handlers hold it weakly
     column.connect_destroy(move |_| {
-        let _ = &view;
+        let _ = (&view, &follow);
     });
 }
 
@@ -129,26 +154,52 @@ impl View {
     /// There is something to update and nothing is in the way.
     pub(crate) fn can_update(&self) -> bool {
         let any = self.source.updates().is_some_and(|updates| !updates.is_empty());
-        any && self.blocked.borrow().is_none() && self.source.running().is_none()
+        any && self.blocked.borrow().is_none() && !self.running() && !self.suspended()
+    }
+
+    pub(crate) fn suspended(&self) -> bool {
+        suspension::in_force().is_some()
     }
 
     pub(crate) fn running(&self) -> bool {
-        self.source.running().is_some()
+        self.fetching.get() || self.source.running().is_some()
     }
 
-    /// Starts the update; whether it did.
-    pub(crate) fn begin_update(&self) -> bool {
-        self.source.update_all();
-        self.source.running().is_some()
+    /// Starts the update, by fetching the state of the suspension first; whether it did.
+    pub(crate) fn begin_update(self: &Rc<Self>) -> bool {
+        if self.running() || self.source.updates().is_none_or(|updates| updates.is_empty()) {
+            return false;
+        }
+        self.not_started.take();
+        self.fetching.set(true);
+        self.show();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            suspension::fetch().await;
+            if let Some(view) = weak.upgrade() {
+                view.fetched();
+            }
+        });
+        true
     }
 
     /// How the update ended, once it did.
     pub(crate) fn result(&self) -> Option<Result<(), String>> {
+        if let Some(why) = self.not_started.borrow().clone() {
+            return Some(Err(why));
+        }
         match self.source.outcome()? {
             Outcome::Updated { .. } => Some(Ok(())),
+            Outcome::Failed(text) if stopped(&text) && self.suspended() => Some(Err(suspension::title())),
             Outcome::Failed(text) => Some(Err(text)),
         }
     }
+}
+
+/// Whether `text` is what a transaction that a hook of pacman stopped says: PackageKit has no reason
+/// of its own for it, and only the state of the suspension tells.
+fn stopped(text: &str) -> bool {
+    text == error_text(0)
 }
 
 impl View {
@@ -158,7 +209,10 @@ impl View {
         self.search.connect_clicked(glib::clone!(
             #[weak(rename_to = view)]
             self,
-            move |_| view.source.check_now()
+            move |_| {
+                view.not_started.take();
+                view.source.check_now();
+            }
         ));
         self.state.line.end.append(&self.search);
         self.state.line.text.append(&self.result);
@@ -169,10 +223,14 @@ impl View {
         self.update.connect_clicked(glib::clone!(
             #[weak(rename_to = view)]
             self,
-            move |_| view.source.update_all()
+            move |_| {
+                view.begin_update();
+            }
         ));
         self.update_line.line.end.append(&self.update);
         group.append(self.update_line.root());
+        self.suspended.root().set_visible(false);
+        group.append(self.suspended.root());
 
         self.bar.set_hexpand(true);
         self.bar
@@ -202,12 +260,114 @@ impl View {
         self.show();
     }
 
+    /// The fetch ended, well or not: what counts is the state that is there now.
+    fn fetched(self: &Rc<Self>) {
+        self.fetching.set(false);
+        if let Some(suspension) = suspension::in_force() {
+            self.not_started.replace(Some(suspension::title()));
+            // the window says it: the page does not say it over that
+            self.suspended.root().set_visible(true);
+            self.show();
+            self.open_notice(&suspension);
+            return;
+        }
+        self.source.update_all();
+        if self.source.running().is_none() {
+            self.not_started.replace(Some(atualizacoes::not_started_text()));
+            self.show();
+        }
+    }
+
+    /// The suspension in a window of its own, for the click that found it out.
+    fn open_notice(&self, suspension: &Suspension) {
+        let title = suspension::title();
+        let said = suspension.paragraphs().join("\n\n");
+        let window = gtk::Window::builder()
+            .title(&title)
+            .modal(true)
+            .default_width(460)
+            .accessible_role(gtk::AccessibleRole::AlertDialog)
+            .build();
+        window.set_transient_for(self.update.root().and_downcast::<gtk::Window>().as_ref());
+        window.update_property(&[
+            gtk::accessible::Property::Label(&title),
+            gtk::accessible::Property::Description(&said),
+        ]);
+        window.add_css_class("koema-painel");
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        column.add_css_class("card");
+        // the title is in the title bar
+        let label = gtk::Label::builder()
+            .label(&said)
+            .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .max_width_chars(60)
+            .build();
+        label.add_css_class("card-description");
+        column.append(&label);
+        let close = gtk::Button::with_label(&gettext("Fechar"));
+        close.set_halign(gtk::Align::End);
+        close.connect_clicked(glib::clone!(
+            #[weak]
+            window,
+            move |_| window.close()
+        ));
+        column.append(&close);
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(glib::clone!(
+            #[weak]
+            window,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, key, _, _| {
+                if key != gdk::Key::Escape {
+                    return glib::Propagation::Proceed;
+                }
+                window.close();
+                glib::Propagation::Stop
+            }
+        ));
+        window.add_controller(keys);
+        window.set_child(Some(&column));
+        window.present();
+        close.grab_focus();
+    }
+
+    /// The suspension on the page; said to a screen reader when it comes while the page is seen.
+    fn show_suspension(&self, suspension: Option<&Suspension>) {
+        let line = self.suspended.root();
+        if let Some(suspension) = suspension {
+            let said = suspension.paragraphs().join("\n\n");
+            self.suspended.describe(&said);
+            if !line.is_visible() && line.parent().is_some_and(|card| card.is_mapped()) {
+                let all = format!("{}\n{said}", suspension::title());
+                line.announce(&all, gtk::AccessibleAnnouncementPriority::Medium);
+            }
+        }
+        line.set_visible(suspension.is_some());
+    }
+
     fn show(&self) {
         // nothing is said before the service was asked: "absent" is not known yet
         let ready = self.source.ready();
         let updates = self.source.updates();
-        let running = self.source.running();
-        let outcome = self.source.outcome();
+        let suspension = suspension::in_force();
+        let preparing = Running { activity: Activity::Preparing, percentage: None, package: None };
+        let running = self.source.running().or(self.fetching.get().then_some(preparing));
+        let any = updates.as_ref().is_some_and(|updates| !updates.is_empty());
+        // PackageKit did not take the work of the click; it says nothing of the list
+        let refused = any && self.not_started.borrow().as_ref() == Some(&atualizacoes::not_started_text());
+        let outcome = match self.source.outcome() {
+            Some(Outcome::Failed(text)) => Some(Outcome::Failed(text)),
+            _ if refused => Some(Outcome::Failed(error_text(0))),
+            outcome => outcome,
+        };
+        // the notice of the suspension is the reason, in the place of "it could not be done"; with
+        // no update known, what failed was the reading of the list
+        let outcome = outcome.filter(|outcome| {
+            !matches!(outcome, Outcome::Failed(text) if any && suspension.is_some() && stopped(text))
+        });
         let absent = ready && updates.is_none();
         self.state.describe(&match &updates {
             _ if absent => absent_text(),
@@ -219,9 +379,9 @@ impl View {
         self.state.unavailable(absent.then(absent_text).as_deref());
         self.search.set_sensitive(ready && !absent && running.is_none());
 
-        let any = updates.as_ref().is_some_and(|updates| !updates.is_empty());
         let blocked = self.blocked.borrow();
-        self.update_line.root().set_visible(any);
+        self.show_suspension(suspension.as_ref());
+        self.update_line.root().set_visible(any && suspension.is_none());
         self.update_line.unavailable(blocked.as_deref().filter(|_| any));
         self.update.set_sensitive(running.is_none() && blocked.is_none());
 
@@ -242,6 +402,10 @@ impl View {
         self.show_list(updates.filter(|_| !absent).unwrap_or_default());
         if let Some(changed) = self.changed.borrow().as_ref() {
             changed();
+        }
+        // the updates of that click are gone, and "Atualizar tudo" has read how it ended: a later one is another
+        if !any {
+            self.not_started.take();
         }
     }
 

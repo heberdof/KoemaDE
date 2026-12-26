@@ -32,6 +32,12 @@ pub enum Place {
 /// The Tema's name for a Widget while its Painel is on screen.
 const OPEN: &str = "open";
 
+/// The Tema's name for the calendar Painel.
+const CALENDAR: &str = "calendar-panel";
+
+/// The Tema's name for the Menu Iniciar.
+pub const START_MENU: &str = "start-menu";
+
 /// The Tema's name for the Painel a Widget of the Ilha opens.
 pub const WIDGET_PANEL: &str = "widget-panel";
 
@@ -39,6 +45,8 @@ thread_local! {
     /// The widget whose Painel is on screen, for a bar to tell that the keyboard it lost went to
     /// a Painel of its own.
     static OPEN_FROM: RefCell<Option<glib::WeakRef<gtk::Widget>>> = const { RefCell::new(None) };
+    /// The Tema's name for the Painel last opened.
+    static OPEN_CLASS: Cell<&'static str> = const { Cell::new("") };
 }
 
 /// Whether a Painel opened from a widget of the bar `window` is on screen.
@@ -58,6 +66,17 @@ pub fn open_from(window: &impl IsA<gtk::Widget>) -> bool {
 /// monitor give way to it.
 pub fn island_open_on(monitor: &gdk::Monitor) -> bool {
     crate::island_bars::windows_on(monitor).iter().any(open_from)
+}
+
+/// Whether a Painel that reaches the place of the Avisos is on screen on `monitor`, the calendar or
+/// the Menu Iniciar: the common ones wait for it.
+pub fn covering_open_on(monitor: &gdk::Monitor) -> bool {
+    let bar = OPEN_FROM.with_borrow(|from| {
+        let widget = from.as_ref().and_then(glib::WeakRef::upgrade)?;
+        widget.root().and_downcast::<gtk::ApplicationWindow>()
+    });
+    [CALENDAR, START_MENU].contains(&OPEN_CLASS.get())
+        && bar.and_then(|bar| bar.monitor()).as_ref() == Some(monitor)
 }
 
 /// How far from the left edge of the monitor a surface `width` wide goes to hang from `widget`, on
@@ -389,9 +408,10 @@ impl Panels {
 
         self.0.borrow_mut().shown = Some((widget.clone(), window.clone()));
         OPEN_FROM.set(Some(widget.downgrade()));
+        OPEN_CLASS.set(class);
         Self::mark_open(widget, true);
         window.present();
-        // the Avisos give way to a Painel of the Ilha
+        // the Avisos give way to a Painel of the Ilha, to the calendar and to the Menu Iniciar
         crate::avisos::refresh();
     }
 }

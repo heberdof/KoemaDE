@@ -710,7 +710,7 @@ fn abrir_of_a_flatpak_that_ends_with_an_error_at_once_says_so_with_what_it_wrote
     let (mut koema_comp, mut loja, world) = open("fonte-abrir-falha", &setup());
     // `flatpak run` of an app whose runtime is not there: it says so and ends with an error
     let script = world.runtime_dir.join("bin/abrir-falha");
-    executable_file::write_executable(&script, "#!/bin/sh\necho 'error: runtime/org.freedesktop.Platform/x86_64/99 not installed' >&2\nexit 1\n".to_owned());
+    executable_file::write_executable(&script, "#!/bin/sh\necho 'error: runtime/org.freedesktop.Platform/x86_64/99 not installed' >&2\nexit 1\n");
     let entry = |program: &Path| format!("[Desktop Entry]\nType=Application\nName=Chama\nExec={}\n", program.display());
     std::fs::write(world.flat.join("exports/share/applications/org.lagoa.Chama.desktop"), entry(&script)).unwrap();
     let page = open_chama_page(&mut koema_comp, &mut loja, &world);

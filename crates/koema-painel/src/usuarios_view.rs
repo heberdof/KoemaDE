@@ -341,7 +341,9 @@ impl View {
             self.login_line.describe(user_name);
             self.kind_line.describe(&kind.name());
             let edited = self.name.text() != *self.synced.borrow();
-            if !(edited && self.name.has_focus()) && self.name.text() != *real_name {
+            // the keyboard is in the text inside the entry, never on the entry itself
+            let typing = edited && self.name.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN);
+            if !typing && self.name.text() != *real_name {
                 self.name.set_text(real_name);
             }
             self.synced.replace(real_name.clone());
@@ -380,6 +382,8 @@ impl View {
         if self.name.text() != name {
             self.name.set_text(&name);
         }
+        // sent, it is no longer being typed: the name the service answers with takes its place
+        self.synced.replace(name);
     }
 
     fn choose_photo(self: &Rc<Self>, button: &gtk::Button) {

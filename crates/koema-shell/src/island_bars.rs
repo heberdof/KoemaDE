@@ -324,8 +324,8 @@ fn window_on(
     // a width of 0 is a protocol error without both side anchors, and an empty bar may have none
     content.set_size_request(1, -1);
     // never wider than the monitor: what stretches gives way (the song's title is cut with an
-    // ellipsis, down to its floor), then the last Widgets that do not fit are hidden, and what is
-    // left still reachable, by scrolling the bar
+    // ellipsis, down to its floor), Widgets are hidden in the order of what is missed least, and what
+    // is left still reachable, by scrolling the bar
     let held = gtk::ScrolledWindow::builder()
         .child(&content)
         .hscrollbar_policy(gtk::PolicyType::External)
@@ -442,8 +442,7 @@ fn fill(fit: &fit::Fit, bar: &Bar, island: &Island, sources: &Sources, monitor: 
     let views = |names: &[String]| -> Vec<gtk::Widget> {
         (names.iter())
             .filter_map(|name| island.widget(name))
-            .filter_map(|widget| view(&widget, sources, monitor))
-            .map(|view| fit.place(view))
+            .filter_map(|widget| Some(fit.place(&widget, view(&widget, sources, monitor)?)))
             .collect()
     };
     let (left, center, right) = (views(&bar.left), views(&bar.center), views(&bar.right));

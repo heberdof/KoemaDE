@@ -48,12 +48,13 @@ use smithay::{
             ImageCaptureSource, ImageCaptureSourceHandler, OutputCaptureSourceHandler,
             OutputCaptureSourceState, ToplevelCaptureSourceHandler, ToplevelCaptureSourceState,
         },
-        seat::WaylandFocus,
         image_copy_capture::{
             BufferConstraints, CaptureFailureReason, Frame, FrameRef, ImageCopyCaptureHandler,
             ImageCopyCaptureState, Session, SessionRef,
         },
+        seat::WaylandFocus,
     },
+    xwayland::{X11Surface, xwm::WmWindowType},
 };
 
 use crate::{
@@ -436,6 +437,13 @@ impl State {
             .any(|own| output_of(&own.session.source()).is_some_and(|o| o == *output))
     }
 
+    /// Whether a sharing session of `window` alone is open, a frame waiting or not.
+    pub(crate) fn ext_session_open_on_window(&self, window: &WindowElement) -> bool {
+        let of_it = |target| matches!(target, Target::Window(w) if w == *window);
+        let mut sessions = self.ext_capture.sessions.iter();
+        sessions.any(|own| target_of(&own.session.source()).is_some_and(of_it))
+    }
+
     /// Whether a frame of `output` waits to be taken (not while locked: it waits for the unlock).
     pub(crate) fn ext_capture_asked(&self, output: &Output) -> bool {
         !self.is_locked()
@@ -569,20 +577,28 @@ pub(crate) fn serve_windows(state: &mut State, renderer: &mut GlesRenderer) {
         // given and then drawn, so the pointer moving over the window is a change and nowhere
         // else is
         let scale = window_scale(state, &window);
+        let menus = menus_of(state, &window);
         let on_window = pending
             .session
             .draw_cursor()
-            .then(|| pointer_on(state, &window))
+            .then(|| pointer_on(state, &window, &menus))
             .flatten();
-        let mut elements = on_window.map_or_else(Vec::new, |at| state.cursor.render_elements(renderer, at, scale));
+        let mut elements =
+            on_window.map_or_else(Vec::new, |at| state.cursor.render_elements(renderer, at, scale));
         let (picture, _) = state.window_elements_as(renderer, &window, Point::default(), scale, true);
         // nothing to draw yet: it waits
         if picture.is_empty() {
             state.ext_capture.pending.push(pending);
             continue;
         }
+        // in front of it, cut to its rectangle like the rest of the picture
+        for (menu, at) in &menus {
+            elements.extend(state.window_elements_as(renderer, menu, *at, scale, true).0);
+        }
         elements.extend(picture);
-        let changed = state.ext_capture.changed(&pending.session, (picture_size, scale), &elements);
+        let changed = state
+            .ext_capture
+            .changed(&pending.session, (picture_size, scale), &elements);
         if !changed && !state.ext_capture.stale(&pending.session, now) {
             state.ext_capture.pending.push(pending);
             continue;
@@ -595,10 +611,71 @@ pub(crate) fn serve_windows(state: &mut State, renderer: &mut GlesRenderer) {
     state.wake_for_pace();
 }
 
-/// Where the pointer is on `window`, from the top left corner of its picture: only when it is
+/// The menus, lists and tooltips (override-redirect windows) that the X11 program of `window`
+/// opened of it, the topmost first, each with its place from the window's corner. The program is
+/// told by the window ids, which the X server gives: what a window says of itself could name
+/// another program's.
+fn menus_of(state: &State, window: &WindowElement) -> Vec<(WindowElement, Point<i32, Logical>)> {
+    let (Some(xwm), Some(shared), Some(corner)) = (
+        &state.xwm,
+        window.x11_surface(),
+        state.space.element_location(window),
+    ) else {
+        return Vec::new();
+    };
+    let program = |id: u32| id & !xwm.resource_id_mask();
+    let listed = state.listed_windows();
+    let focused = state.focused_window();
+    // the window a popup is of: where its chain of `WM_TRANSIENT_FOR` ends, through menus; one
+    // that ends at no window of the user's (a menu attached to nothing names the root) is of the
+    // one with the keyboard
+    let of_this = |menu: &X11Surface| {
+        let mut named = menu.is_transient_for();
+        // a program can name its windows in a circle
+        for _ in 0..16 {
+            let Some(id) = named else { break };
+            let is = |w: &WindowElement| w.x11_surface().is_some_and(|s| s.window_id() == id);
+            if let Some((of, _)) = listed.iter().find(|(w, _)| is(w)) {
+                return of == window;
+            }
+            let through = state.space.elements().find(|w| is(w));
+            named = through.and_then(|w| w.x11_surface()?.is_transient_for());
+        }
+        focused.as_ref() == Some(window)
+    };
+    // not the bubbles of notification nor what is being dragged; old toolkits say no type
+    let is_a_popup = |menu: &X11Surface| {
+        use WmWindowType::{Combo, DropdownMenu, Menu, PopupMenu, Tooltip};
+        matches!(
+            menu.window_type(),
+            None | Some(Menu | DropdownMenu | PopupMenu | Tooltip | Combo)
+        )
+    };
+    let mut menus: Vec<_> = state
+        .space
+        .elements()
+        .filter(|w| {
+            w.x11_surface().is_some_and(|menu| {
+                menu.is_override_redirect()
+                    && program(menu.window_id()) == program(shared.window_id())
+                    && is_a_popup(menu)
+                    && of_this(menu)
+            })
+        })
+        .filter_map(|menu| Some((menu.clone(), state.space.element_location(menu)? - corner)))
+        .collect();
+    menus.reverse();
+    menus
+}
+
+/// Where the pointer is on `window` or a menu of it, from the top left corner of its picture: only when it is
 /// truly over it, so that the frames tell nothing of where it is elsewhere. Not outside it, not
 /// over a surface or another window that covers that spot, not locked.
-fn pointer_on(state: &State, window: &WindowElement) -> Option<Point<f64, Logical>> {
+fn pointer_on(
+    state: &State,
+    window: &WindowElement,
+    menus: &[(WindowElement, Point<i32, Logical>)],
+) -> Option<Point<f64, Logical>> {
     if state.is_locked() {
         return None;
     }
@@ -608,10 +685,11 @@ fn pointer_on(state: &State, window: &WindowElement) -> Option<Point<f64, Logica
         return None;
     }
     let (top, _) = state.space.element_under(at)?;
-    let geometry = state.space.element_geometry(top)?;
+    let ours = top == window || menus.iter().any(|(menu, _)| menu == top);
+    let geometry = state.space.element_geometry(window)?;
     let inside = at - geometry.loc.to_f64();
     // the picture is the window's own rectangle: a pointer outside it shows nothing of itself
-    (top == window && Rectangle::from_size(geometry.size).to_f64().contains(inside)).then_some(inside)
+    (ours && Rectangle::from_size(geometry.size).to_f64().contains(inside)).then_some(inside)
 }
 
 /// Ends a frame: given, or failed if it could not be taken.

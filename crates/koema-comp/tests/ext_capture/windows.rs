@@ -5,6 +5,11 @@
 use std::sync::{Arc, Mutex};
 
 use super::*;
+use crate::common::x11::*;
+use smithay::{
+    backend::renderer::utils::with_renderer_surface_state, input::pointer::CursorIcon, utils::Point,
+    wayland::seat::WaylandFocus as _,
+};
 use wayland_client::{Proxy, event_created_child};
 use wayland_protocols::ext::{
     foreign_toplevel_list::v1::client::{
@@ -13,7 +18,12 @@ use wayland_protocols::ext::{
     },
     image_capture_source::v1::client::ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
 };
-
+use wayland_protocols::xdg::shell::client::{xdg_positioner, xdg_surface, xdg_wm_base};
+use x11rb::{
+    connection::Connection as _,
+    protocol::xproto::{AtomEnum, ConnectionExt as _, CreateWindowAux, PropMode, WindowClass},
+    wrapper::ConnectionExt as _,
+};
 
 /// One window of the list, as the events told it.
 #[derive(Default, Debug)]
@@ -136,7 +146,10 @@ fn the_list_has_the_windows_with_title_and_app_id_and_follows_them() {
     koema_comp.roundtrip(&mut c);
     assert_eq!(
         open(&list),
-        [("Editor".into(), "editor".into()), ("Notas".into(), String::new())]
+        [
+            ("Editor".into(), "editor".into()),
+            ("Notas".into(), String::new())
+        ]
     );
 
     // a new title is told, with `done`
@@ -325,7 +338,8 @@ fn one_frame(
 }
 
 #[test]
-fn the_window_chosen_is_all_the_program_gets_covered_or_partly_off_the_monitor_with_its_moldura_and_no_shadow() {
+fn the_window_chosen_is_all_the_program_gets_covered_or_partly_off_the_monitor_with_its_moldura_and_no_shadow()
+ {
     let mut koema_comp = Headless::new();
     let orange = painted(&mut koema_comp, "Laranja", [0, 128, 255, 255], (100, 100));
     let window = koema_comp.window(&orange);
@@ -333,7 +347,10 @@ fn the_window_chosen_is_all_the_program_gets_covered_or_partly_off_the_monitor_w
     let session = share(&mut koema_comp, &mut c, &list, "Laranja");
     let frame = window.geometry().size;
     let bar = window.title_bar_height();
-    assert_eq!(*session.0.lock().unwrap().sizes.last().unwrap(), (frame.w as u32, frame.h as u32));
+    assert_eq!(
+        *session.0.lock().unwrap().sizes.last().unwrap(),
+        (frame.w as u32, frame.h as u32)
+    );
 
     // another window in front of it, over the whole of it and more
     let _green = painted(&mut koema_comp, "Verde", GREEN, (60, 60));
@@ -391,7 +408,11 @@ fn the_window_is_given_when_minimised_on_a_hidden_workspace_and_at_a_fractional_
     koema_comp.sync(&mut [&mut orange]);
     koema_comp.roundtrip(&mut c);
     let (size, fd, told) = one_frame(&mut koema_comp, &mut c, &session);
-    assert!(told.lock().unwrap().ready, "minimised: {:?}", told.lock().unwrap());
+    assert!(
+        told.lock().unwrap().ready,
+        "minimised: {:?}",
+        told.lock().unwrap()
+    );
     only_the_window(&fd, size.0 as i32, size.1 as i32, bar, ORANGE_RGB);
 
     // on a workspace not shown, and the window changing colour while it is
@@ -437,12 +458,21 @@ fn a_change_of_size_is_told_again_and_the_closing_of_the_window_ends_the_session
     // the window grows: the frame asked fails, the portal is told the new size, and a frame of it
     // is given
     let (fd, buffer) = buffer_for(&c, size.0, size.1);
-    let (failed, frame) = ask(&mut koema_comp, &mut c, &session.1, &buffer, (size.0 as i32, size.1 as i32));
+    let (failed, frame) = ask(
+        &mut koema_comp,
+        &mut c,
+        &session.1,
+        &buffer,
+        (size.0 as i32, size.1 as i32),
+    );
     app.toplevel.set_min_size(0, 0);
     repaint(&mut koema_comp, &mut app, [0, 128, 255, 255], (500, 350));
     draw(&mut koema_comp);
     koema_comp.roundtrip(&mut c);
-    assert_eq!(failed.lock().unwrap().failed, Some(FailureReason::BufferConstraints));
+    assert_eq!(
+        failed.lock().unwrap().failed,
+        Some(FailureReason::BufferConstraints)
+    );
     let sizes = session.0.lock().unwrap().sizes.clone();
     assert_eq!(sizes.len(), 2, "{sizes:?}");
     assert_eq!(sizes[1].0, 500, "the new width");
@@ -472,7 +502,13 @@ fn locked_nothing_of_the_window_is_given_and_the_frame_waits_for_the_unlock() {
     let session = share(&mut koema_comp, &mut c, &list, "Laranja");
     let size = *session.0.lock().unwrap().sizes.last().unwrap();
     let (fd, buffer) = buffer_for(&c, size.0, size.1);
-    let (waiting, _frame) = ask(&mut koema_comp, &mut c, &session.1, &buffer, (size.0 as i32, size.1 as i32));
+    let (waiting, _frame) = ask(
+        &mut koema_comp,
+        &mut c,
+        &session.1,
+        &buffer,
+        (size.0 as i32, size.1 as i32),
+    );
     let mut screen = koema_comp.lock_session();
     koema_comp.roundtrip(&mut c);
     draw(&mut koema_comp);
@@ -481,7 +517,11 @@ fn locked_nothing_of_the_window_is_given_and_the_frame_waits_for_the_unlock() {
         let told = waiting.lock().unwrap();
         assert!(!told.ready && told.failed.is_none(), "it waits: {told:?}");
     }
-    assert_eq!(copied(&fd, size.0 as i32, 200, 200), (0, 0, 0), "nothing was written");
+    assert_eq!(
+        copied(&fd, size.0 as i32, 200, 200),
+        (0, 0, 0),
+        "nothing was written"
+    );
     screen.lock.unlock_and_destroy();
     koema_comp.roundtrip(&mut screen.client);
     draw(&mut koema_comp);
@@ -509,7 +549,11 @@ fn given_while_painting(
         let colour = if flip { [0, 128, 255, 255] } else { GREEN };
         repaint(koema_comp, app, colour, (400, 300));
         let (told, frame) = ask(koema_comp, c, &session.1, &buffer, (size.0 as i32, size.1 as i32));
-        render(koema_comp, &mut BackgroundEffects::default(), &mut software_renderer());
+        render(
+            koema_comp,
+            &mut BackgroundEffects::default(),
+            &mut software_renderer(),
+        );
         koema_comp.roundtrip(c);
         let told = told.lock().unwrap();
         if told.ready {
@@ -535,7 +579,11 @@ fn a_session_is_given_at_most_thirty_frames_a_second_or_sixty_if_the_chooser_sai
     let slow = share(&mut koema_comp, &mut c, &list, "Laranja");
     let given = given_while_painting(&mut koema_comp, &mut c, &slow, &mut app, 600);
     assert!(given.len() >= 3, "{} frames", given.len());
-    assert!(gaps(&given).iter().all(|gap| gap.as_millis() >= 28), "{:?}", gaps(&given));
+    assert!(
+        gaps(&given).iter().all(|gap| gap.as_millis() >= 28),
+        "{:?}",
+        gaps(&given)
+    );
 
     // the Painel's chooser says 60: the next session has it, and only that one
     let reply = koema_comp::query::answer_from(
@@ -596,7 +644,10 @@ fn an_x11_window_is_given_like_any_other() {
     let (size, fd, told) = one_frame(&mut koema_comp, &mut c, &session);
     assert!(told.lock().unwrap().ready, "{:?}", told.lock().unwrap());
     // the harness paints its background red
-    assert_eq!(copied(&fd, size.0 as i32, size.0 as i32 / 2, size.1 as i32 * 2 / 3), (255, 0, 0));
+    assert_eq!(
+        copied(&fd, size.0 as i32, size.0 as i32 / 2, size.1 as i32 * 2 / 3),
+        (255, 0, 0)
+    );
 }
 
 /// What a frame of a window costs on the software renderer, over what a redraw check does anyway:
@@ -616,11 +667,25 @@ fn a_frame_of_a_window_is_quick_to_take() {
         repaint(&mut koema_comp, &mut app, colour, (400, 300));
         std::thread::sleep(std::time::Duration::from_millis(40));
         let started = std::time::Instant::now();
-        render(&mut koema_comp, &mut BackgroundEffects::default(), &mut software_renderer());
+        render(
+            &mut koema_comp,
+            &mut BackgroundEffects::default(),
+            &mut software_renderer(),
+        );
         without += started.elapsed();
-        let (told, frame) = ask(&mut koema_comp, &mut c, &session.1, &buffer, (size.0 as i32, size.1 as i32));
+        let (told, frame) = ask(
+            &mut koema_comp,
+            &mut c,
+            &session.1,
+            &buffer,
+            (size.0 as i32, size.1 as i32),
+        );
         let started = std::time::Instant::now();
-        render(&mut koema_comp, &mut BackgroundEffects::default(), &mut software_renderer());
+        render(
+            &mut koema_comp,
+            &mut BackgroundEffects::default(),
+            &mut software_renderer(),
+        );
         with += started.elapsed();
         koema_comp.roundtrip(&mut c);
         assert!(told.lock().unwrap().ready);
@@ -649,7 +714,12 @@ fn bytes(fd: &OwnedFd, size: (u32, u32)) -> Vec<u8> {
 
 /// Where a window's frame has something other than `ORANGE_RGB` in the box of `radius` pixels
 /// around (x, y): the smallest rectangle (left, top, right, bottom), if any.
-fn not_orange(fd: &OwnedFd, size: (u32, u32), (x, y): (i32, i32), radius: i32) -> Option<(i32, i32, i32, i32)> {
+fn not_orange(
+    fd: &OwnedFd,
+    size: (u32, u32),
+    (x, y): (i32, i32),
+    radius: i32,
+) -> Option<(i32, i32, i32, i32)> {
     let mut found: Option<(i32, i32, i32, i32)> = None;
     for py in (y - radius).max(0)..(y + radius).min(size.1 as i32) {
         for px in (x - radius).max(0)..(x + radius).min(size.0 as i32) {
@@ -689,13 +759,28 @@ fn pair(scale: f64) -> Pair {
     let (mut c, list, object) = listening(&mut koema_comp);
     let with = share_with(&mut koema_comp, &mut c, &list, "Laranja", Options::PaintCursors);
     let without = share(&mut koema_comp, &mut c, &list, "Laranja");
-    Pair { koema_comp, c, with, without, window, app, list, _object: object }
+    Pair {
+        koema_comp,
+        c,
+        with,
+        without,
+        window,
+        app,
+        list,
+        _object: object,
+    }
 }
 
 impl Pair {
     /// The window's top left corner on the monitor.
     fn corner(&self) -> (i32, i32) {
-        let at = self.koema_comp.state.space.element_geometry(&self.window).unwrap().loc;
+        let at = self
+            .koema_comp
+            .state
+            .space
+            .element_geometry(&self.window)
+            .unwrap()
+            .loc;
         (at.x, at.y)
     }
 
@@ -708,7 +793,13 @@ impl Pair {
     /// A frame of a new session of each kind (a session is given a frame only when something
     /// changed since its last), and the size.
     fn frames(&mut self) -> ((u32, u32), OwnedFd, OwnedFd) {
-        let with = share_with(&mut self.koema_comp, &mut self.c, &self.list, "Laranja", Options::PaintCursors);
+        let with = share_with(
+            &mut self.koema_comp,
+            &mut self.c,
+            &self.list,
+            "Laranja",
+            Options::PaintCursors,
+        );
         let without = share(&mut self.koema_comp, &mut self.c, &self.list, "Laranja");
         let (size, with, told) = one_frame(&mut self.koema_comp, &mut self.c, &with);
         assert!(told.lock().unwrap().ready, "{:?}", told.lock().unwrap());
@@ -738,20 +829,42 @@ fn the_pointer_over_the_window_is_in_its_frame_in_the_right_place_and_size(scale
     let monitor = session(&mut p.koema_comp, &mut p.c, Options::PaintCursors);
     p.point((200.0, 150.0));
     let (mfd, mbuffer) = buffer_for(&p.c, W, H);
-    let (mtold, _mframe) = ask(&mut p.koema_comp, &mut p.c, &monitor.1, &mbuffer, (W as i32, H as i32));
+    let (mtold, _mframe) = ask(
+        &mut p.koema_comp,
+        &mut p.c,
+        &monitor.1,
+        &mbuffer,
+        (W as i32, H as i32),
+    );
     let (size, with, without) = p.frames();
     assert!(mtold.lock().unwrap().ready);
     let (cx, cy) = p.corner();
-    let (ox, oy) = ((f64::from(cx) * scale).round() as i32, (f64::from(cy) * scale).round() as i32);
+    let (ox, oy) = (
+        (f64::from(cx) * scale).round() as i32,
+        (f64::from(cy) * scale).round() as i32,
+    );
     let hot = ((200.0 * scale).round() as i32, (150.0 * scale).round() as i32);
 
-    assert_eq!(not_orange(&without, size, hot, 60), None, "the session that did not ask has none");
+    assert_eq!(
+        not_orange(&without, size, hot, 60),
+        None,
+        "the session that did not ask has none"
+    );
     let (l, t, r, b) = not_orange(&with, size, hot, 60).expect("the pointer is in the frame");
     // the pointer's picture is a few dozen logical pixels and its hotspot is inside it
     let reach = (40.0 * scale).ceil() as i32;
-    assert!(l >= hot.0 - reach && t >= hot.1 - reach, "starts at ({l}, {t}) for {hot:?}");
-    assert!(r <= hot.0 + reach && b <= hot.1 + reach, "ends at ({r}, {b}) for {hot:?}");
-    assert!(l <= hot.0 && t <= hot.1 && r >= hot.0 && b >= hot.1, "the hotspot is in it: ({l}, {t}, {r}, {b})");
+    assert!(
+        l >= hot.0 - reach && t >= hot.1 - reach,
+        "starts at ({l}, {t}) for {hot:?}"
+    );
+    assert!(
+        r <= hot.0 + reach && b <= hot.1 + reach,
+        "ends at ({r}, {b}) for {hot:?}"
+    );
+    assert!(
+        l <= hot.0 && t <= hot.1 && r >= hot.0 && b >= hot.1,
+        "the hotspot is in it: ({l}, {t}, {r}, {b})"
+    );
     // exactly the pointer the monitor shows, at the same pixels
     for y in (hot.1 - 40)..(hot.1 + 40) {
         for x in (hot.0 - 40)..(hot.0 + 40) {
@@ -784,10 +897,19 @@ fn the_pointer_outside_the_window_tells_nothing_not_even_by_its_picture_reaching
     };
     // far from it, just off each edge (its picture would reach in from the left and the top), and
     // on the monitor's far corner
-    for (x, y) in [(-3.0, 100.0), (100.0, -3.0), (-1.0, -1.0), (-300.0, 400.0), (900.0, 500.0)] {
+    for (x, y) in [
+        (-3.0, 100.0),
+        (100.0, -3.0),
+        (-1.0, -1.0),
+        (-300.0, 400.0),
+        (900.0, 500.0),
+    ] {
         p.point((x, y));
         let (size, with, without) = p.frames();
-        assert!(same(size, &with, &without), "the pointer at ({x}, {y}) is in the frame");
+        assert!(
+            same(size, &with, &without),
+            "the pointer at ({x}, {y}) is in the frame"
+        );
         assert!(same(size, &without, &reference));
     }
     // right of and below it, past the edge
@@ -795,7 +917,10 @@ fn the_pointer_outside_the_window_tells_nothing_not_even_by_its_picture_reaching
     for (x, y) in [(f64::from(w) + 1.0, 100.0), (100.0, f64::from(h) + 1.0)] {
         p.point((x, y));
         let (size, with, without) = p.frames();
-        assert!(same(size, &with, &without), "the pointer at ({x}, {y}) is in the frame");
+        assert!(
+            same(size, &with, &without),
+            "the pointer at ({x}, {y}) is in the frame"
+        );
     }
     // and the control: inside it, it is
     p.point((200.0, 150.0));
@@ -812,11 +937,17 @@ fn the_pointer_over_a_window_that_covers_the_shared_one_is_not_in_its_frame() {
     // the pointer over the green one, where the orange one is under it too
     p.point((200.0, 150.0));
     let (size, with, without) = p.frames();
-    assert!(same(size, &with, &without), "the pointer is over the green window");
+    assert!(
+        same(size, &with, &without),
+        "the pointer is over the green window"
+    );
     // over the part of the orange one that nothing covers
     p.point((20.0, 150.0));
     let (size, with, without) = p.frames();
-    assert!(!same(size, &with, &without), "nothing covers it there: the pointer is shown");
+    assert!(
+        !same(size, &with, &without),
+        "nothing covers it there: the pointer is shown"
+    );
 }
 
 #[test]
@@ -831,7 +962,10 @@ fn the_pointer_over_the_moldura_is_in_the_frame_and_a_bar_in_front_covers_it() {
     let (bar_x, bar_y) = (f64::from(p.corner().0) + 100.0, 700.0);
     p.koema_comp.motion(bar_x, bar_y);
     let (size, with, without) = p.frames();
-    assert!(same(size, &with, &without), "nothing is shown for a pointer off the window");
+    assert!(
+        same(size, &with, &without),
+        "nothing is shown for a pointer off the window"
+    );
 }
 
 #[test]
@@ -846,13 +980,19 @@ fn the_pointer_moving_over_the_window_brings_a_frame_at_the_pace_and_leaving_it_
     let (still_without, f_without) = ask(&mut p.koema_comp, &mut p.c, &p.without.1, &buffer_other, shape);
     draw(&mut p.koema_comp);
     p.koema_comp.roundtrip(&mut p.c);
-    assert!(!still.lock().unwrap().ready, "the pointer did not move: nothing to give");
+    assert!(
+        !still.lock().unwrap().ready,
+        "the pointer did not move: nothing to give"
+    );
     // it moves over the window
     p.point((220.0, 160.0));
     draw(&mut p.koema_comp);
     p.koema_comp.roundtrip(&mut p.c);
     assert!(still.lock().unwrap().ready, "a new frame for the pointer moving");
-    assert!(!still_without.lock().unwrap().ready, "and none for the session that does not paint it");
+    assert!(
+        !still_without.lock().unwrap().ready,
+        "and none for the session that does not paint it"
+    );
     assert!(!same(size, &fd, &first), "it is somewhere else");
     f_with.destroy();
     f_without.destroy();
@@ -863,7 +1003,10 @@ fn the_pointer_moving_over_the_window_brings_a_frame_at_the_pace_and_leaving_it_
     p.point((-200.0, 150.0));
     draw(&mut p.koema_comp);
     p.koema_comp.roundtrip(&mut p.c);
-    assert!(gone.lock().unwrap().ready, "the pointer that left is gone from the next frame");
+    assert!(
+        gone.lock().unwrap().ready,
+        "the pointer that left is gone from the next frame"
+    );
     assert_eq!(not_orange(&fd, size, (220, 160), 60), None, "no pointer in it");
     f_gone.destroy();
     p.koema_comp.roundtrip(&mut p.c);
@@ -873,7 +1016,10 @@ fn the_pointer_moving_over_the_window_brings_a_frame_at_the_pace_and_leaving_it_
     p.point((-250.0, 160.0));
     draw(&mut p.koema_comp);
     p.koema_comp.roundtrip(&mut p.c);
-    assert!(!more.lock().unwrap().ready, "a pointer moving off the window is not told");
+    assert!(
+        !more.lock().unwrap().ready,
+        "a pointer moving off the window is not told"
+    );
 }
 
 #[test]
@@ -882,13 +1028,22 @@ fn locked_the_pointer_is_not_drawn_and_nothing_is_given_for_a_window() {
     p.point((200.0, 150.0));
     let size = *p.with.0.lock().unwrap().sizes.last().unwrap();
     let (fd, buffer) = buffer_for(&p.c, size.0, size.1);
-    let (waiting, _frame) = ask(&mut p.koema_comp, &mut p.c, &p.with.1, &buffer, (size.0 as i32, size.1 as i32));
+    let (waiting, _frame) = ask(
+        &mut p.koema_comp,
+        &mut p.c,
+        &p.with.1,
+        &buffer,
+        (size.0 as i32, size.1 as i32),
+    );
     let mut screen = p.koema_comp.lock_session();
     p.koema_comp.roundtrip(&mut p.c);
     draw(&mut p.koema_comp);
     p.koema_comp.roundtrip(&mut p.c);
     assert!(!waiting.lock().unwrap().ready);
-    assert!(bytes(&fd, size).iter().all(|byte| *byte == 0), "nothing was written");
+    assert!(
+        bytes(&fd, size).iter().all(|byte| *byte == 0),
+        "nothing was written"
+    );
     screen.lock.unlock_and_destroy();
     p.koema_comp.roundtrip(&mut screen.client);
     draw(&mut p.koema_comp);
@@ -902,7 +1057,13 @@ fn corners_are_the_windows_own(scale: f64) {
     p.point((-100.0, -100.0));
     let monitor = session(&mut p.koema_comp, &mut p.c, Options::empty());
     let (mfd, mbuffer) = buffer_for(&p.c, W, H);
-    let (_mtold, _mframe) = ask(&mut p.koema_comp, &mut p.c, &monitor.1, &mbuffer, (W as i32, H as i32));
+    let (_mtold, _mframe) = ask(
+        &mut p.koema_comp,
+        &mut p.c,
+        &monitor.1,
+        &mbuffer,
+        (W as i32, H as i32),
+    );
     let (size, _, frame) = p.frames();
     let (w, h) = (size.0 as i32, size.1 as i32);
     let at = |x, y| copied(&frame, w, x, y);
@@ -915,12 +1076,23 @@ fn corners_are_the_windows_own(scale: f64) {
         ((w - 1, h - 1), (w - 1, h - 21)),
     ] {
         assert_ne!(at(tip.0, tip.1), black, "the tip {tip:?} is black");
-        assert_eq!(at(tip.0, tip.1), at(along.0, along.1), "the tip {tip:?} is not what its edge is");
+        assert_eq!(
+            at(tip.0, tip.1),
+            at(along.0, along.1),
+            "the tip {tip:?} is not what its edge is"
+        );
     }
     // on the screen the window keeps its rounded corners: the tip there is not the window's
     let (cx, cy) = p.corner();
-    let (ox, oy) = ((f64::from(cx) * scale).round() as i32, (f64::from(cy) * scale).round() as i32);
-    assert_ne!(copied(&mfd, W as i32, ox + w - 1, oy + h - 1), at(w - 1, h - 1), "the screen shows it rounded");
+    let (ox, oy) = (
+        (f64::from(cx) * scale).round() as i32,
+        (f64::from(cy) * scale).round() as i32,
+    );
+    assert_ne!(
+        copied(&mfd, W as i32, ox + w - 1, oy + h - 1),
+        at(w - 1, h - 1),
+        "the screen shows it rounded"
+    );
 }
 
 #[test]
@@ -938,7 +1110,13 @@ fn a_window_at_rest_is_given_a_frame_now_and_then_for_a_program_that_came_late()
     let mut p = pair(1.0);
     let (size, _) = p.first_frames();
     let (_fd, buffer) = buffer_for(&p.c, size.0, size.1);
-    let (told, _frame) = ask(&mut p.koema_comp, &mut p.c, &p.with.1, &buffer, (size.0 as i32, size.1 as i32));
+    let (told, _frame) = ask(
+        &mut p.koema_comp,
+        &mut p.c,
+        &p.with.1,
+        &buffer,
+        (size.0 as i32, size.1 as i32),
+    );
     draw(&mut p.koema_comp);
     p.koema_comp.roundtrip(&mut p.c);
     assert!(!told.lock().unwrap().ready, "nothing changed and it is early");
@@ -946,5 +1124,475 @@ fn a_window_at_rest_is_given_a_frame_now_and_then_for_a_program_that_came_late()
     std::thread::sleep(std::time::Duration::from_millis(1100));
     draw(&mut p.koema_comp);
     p.koema_comp.roundtrip(&mut p.c);
-    assert!(told.lock().unwrap().ready, "a window at rest is still given a frame a second later");
+    assert!(
+        told.lock().unwrap().ready,
+        "a window at rest is still given a frame a second later"
+    );
+}
+
+/// A menu, or a popup of another type, of 60x30 painted `colour` (0xRRGGBB), made by the program
+/// that owns `app`, at (x, y). It names `of` in `WM_TRANSIENT_FOR`, and says its type if `kind`
+/// (the end of a `_NET_WM_WINDOW_TYPE_` name).
+fn x11_popup(
+    koema_comp: &mut XHeadless,
+    app: &X11App,
+    colour: u32,
+    (x, y): (i32, i32),
+    of: Option<u32>,
+    kind: Option<&str>,
+) -> u32 {
+    let conn = &app.conn;
+    let root = conn.setup().roots[0].root;
+    let menu = conn.generate_id().unwrap();
+    let aux = CreateWindowAux::new()
+        .override_redirect(1)
+        .background_pixel(colour);
+    let class = WindowClass::INPUT_OUTPUT;
+    conn.create_window(0, menu, root, x as i16, y as i16, 60, 30, 0, class, 0, &aux)
+        .unwrap();
+    if let Some(of) = of {
+        let (property, kind) = (AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW);
+        conn.change_property32(PropMode::REPLACE, menu, property, kind, &[of])
+            .unwrap();
+    }
+    if let Some(kind) = kind {
+        let property = intern(conn, "_NET_WM_WINDOW_TYPE");
+        let value = intern(conn, &format!("_NET_WM_WINDOW_TYPE_{kind}"));
+        conn.change_property32(PropMode::REPLACE, menu, property, AtomEnum::ATOM, &[value])
+            .unwrap();
+    }
+    conn.map_window(menu).unwrap();
+    conn.flush().unwrap();
+    koema_comp.pump_until("the menu to be shown", |k| {
+        k.state.space.elements().any(|w| {
+            w.x11_surface().is_some_and(|s| s.window_id() == menu)
+                && w.wl_surface().is_some_and(|s| {
+                    with_renderer_surface_state(&s, |state| state.buffer().is_some()).unwrap_or(false)
+                })
+        })
+    });
+    menu
+}
+
+/// The picture of a shared X11 window has the menus its own program opens over it, cut to the
+/// window's rectangle, and nothing of another program: its menu on top, or the Barra de Tarefas.
+#[test]
+fn a_shared_x11_window_has_its_programs_menus_and_nothing_of_another_program() {
+    let mut koema_comp = XHeadless::new();
+    let app = koema_comp.open_x11_app("Compartilhada", false);
+    let window = koema_comp.x11_window(&app).unwrap();
+    let size = window.geometry().size;
+    // its lower part behind the Barra de Tarefas
+    let mut shell = koema_comp.connect();
+    let _bar = open_bar(&mut koema_comp, &mut shell);
+    let at = Point::from((100, OUTPUT_SIZE.1 - size.h));
+    koema_comp.state.relocate_window(&window, at);
+    let (mut c, list, _object) = listening(&mut koema_comp);
+    let session = share(&mut koema_comp, &mut c, &list, "Compartilhada");
+
+    let own = Some(app.window);
+    let menu = x11_popup(&mut koema_comp, &app, 0x00c800, (at.x + 20, at.y + 60), own, None);
+    // one of its own that sticks out of the window
+    x11_popup(
+        &mut koema_comp,
+        &app,
+        0x00c800,
+        (at.x + size.w - 30, at.y + 60),
+        own,
+        None,
+    );
+    let other = koema_comp.open_x11_app("Outra", false);
+    x11_popup(
+        &mut koema_comp,
+        &other,
+        0x0000ff,
+        (at.x + 60, at.y + 80),
+        // it names the shared window as its own: the program alone tells that it is not
+        own,
+        None,
+    );
+
+    let (given, fd, told) = one_frame(&mut koema_comp, &mut c, &session);
+    assert!(told.lock().unwrap().ready, "{:?}", told.lock().unwrap());
+    assert_eq!(given, (size.w as u32, size.h as u32), "no bigger for a menu");
+    let pixel = |x, y| copied(&fd, size.w, x, y);
+    let (red, green) = ((255, 0, 0), (0, 200, 0));
+    assert_eq!(pixel(30, 70), green, "its menu");
+    assert_eq!(
+        pixel(size.w - 5, 70),
+        green,
+        "the part inside of the one that sticks out"
+    );
+    assert_eq!(
+        pixel(70, 85),
+        green,
+        "the other program's menu is over it: not in the picture"
+    );
+    assert_eq!(
+        pixel(110, 100),
+        red,
+        "the other program's menu is over the window here"
+    );
+    assert_eq!(
+        pixel(150, size.h - 10),
+        red,
+        "the Barra de Tarefas is over the window here"
+    );
+
+    // the pointer over its menu is in the picture too
+    let (mut c2, list2, _object) = listening(&mut koema_comp);
+    let pointed = share_with(
+        &mut koema_comp,
+        &mut c2,
+        &list2,
+        "Compartilhada",
+        Options::PaintCursors,
+    );
+    koema_comp.motion(f64::from(at.x + 40), f64::from(at.y + 75));
+    // the pointer's pictures, and Koema Comp's own shape: XWayland shows none for a program that sets none
+    koema_comp.state.cursor.draw(Some("koema-no-such-theme"), 24);
+    koema_comp.state.impose_cursor(Some(CursorIcon::Default));
+    let (_, with_pointer, told) = one_frame(&mut koema_comp, &mut c2, &pointed);
+    assert!(told.lock().unwrap().ready, "{:?}", told.lock().unwrap());
+    assert!(
+        (60..100).any(|y| (25..65).any(|x| copied(&with_pointer, size.w, x, y) != green)),
+        "no pointer over the menu"
+    );
+
+    // closed, it leaves the picture
+    app.conn.unmap_window(menu).unwrap();
+    app.conn.flush().unwrap();
+    koema_comp.pump_until("the menu to close", |k| {
+        !k.state
+            .space
+            .elements()
+            .any(|w| w.x11_surface().is_some_and(|s| s.window_id() == menu))
+    });
+    let (_, fd, _) = one_frame(&mut koema_comp, &mut c, &session);
+    assert_eq!(copied(&fd, size.w, 30, 70), red);
+}
+
+/// Which of a program's windows a popup is of: the one its chain of `WM_TRANSIENT_FOR` ends at,
+/// submenus included, and the one with the keyboard when it ends at none. A bubble of
+/// notification is in no picture.
+#[test]
+fn a_popup_is_in_the_picture_of_the_window_it_is_of_and_of_no_other() {
+    let mut koema_comp = XHeadless::new();
+    let app = koema_comp.open_x11_app("Compartilhada", false);
+    let first = koema_comp.x11_window(&app).unwrap();
+    // a second window of the same program, which takes the keyboard
+    let conn = app.conn.clone();
+    let root = conn.setup().roots[0].root;
+    let second = conn.generate_id().unwrap();
+    let aux = CreateWindowAux::new().background_pixel(0xff0000);
+    let class = WindowClass::INPUT_OUTPUT;
+    conn.create_window(0, second, root, 0, 0, 300, 200, 0, class, 0, &aux)
+        .unwrap();
+    let (property, kind) = (AtomEnum::WM_NAME, AtomEnum::STRING);
+    conn.change_property8(PropMode::REPLACE, second, property, kind, b"Segunda")
+        .unwrap();
+    conn.map_window(second).unwrap();
+    conn.flush().unwrap();
+    let shown = |k: &XHeadless| {
+        let mut windows = k.state.space.elements();
+        windows
+            .find(|w| w.x11_surface().is_some_and(|s| s.window_id() == second) && w.wl_surface().is_some())
+            .cloned()
+    };
+    koema_comp.pump_until("the second window", |k| {
+        shown(k).is_some_and(|w| k.state.focused_window() == Some(w))
+    });
+    let other = shown(&koema_comp).unwrap();
+    // both at one place, so that each popup lies over both
+    koema_comp.state.relocate_window(&first, (0, 0).into());
+    koema_comp.state.relocate_window(&other, (0, 0).into());
+    let (mut c, list, _object) = listening(&mut koema_comp);
+    let of_first = share(&mut koema_comp, &mut c, &list, "Compartilhada");
+    let of_second = share(&mut koema_comp, &mut c, &list, "Segunda");
+
+    let k = &mut koema_comp;
+    let (green, blue) = (0x00c800, 0x0000ff);
+    let menu = x11_popup(k, &app, green, (20, 40), Some(app.window), Some("POPUP_MENU"));
+    x11_popup(k, &app, green, (90, 40), Some(menu), Some("POPUP_MENU"));
+    let its = x11_popup(k, &app, blue, (20, 90), Some(second), Some("DROPDOWN_MENU"));
+    x11_popup(k, &app, blue, (90, 90), Some(its), Some("MENU"));
+    // of no window: GTK 3 names the root for a menu attached to nothing
+    x11_popup(k, &app, blue, (20, 140), Some(root), Some("COMBO"));
+    x11_popup(k, &app, blue, (90, 140), None, None);
+    x11_popup(k, &app, blue, (180, 40), Some(app.window), Some("NOTIFICATION"));
+    x11_popup(k, &app, green, (180, 90), Some(app.window), Some("TOOLTIP"));
+
+    let mut seen = |session: &(Session, ExtImageCopyCaptureSessionV1)| {
+        let (size, fd, told) = one_frame(&mut koema_comp, &mut c, session);
+        assert!(told.lock().unwrap().ready, "{:?}", told.lock().unwrap());
+        // menu, submenu | the second's menu and submenu | of no window, twice | bubble, tooltip
+        [
+            (30, 50),
+            (100, 50),
+            (30, 100),
+            (100, 100),
+            (30, 150),
+            (100, 150),
+            (190, 50),
+            (190, 100),
+        ]
+        .map(|(x, y)| match copied(&fd, size.0 as i32, x, y) {
+            (255, 0, 0) => '-',
+            (0, 200, 0) => 'v',
+            (0, 0, 255) => 'a',
+            _ => '?',
+        })
+        .iter()
+        .collect::<String>()
+    };
+    let both = (seen(&of_first), seen(&of_second));
+    assert_eq!(both, ("vv-----v".to_owned(), "--aaaa--".to_owned()));
+}
+
+/// A red menu of `app`, `size` big, opened below and to the right of the point `at` of `parent`
+/// (the window, or another menu), and let to be moved by `may`: the menu, and where it was put,
+/// as the app is told: (x, y, width, height) from its parent.
+fn menu(
+    koema_comp: &mut Headless,
+    app: &mut App,
+    parent: &xdg_surface::XdgSurface,
+    at: (i32, i32),
+    size: (i32, i32),
+    may: xdg_positioner::ConstraintAdjustment,
+) -> (Menu, (i32, i32, i32, i32)) {
+    use xdg_positioner::{Anchor, Gravity};
+    let c = &mut app.client;
+    let compositor: wayland_client::protocol::wl_compositor::WlCompositor = c.bind(6);
+    let wm_base: xdg_wm_base::XdgWmBase = c.bind(6);
+    let positioner = wm_base.create_positioner(&c.qh, ());
+    positioner.set_size(size.0, size.1);
+    positioner.set_anchor_rect(at.0, at.1, 1, 1);
+    positioner.set_anchor(Anchor::TopLeft);
+    positioner.set_gravity(Gravity::BottomRight);
+    positioner.set_constraint_adjustment(may);
+    let surface = compositor.create_surface(&c.qh, ());
+    let xdg_surface = wm_base.get_xdg_surface(&surface, &c.qh, ());
+    let popup = xdg_surface.get_popup(Some(parent), &positioner, &c.qh, ());
+    surface.commit();
+    koema_comp.roundtrip(c);
+    let put = c.events.popup_geometry.take().expect("the menu is put somewhere");
+    xdg_surface.ack_configure(*c.events.xdg_configures.last().unwrap());
+    let red = |_, _| [0, 0, 255, 255];
+    surface.attach(Some(&c.painted_buffer(&app.shm, put.2, put.3, Some(red))), 0, 0);
+    surface.commit();
+    koema_comp.roundtrip(c);
+    let menu = Menu {
+        surface,
+        xdg_surface,
+        popup,
+    };
+    (menu, put)
+}
+
+const SLIDE: xdg_positioner::ConstraintAdjustment =
+    xdg_positioner::ConstraintAdjustment::SlideX.union(xdg_positioner::ConstraintAdjustment::SlideY);
+
+/// A menu that would leave the window by its corner is put inside it while the window is shared,
+/// and is whole in what is sent; before, after, and with only another window or the whole monitor
+/// shared, it leaves the window.
+#[test]
+fn a_menu_of_a_window_that_is_shared_is_kept_inside_it() {
+    let mut koema_comp = Headless::new();
+    let mut orange = painted(&mut koema_comp, "Laranja", [0, 128, 255, 255], (100, 100));
+    let mut green = painted(&mut koema_comp, "Verde", GREEN, (600, 100));
+    let bar = koema_comp.window(&orange).title_bar_height();
+    let (mut c, list, _object) = listening(&mut koema_comp);
+    let asked = |koema_comp: &mut Headless, app: &mut App| {
+        let parent = app.xdg_surface.clone();
+        let (menu, put) = menu(koema_comp, app, &parent, (390, 290), (150, 80), SLIDE);
+        menu.destroy();
+        koema_comp.roundtrip(&mut app.client);
+        put
+    };
+    let outside = (390, 290, 150, 80);
+    assert_eq!(asked(&mut koema_comp, &mut orange), outside, "nothing is shared");
+
+    let output = koema_comp.output.clone();
+    let whole = session(&mut koema_comp, &mut c, Options::empty());
+    assert_eq!(
+        asked(&mut koema_comp, &mut orange),
+        outside,
+        "{} is shared",
+        output.name()
+    );
+    whole.1.destroy();
+
+    // one already open is not moved by the share that begins
+    let parent = orange.xdg_surface.clone();
+    let (open, _) = menu(
+        &mut koema_comp,
+        &mut orange,
+        &parent,
+        (390, 290),
+        (150, 80),
+        SLIDE,
+    );
+    let shared = share(&mut koema_comp, &mut c, &list, "Laranja");
+    koema_comp.roundtrip(&mut orange.client);
+    assert_eq!(orange.client.events.popup_geometry, None, "it stays where it is");
+    open.destroy();
+    koema_comp.roundtrip(&mut orange.client);
+
+    assert_eq!(
+        asked(&mut koema_comp, &mut green),
+        outside,
+        "another window is shared"
+    );
+    let (menu, put) = menu(
+        &mut koema_comp,
+        &mut orange,
+        &parent,
+        (390, 290),
+        (150, 80),
+        SLIDE,
+    );
+    assert_eq!(put, (250, 220, 150, 80), "at the corner of the window");
+    let (size, fd, told) = one_frame(&mut koema_comp, &mut c, &shared);
+    assert!(told.lock().unwrap().ready);
+    for (x, y) in [(251, 221), (399 - 12, 221), (251, 299 - 1), (399 - 12, 299 - 12)] {
+        assert_eq!(
+            copied(&fd, size.0 as i32, x, y + bar),
+            (255, 0, 0),
+            "at ({x}, {y})"
+        );
+    }
+    assert_eq!(copied(&fd, size.0 as i32, 240, 250 + bar), ORANGE_RGB);
+    menu.destroy();
+    koema_comp.roundtrip(&mut orange.client);
+
+    shared.1.destroy();
+    koema_comp.roundtrip(&mut c);
+    assert_eq!(asked(&mut koema_comp, &mut orange), outside, "no longer shared");
+}
+
+/// A menu of a menu is kept in the window too, and one an app asks to have moved.
+#[test]
+fn a_menu_of_a_menu_and_a_menu_moved_by_its_app_are_kept_inside_the_shared_window() {
+    use xdg_positioner::ConstraintAdjustment as May;
+    let mut koema_comp = Headless::new();
+    let mut orange = painted(&mut koema_comp, "Laranja", [0, 128, 255, 255], (100, 100));
+    let (mut c, list, _object) = listening(&mut koema_comp);
+    let _shared = share(&mut koema_comp, &mut c, &list, "Laranja");
+    let parent = orange.xdg_surface.clone();
+    let (first, put) = menu(
+        &mut koema_comp,
+        &mut orange,
+        &parent,
+        (200, 100),
+        (150, 80),
+        SLIDE,
+    );
+    assert_eq!(put, (200, 100, 150, 80), "it fits where it was asked");
+    // by the right edge of the first, with 50 px of room: slid until it fits
+    let (sub, put) = menu(
+        &mut koema_comp,
+        &mut orange,
+        &first.xdg_surface,
+        (149, 10),
+        (120, 60),
+        May::SlideX | May::SlideY,
+    );
+    assert_eq!(put, (80, 10, 120, 60), "its right edge is the window's");
+    sub.destroy();
+
+    let wm_base: xdg_wm_base::XdgWmBase = orange.client.bind(6);
+    let positioner = wm_base.create_positioner(&orange.client.qh, ());
+    positioner.set_size(150, 80);
+    positioner.set_anchor_rect(390, 290, 1, 1);
+    positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
+    positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+    positioner.set_constraint_adjustment(SLIDE);
+    first.popup.reposition(&positioner, 1);
+    koema_comp.roundtrip(&mut orange.client);
+    assert_eq!(orange.client.events.popup_geometry, Some((250, 220, 150, 80)));
+}
+
+/// A menu of a menu that is not inside the shared window goes by the item it is of, wherever that is:
+/// in the window it would be away from it.
+#[test]
+fn a_menu_of_a_menu_outside_the_shared_window_stays_by_its_item() {
+    let mut koema_comp = Headless::new();
+    let mut orange = painted(&mut koema_comp, "Laranja", [0, 128, 255, 255], (100, 100));
+    let (mut c, list, _object) = listening(&mut koema_comp);
+    let parent = orange.xdg_surface.clone();
+    let item = (149, 350);
+    for before in [true, false] {
+        // open before the share begins, or too big for the window, which its app does not shrink
+        let shared = (!before).then(|| share(&mut koema_comp, &mut c, &list, "Laranja"));
+        let (big, put) = menu(&mut koema_comp, &mut orange, &parent, (100, 20), (150, 400), SLIDE);
+        assert_eq!(put, (100, 20, 150, 400));
+        let _shared = shared.unwrap_or_else(|| share(&mut koema_comp, &mut c, &list, "Laranja"));
+        let (sub, put) = menu(&mut koema_comp, &mut orange, &big.xdg_surface, item, (120, 40), SLIDE);
+        assert_eq!(put, (149, 350, 120, 40), "open before the share: {before}");
+        sub.destroy();
+        big.destroy();
+        koema_comp.roundtrip(&mut orange.client);
+    }
+}
+
+/// On the second monitor too, and of a window across the two, in the part on its own.
+#[test]
+fn a_menu_is_kept_inside_the_shared_window_of_the_second_monitor() {
+    let mut koema_comp = Headless::new();
+    koema_comp.add_monitor("1", (1920, 1080));
+    let mut orange = painted(&mut koema_comp, "Laranja", [0, 128, 255, 255], (1500, 100));
+    let (mut c, list, _object) = listening(&mut koema_comp);
+    let _shared = share(&mut koema_comp, &mut c, &list, "Laranja");
+    let parent = orange.xdg_surface.clone();
+    let (first, put) = menu(&mut koema_comp, &mut orange, &parent, (390, 290), (150, 80), SLIDE);
+    assert_eq!(put, (250, 220, 150, 80));
+    first.destroy();
+    koema_comp.place(&orange, 1180, 100);
+    let (_, put) = menu(&mut koema_comp, &mut orange, &parent, (10, 50), (150, 80), SLIDE);
+    assert_eq!(put, (100, 50, 150, 80), "the first monitor ends 100 px into the window");
+}
+
+/// A menu too big for the window is made smaller if its app lets it be; one that cannot fit, or
+/// would be left with less than half of itself, is put as when nothing is shared.
+#[test]
+fn a_menu_too_big_for_the_shared_window_shrinks_or_leaves_it() {
+    use xdg_positioner::ConstraintAdjustment as May;
+    let mut koema_comp = Headless::new();
+    let mut orange = painted(&mut koema_comp, "Laranja", [0, 128, 255, 255], (100, 100));
+    let bar = koema_comp.window(&orange).title_bar_height();
+    let (mut c, list, _object) = listening(&mut koema_comp);
+    let _shared = share(&mut koema_comp, &mut c, &list, "Laranja");
+    let parent = orange.xdg_surface.clone();
+    let mut asked = |koema_comp: &mut Headless, size, may| {
+        let (menu, put) = menu(koema_comp, &mut orange, &parent, (100, 20), size, may);
+        menu.destroy();
+        koema_comp.roundtrip(&mut orange.client);
+        put
+    };
+    let shrinks = SLIDE | May::ResizeX | May::ResizeY;
+    assert_eq!(
+        asked(&mut koema_comp, (150, 400), shrinks),
+        (100, -bar, 150, 300 + bar),
+        "as high as the window"
+    );
+    assert_eq!(
+        asked(&mut koema_comp, (150, 400), SLIDE),
+        (100, 20, 150, 400),
+        "its app does not let it shrink"
+    );
+    assert_eq!(
+        asked(&mut koema_comp, (150, 400), May::empty()),
+        (100, 20, 150, 400),
+        "nor be moved"
+    );
+    let tall = 2 * (300 + bar) + 2;
+    let (_, _, _, height) = asked(&mut koema_comp, (150, tall), shrinks);
+    assert!(height > 300 + bar, "{height}: less than half of it would be left");
+
+    // of a window partly off the monitor, the part the user sees
+    let output = koema_comp.output.clone();
+    let monitor = koema_comp.state.space.output_geometry(&output).unwrap();
+    koema_comp.place(&orange, monitor.size.w - 200, 100);
+    let (_, put) = menu(&mut koema_comp, &mut orange, &parent, (150, 50), (100, 80), SLIDE);
+    assert_eq!(put, (100, 50, 100, 80));
 }

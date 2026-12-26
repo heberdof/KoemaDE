@@ -21,13 +21,18 @@ pub(crate) enum Nudge {
     /// has the keyboard then, whether keys reached it or not.
     Wait(Instant, Option<KeyboardFocusTarget>),
     /// Give it back at this time. The keys pressed meanwhile are held, and go to that same
-    /// surface once it has the keyboard again, in their order.
-    Away(Instant, KeyboardFocusTarget, Vec<(Keycode, KeyState, InputTime)>),
+    /// surface once it has the keyboard again, in their order. With no target it is to be with nobody.
+    Away(
+        Instant,
+        Option<KeyboardFocusTarget>,
+        Vec<(Keycode, KeyState, InputTime)>,
+    ),
 }
 
 /// How long after the lock screen or the login screen is up the nudge comes: its toolkit has
 /// connected to the accessibility bus by then.
 const NUDGE_AFTER: Duration = Duration::from_millis(2500);
+/// At the least: the reader's timer looks at it every 200 ms, so the gap may last some 600 ms.
 const NUDGE_AWAY: Duration = Duration::from_millis(400);
 /// How long after a window opens its nudge comes: a window's toolkit is activated before it has
 /// told the accessibility bus of itself (seen in Orca's log as an activation of an object that
@@ -44,6 +49,16 @@ impl State {
         if let Some(reader) = &mut self.screen_reader {
             reader.set_wanted(wanted, Instant::now(), farewell);
         }
+        if !wanted {
+            self.reader_keys.release();
+        }
+        self.tell_keys_the_reader();
+    }
+
+    /// Which process may ask for the keys now: the reader's, while it runs.
+    fn tell_keys_the_reader(&mut self) {
+        let reader = self.screen_reader.as_ref().and_then(|reader| reader.pid());
+        self.reader_keys.set_reader(reader);
     }
 
     /// The shortcut: flips the setting where the screen reads it (the user's `appearance.toml`,
@@ -120,20 +135,45 @@ impl State {
         }
     }
 
+    /// What has the keyboard; while the nudge has it away and nobody took it, what it was taken
+    /// from. Whoever decides where the keyboard goes next asks this, so that the gap changes nothing.
+    pub(crate) fn keyboard_focus(&self) -> Option<KeyboardFocusTarget> {
+        let away = || match &self.screen_reader_nudge {
+            Some(Nudge::Away(_, target, _)) => target.clone(),
+            _ => None,
+        };
+        self.keyboard().current_focus().or_else(away)
+    }
+
+    /// The keyboard was taken from everybody in the session: one the nudge has away goes back to
+    /// nobody.
+    pub(crate) fn keyboard_taken_during_nudge(&mut self) {
+        if let Some(Nudge::Away(_, target, _)) = &mut self.screen_reader_nudge {
+            *target = None;
+        }
+    }
+
     /// `target` has the keyboard again, and gets the keys held for it; nobody else does. Where
     /// someone else has the keyboard meanwhile (a window that came up on the login screen), it
-    /// stays with them and the held keys are dropped.
-    fn return_keyboard_to(&mut self, target: KeyboardFocusTarget, held: Vec<(Keycode, KeyState, InputTime)>) {
-        if !target.alive() {
-            return;
-        }
+    /// stays with them and the held presses are dropped. The releases never are: a key down since
+    /// before the gap would stay down for good, and the reader's own would keep every key.
+    fn return_keyboard_to(
+        &mut self,
+        target: Option<KeyboardFocusTarget>,
+        mut held: Vec<(Keycode, KeyState, InputTime)>,
+    ) {
         let keyboard = self.keyboard();
         // decided from the focus as it is now, before giving it back
-        match keyboard.current_focus() {
-            None => keyboard.set_focus(self, Some(target), SERIAL_COUNTER.next_serial()),
-            Some(focus) if focus == target => {}
-            Some(_) => return,
+        match (keyboard.current_focus(), target) {
+            // it is to be with nobody by now
+            (None, None) => {}
+            (None, Some(target)) if target.alive() => {
+                keyboard.set_focus(self, Some(target), SERIAL_COUNTER.next_serial());
+            }
+            (Some(focus), Some(target)) if focus == target && target.alive() => {}
+            _ => held.retain(|(_, state, _)| *state == KeyState::Released),
         }
+        // the release of a press dropped here goes nowhere: the seat never knew that key as held
         for (keycode, state, time) in held {
             self.key(keycode, state, time);
         }
@@ -144,6 +184,14 @@ impl State {
     pub(crate) fn keyboard_given_during_nudge(&mut self) {
         if matches!(self.screen_reader_nudge, Some(Nudge::Away(..))) {
             self.end_nudge();
+        }
+    }
+
+    /// After each dispatch, before the apps are told: somebody took the keyboard in the gap, so it
+    /// is over now, and the modifiers let go in it are up at once for who has it.
+    pub(crate) fn end_nudge_if_given(&mut self) {
+        if self.keyboard().current_focus().is_some() {
+            self.keyboard_given_during_nudge();
         }
     }
 
@@ -176,7 +224,9 @@ impl State {
 
     /// Runs the reader's timer: starts, ends and restarts it, and does the nudge when due.
     pub fn poll_screen_reader(&mut self, now: Instant) {
-        let started = self.screen_reader.as_mut().is_some_and(|reader| reader.poll(now));
+        let held = self.reader_keys.hold_start(now);
+        let started = !held && self.screen_reader.as_mut().is_some_and(|reader| reader.poll(now));
+        self.tell_keys_the_reader();
         if started && (self.login_mode || self.is_locked() && self.lock.confirmed) {
             // the reader was just turned on (or came back): the screen is to be announced, even
             // if the user typed before. Keys pressed in the gap are held, so this costs none.
@@ -192,7 +242,8 @@ impl State {
                     let keyboard = self.keyboard();
                     if let Some(target) = keyboard.current_focus().filter(|focus| only.as_ref().is_none_or(|w| w == focus)) {
                         keyboard.set_focus(self, None, SERIAL_COUNTER.next_serial());
-                        self.screen_reader_nudge = Some(Nudge::Away(now + NUDGE_AWAY, target, Vec::new()));
+                        self.screen_reader_nudge =
+                            Some(Nudge::Away(now + NUDGE_AWAY, Some(target), Vec::new()));
                     }
                 }
             }

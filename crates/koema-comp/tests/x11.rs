@@ -68,6 +68,55 @@ fn an_x11_app_opens_as_a_window_with_its_title_and_class_and_gets_the_focus() {
     });
 }
 
+/// An X11 window has the keyboard at once, and the layout shows it once the Wayland ones have drawn
+/// their new sizes: till then the one used before keeps the border of the focus.
+#[test]
+fn the_window_used_before_keeps_its_focused_border_till_the_layout_shows_the_x11_one() {
+    const KEY_T: smithay::input::keyboard::Keycode = smithay::input::keyboard::Keycode::new(20 + 8);
+    const ACTIVE: [u8; 4] = [0x42, 0xa5, 0xf5, 255];
+    let mut koema_comp = XHeadless::new();
+    let mut a = koema_comp.open_decorated_app(300, 200, None);
+    let mut b = koema_comp.open_decorated_app(300, 200, None);
+    koema_comp.chord(&[KEY_LEFTALT, KEY_T]);
+    for app in [&mut a, &mut b] {
+        koema_comp.roundtrip(&mut app.client);
+        koema_comp.redraw_at_configured_size(app);
+    }
+    // the wait's 300 ms never pass here
+    koema_comp.state.clock = koema_comp::animation::Clock::Fixed(std::time::Duration::from_secs(5));
+    let app = koema_comp.open_x11_app("C", false);
+    let x11 = koema_comp.x11_window(&app);
+    assert_eq!(koema_comp.state.focused_window(), x11);
+    let border = |koema_comp: &mut XHeadless| -> [u8; 4] {
+        let image = render(koema_comp, &mut BackgroundEffects::default(), &mut software_renderer());
+        // of b, the main one, with a margin of 8 and a border of 2
+        let at = ((360 * OUTPUT_SIZE.0 + 9) * 4) as usize;
+        image[at..at + 4].try_into().unwrap()
+    };
+    assert_eq!(border(&mut koema_comp), ACTIVE, "as before");
+
+    koema_comp.state.clock = koema_comp::animation::Clock::Fixed(std::time::Duration::from_secs(6));
+    koema_comp.dispatch();
+    assert_ne!(border(&mut koema_comp), ACTIVE, "the new arrangement shows");
+}
+
+/// The X11 window has the newer number as it is mapped: a Wayland one made before it, which draws
+/// after, does not take the keyboard back.
+#[test]
+fn a_wayland_window_that_draws_late_opens_behind_an_x11_one_mapped_meanwhile() {
+    let mut koema_comp = XHeadless::new();
+    let client = koema_comp.connect();
+    let mut late = koema_comp.open_undrawn_on(client, |_, _, _| {});
+    let app = koema_comp.open_x11_app("Janela X11", false);
+    let x11 = koema_comp.x11_window(&app);
+    assert_eq!(koema_comp.state.focused_window(), x11);
+
+    koema_comp.redraw(&mut late, 300, 200);
+
+    assert_eq!(koema_comp.state.focused_window(), x11);
+    assert!(koema_comp.window(&late).asks_attention());
+}
+
 #[test]
 fn an_x11_window_is_drawn_like_the_others() {
     let mut koema_comp = XHeadless::new();
@@ -172,6 +221,43 @@ fn xwayland_starts_again_when_it_crashes_and_koema_comp_goes_on() {
     assert_eq!(koema_comp.stacking(), vec![koema_comp.window(&wayland)]);
     koema_comp.pump_until("XWayland to start again", |k| k.state.xwm.is_some());
     let _app = koema_comp.open_x11_app("De novo", false);
+}
+
+/// XWayland ends with windows of its minimised, by "mostrar a área de trabalho" and by hand:
+/// they are forgotten, as ones that close, and asked again the command brings back the others.
+#[test]
+fn x11_windows_minimised_when_xwayland_falls_are_forgotten() {
+    let mut koema_comp = XHeadless::new();
+    let output = koema_comp.output.clone();
+    let away = koema_comp.open_x11_app("Longe", false);
+    let away = koema_comp.x11_window(&away).unwrap();
+    koema_comp.state.minimize_window(&away);
+    // Ctrl+Alt+D, a new Área: the rest happens there, and that one stays hidden
+    let new_area = [56, 29, 32].map(|code: u32| smithay::input::keyboard::Keycode::new(code + 8));
+    koema_comp.chord(&new_area);
+    assert_eq!(workspaces(&koema_comp, &output).0, 2);
+    let by_hand = koema_comp.open_x11_app("À mão", false);
+    let by_hand = koema_comp.x11_window(&by_hand).unwrap();
+    koema_comp.state.minimize_window(&by_hand);
+    let wayland = koema_comp.open_app(100, 100);
+    let wayland = koema_comp.window(&wayland);
+    let app = koema_comp.open_x11_app("X11", false);
+    let x11 = koema_comp.x11_window(&app).unwrap();
+    let surface = x11.wl_surface().unwrap().into_owned();
+    let xwayland = koema_comp.state.display_handle.get_client(surface.id()).unwrap();
+    koema_comp.state.show_desktop(&output);
+    assert!(koema_comp.state.is_minimized(&x11) && koema_comp.state.is_minimized(&wayland));
+
+    let pidfd = xwayland.get_data::<XWaylandClientData>().unwrap().pidfd().unwrap();
+    pidfd_send_signal(pidfd, Signal::KILL).unwrap();
+    koema_comp.pump_until("Koema Comp to see XWayland gone", |k| k.state.xwm.is_none());
+    assert!(!koema_comp.state.is_minimized(&away), "the one of another Área");
+    assert!(!koema_comp.state.is_minimized(&by_hand), "the one minimised by hand");
+    assert!(!koema_comp.state.is_minimized(&x11), "the one the command minimised");
+
+    assert!(koema_comp.state.desktop_is_shown(&output));
+    koema_comp.state.show_desktop(&output);
+    assert_eq!(koema_comp.stacking(), [wayland]);
 }
 
 #[test]

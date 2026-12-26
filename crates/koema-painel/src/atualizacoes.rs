@@ -47,6 +47,11 @@ pub fn live_text() -> String {
     gettext("Na sessão ao vivo não há o que atualizar; instale o KoemaOS primeiro.")
 }
 
+/// Why the system was not updated when PackageKit did not take the work.
+pub fn not_started_text() -> String {
+    gettext("o serviço de atualizações não começou o trabalho")
+}
+
 // What the page adds for the Fontes of the Loja besides the system: one small model
 // for what the three have in common, and one for what each of Flatpak and the AppImages shows.
 // Nothing here touches a file, the network or a window: the view asks the libraries and hands the
@@ -109,7 +114,7 @@ impl Sequence {
     }
 
     /// The Fonte whose turn it is, now running; `None` while one runs and when none is left.
-    pub fn next(&mut self) -> Option<Fonte> {
+    pub fn start_next(&mut self) -> Option<Fonte> {
         if self.steps.iter().any(|(_, step)| *step == Step::Running) {
             return None;
         }

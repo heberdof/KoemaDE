@@ -33,3 +33,9 @@ allow = [
     "Zlib",
 ]
 unused-allowed-license = "allow"
+
+# Onda's video on GTK. The MPL asks for the source of its own files, which the packages say where to find, and lets
+# the whole be GPL-3. Owner's yes, 2026-12-24, for this library alone.
+[[licenses.exceptions]]
+crate = "gst-plugin-gtk4"
+allow = ["MPL-2.0"]

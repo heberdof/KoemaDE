@@ -23,7 +23,7 @@ pub(super) fn write_png(file: &Path, width: u32, height: u32) {
     stream.finish().unwrap();
 }
 
-fn thumbs<'a>(page: &'a seen::Screen) -> Vec<&'a str> {
+fn thumbs(page: &seen::Screen) -> Vec<&str> {
     page.names("image")
         .into_iter()
         .filter(|name| name.starts_with("Miniatura do fundo"))

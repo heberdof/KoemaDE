@@ -9,18 +9,21 @@ mod xkb;
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     path::PathBuf,
     rc::{Rc, Weak},
+    time::Duration,
 };
 
 mod shortcuts;
 mod tiling;
 
 use gettextrs::gettext;
-use gtk4::{self as gtk, gdk, gdk_pixbuf::{InterpType, Pixbuf}, gio, glib, prelude::*};
+use gtk4::{self as gtk, gdk, gdk_pixbuf::{InterpType, Pixbuf}, gio, glib, glib::gobject_ffi, glib::translate::IntoGlib, prelude::*};
 use koema_config::{
+    FileError,
     appearance::{Accessibility, Appearance, ColorScheme, Motion},
-    koema_comp::{KoemaComp, LAYOUTS},
+    koema_comp::{KoemaComp, LAYOUTS, RuleDraft},
     shell::Clock,
     toml_edit::{Array, Item, value},
 };
@@ -39,6 +42,8 @@ use koema_shell::{
 
 pub(crate) use crate::layout::icon;
 use crate::layout::{self, Clamp, Group};
+use crate::network_view::{note, note_refused};
+use crate::saving::{asking, not_written};
 use crate::opening;
 
 /// Narrower than this, the sidebar keeps only its icons. Not less than the narrowest the window
@@ -88,9 +93,118 @@ pub struct Painel {
     /// Set while the widgets are given the files' values, which their handlers must not write.
     updating: Cell<bool>,
     reload_pending: Cell<bool>,
+    /// Why the last save of a line, by its page's and its own place, was refused: said there until the
+    /// line is changed again, or the file has another value there.
+    refused: RefCell<HashMap<(usize, usize), Refusal>>,
+    /// The rules edited and not saved yet, or refused: the place of each, what it is now, and the one it
+    /// was made from.
+    edited_rules: RefCell<Vec<(usize, RuleDraft, RuleDraft)>>,
+    /// What shows each window of a rule refused while the user was in another program.
+    waiting: RefCell<Vec<Box<dyn FnOnce()>>>,
+    /// How many changes of the page of the rules the disk has not answered about.
+    unsaved_rules: Cell<usize>,
+    /// Asked to close meanwhile: what closes it at the end of [`CLOSING`].
+    closing: RefCell<Option<glib::SourceId>>,
     unanswered: koema_painel::query::Unanswered,
     monitors: RefCell<Vec<gio::FileMonitor>>,
 }
+
+thread_local! {
+    /// The Painel there is.
+    static OPEN: RefCell<Weak<Painel>> = RefCell::default();
+}
+
+/// The files on the screen again, of the Painel there is.
+pub fn read_again() {
+    if let Some(painel) = OPEN.with_borrow(Weak::upgrade) {
+        painel.reload();
+    }
+}
+
+/// Why a line's last save was refused.
+struct Refusal {
+    reason: String,
+    /// Whether the screen reader has said it.
+    said: bool,
+    /// What the file has there since: the control, the value and what is wrong with it.
+    left: Option<(Control, String, Option<String>)>,
+}
+
+impl Refusal {
+    /// Whether the file still has what the refusal left, as `setting` shows it.
+    fn stands(&mut self, setting: &Setting) -> bool {
+        let now = (
+            setting.control.clone(),
+            setting.value.to_string(),
+            setting.error.clone(),
+        );
+        *self.left.get_or_insert_with(|| now.clone()) == now
+    }
+}
+
+/// Whether the user is at a window of the Painel.
+fn in_use() -> bool {
+    let active = |window: &gtk::Widget| {
+        (window.downcast_ref::<gtk::Window>()).is_some_and(|window| window.is_active())
+    };
+    gtk::Window::list_toplevels().iter().any(active)
+}
+
+/// The user is using the Painel there is: a close that waits for the disk is off. For the controls that
+/// know a change is the user's and [`watch_controls`] does not.
+pub fn used() {
+    if let Some(painel) = OPEN.with_borrow(Weak::upgrade) {
+        painel.used();
+    }
+}
+
+/// Calls [`used`] for whoever presses no key and no button of the mouse: a screen reader, which activates a
+/// control, and an input method, which changes the text being typed. Once in the process, for every page of
+/// any Painel, its controls made later included.
+fn watch_controls() {
+    /// # Safety
+    /// GObject calls it with the emission's values, the first the object.
+    unsafe extern "C" fn seen(
+        _: *mut gobject_ffi::GSignalInvocationHint,
+        _: std::ffi::c_uint,
+        values: *const gobject_ffi::GValue,
+        _: glib::ffi::gpointer,
+    ) -> glib::ffi::gboolean {
+        // SAFETY: see above
+        let value = unsafe { &*values.cast::<glib::Value>() };
+        // a text the page itself puts in a field is not the user's
+        let typed = |widget: gtk::Widget| !widget.is::<gtk::Editable>() || widget.has_focus();
+        if value.get::<gtk::Widget>().is_ok_and(typed) {
+            used();
+        }
+        glib::ffi::GTRUE // called again the next time
+    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // GTK offers a screen reader no action on a check box or a list to choose from: those take a key
+        for (kind, signal) in [
+            (gtk::Button::static_type(), c"clicked"),
+            (gtk::Switch::static_type(), c"activate"),
+            (gtk::ListBoxRow::static_type(), c"activate"),
+            (gtk::Editable::static_type(), c"changed"),
+        ] {
+            // SAFETY: the signals are GTK's own, looked up once their types are initialised, and are
+            // emitted in the thread of GTK
+            unsafe {
+                match kind.is_a(glib::Type::INTERFACE) {
+                    true => gobject_ffi::g_type_default_interface_ref(kind.into_glib()),
+                    false => gobject_ffi::g_type_class_ref(kind.into_glib()).cast(),
+                };
+                let signal = gobject_ffi::g_signal_lookup(signal.as_ptr(), kind.into_glib());
+                gobject_ffi::g_signal_add_emission_hook(signal, 0, Some(seen), std::ptr::null_mut(), None);
+            }
+        }
+    });
+}
+
+/// How long a Painel asked to close waits for the disk to answer about the rules. A save takes some
+/// milliseconds, and seconds on a slow network disk; one that is gone may never answer.
+const CLOSING: Duration = Duration::from_secs(10);
 
 impl Painel {
     pub fn open(app: &gtk::Application, dir: PathBuf, system_bus: Option<gio::DBusConnection>) {
@@ -157,6 +271,11 @@ impl Painel {
             narrow: Cell::new(false),
             updating: Cell::new(false),
             reload_pending: Cell::new(false),
+            refused: RefCell::default(),
+            edited_rules: RefCell::default(),
+            waiting: RefCell::default(),
+            unsaved_rules: Cell::new(0),
+            closing: RefCell::default(),
             unanswered: Default::default(),
             monitors: RefCell::default(),
         });
@@ -172,15 +291,148 @@ impl Painel {
             }
         ));
         app.add_action(&show);
+        OPEN.set(Rc::downgrade(&painel));
+        // before the pages', which take the window as closing
+        let weak = Rc::downgrade(&painel);
+        painel.window.connect_close_request(move |_| {
+            match weak.upgrade().is_some_and(|painel| painel.stays_open()) {
+                true => glib::Propagation::Stop,
+                false => glib::Propagation::Proceed,
+            }
+        });
+        // used again, or opened again from the menu: it no longer closes by itself
+        let keys = gtk::EventControllerKey::new();
+        let click = gtk::GestureClick::builder().button(0).build();
+        keys.connect_key_pressed(glib::clone!(
+            #[weak]
+            painel,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |keys, _, _, _| {
+                // a modifier alone may be on the way to another program
+                let event = keys.current_event().and_then(|event| event.downcast::<gdk::KeyEvent>().ok());
+                if !event.is_some_and(|event| event.is_modifier()) {
+                    painel.used();
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+        click.connect_pressed(glib::clone!(
+            #[weak]
+            painel,
+            move |_, _, _, _| painel.used()
+        ));
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        painel.window.add_controller(keys);
+        painel.window.add_controller(click);
+        app.connect_activate(glib::clone!(
+            #[weak]
+            painel,
+            move |_| painel.used()
+        ));
+        watch_controls();
         painel.build();
         painel.reload();
         painel.watch();
         painel.size_window();
         painel.window.present();
+        // back at the Painel, or at a window it opened, which has the keyboard in its place
+        let weak = Rc::downgrade(&painel);
+        let back = move |window: &gtk::Window| {
+            if let (true, Some(painel)) = (window.is_active(), weak.upgrade()) {
+                painel.show_waiting();
+            }
+        };
+        painel.window.connect_is_active_notify(glib::clone!(
+            #[strong]
+            back,
+            move |window| back(window.upcast_ref())
+        ));
+        gtk::Window::toplevels().connect_items_changed(move |windows, at, _, added| {
+            for window in (at..at + added).filter_map(|at| windows.item(at).and_downcast::<gtk::Window>()) {
+                window.connect_is_active_notify(back.clone());
+            }
+        });
         // the Painel lives as long as its window; its handlers hold it weakly
         painel.window.clone().connect_destroy(move |_| {
             let _ = &painel;
         });
+    }
+
+    /// Runs `show` once the user is at the Painel, now or when they are back. Until then the Painel asks
+    /// for attention. With nothing pressed since its last click, Koema Comp gives it the keyboard instead,
+    /// and that is being back.
+    fn when_in_use(&self, show: impl FnOnce() + 'static) {
+        if in_use() {
+            return show();
+        }
+        self.waiting.borrow_mut().push(Box::new(show));
+        self.window.present();
+    }
+
+    /// The user is using it again: a close that waits for the disk is off.
+    fn used(&self) {
+        if let Some(late) = self.closing.take() {
+            late.remove();
+        }
+    }
+
+    /// Whether the Painel, asked to close, does not yet, for no change of the rules to be lost unseen: a
+    /// refused one that waits shows instead, and one the disk has not answered about is waited for.
+    fn stays_open(self: &Rc<Self>) -> bool {
+        if self.show_waiting() {
+            return true;
+        }
+        if self.unsaved_rules.get() == 0 {
+            return false;
+        }
+        if self.closing.borrow().is_none() {
+            let weak = Rc::downgrade(self);
+            let late = glib::timeout_add_local_once(CLOSING, move || {
+                let Some(painel) = weak.upgrade() else { return };
+                painel.closing.take();
+                // no more waited for; counted again if it stays open
+                let unsaved = painel.unsaved_rules.take();
+                painel.close_if_alone();
+                painel.unsaved_rules.set(unsaved);
+            });
+            self.closing.replace(Some(late));
+        }
+        true
+    }
+
+    /// The disk answered about a change of the rules: a Painel asked to close does once there is no other,
+    /// and stays when it was refused, asking for attention if the user went elsewhere.
+    fn rule_answered(self: &Rc<Self>, saved: bool) {
+        self.unsaved_rules.set(self.unsaved_rules.get().saturating_sub(1));
+        if saved && self.unsaved_rules.get() > 0 {
+            return;
+        }
+        if let Some(late) = self.closing.take() {
+            late.remove();
+            match saved {
+                true => self.close_if_alone(),
+                false if !in_use() => self.window.present(),
+                false => {}
+            }
+        }
+    }
+
+    /// Closes the Painel, unless the user opened a window of it meanwhile, which goes with it.
+    fn close_if_alone(&self) {
+        let other = |window: &gtk::Widget| window.is_visible() && window != self.window.upcast_ref::<gtk::Widget>();
+        if !gtk::Window::list_toplevels().iter().any(other) {
+            self.window.close();
+        }
+    }
+
+    /// Shows what waited for the user; whether anything did.
+    fn show_waiting(&self) -> bool {
+        let waiting = self.waiting.take();
+        let any = !waiting.is_empty();
+        waiting.into_iter().for_each(|show| show());
+        any
     }
 
     fn build(self: &Rc<Self>) {
@@ -407,7 +659,8 @@ impl Painel {
         // typed elsewhere, through the key capture: Enter goes to what it found too. At each key,
         // not after the search's delay, so an Enter typed at once never reaches another widget
         self.search.connect_changed(|search| {
-            if !search.text().is_empty() && !search.has_focus() {
+            let within = search.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN);
+            if !search.text().is_empty() && !within {
                 search.grab_focus();
                 // the text kept, not selected for the next key to replace
                 search.set_position(-1);
@@ -594,6 +847,7 @@ impl Painel {
     /// Shows the page of the sidebar's `row`. A page chosen ends the search, which would come
     /// back at the next reload.
     fn choose_page(&self, row: &gtk::ListBoxRow) {
+        self.used();
         let id = self.pages.borrow()[row.index() as usize].id;
         self.before_search.set(None);
         self.stack.set_visible_child_name(id);
@@ -669,11 +923,18 @@ impl Painel {
         });
         let pages = koema_painel::pages_with(&self.dir, running);
         self.updating.set(true);
-        for (rows, page) in self.rows.borrow().iter().zip(&pages) {
-            for (row, setting) in rows.iter().zip(&page.settings) {
-                row.update(setting);
+        let mut refused = self.refused.borrow_mut();
+        refused.retain(|(p, s), refusal| {
+            (pages.get(*p).and_then(|page| page.settings.get(*s))).is_some_and(|setting| refusal.stands(setting))
+        });
+        for (p, (rows, page)) in self.rows.borrow().iter().zip(&pages).enumerate() {
+            for (s, (row, setting)) in rows.iter().zip(&page.settings).enumerate() {
+                let refusal = (refused.get_mut(&(p, s)))
+                    .map(|refusal| (&refusal.reason, std::mem::replace(&mut refusal.said, true)));
+                row.update(setting, refusal);
             }
         }
+        drop(refused);
         for (bar, page) in self.previews.borrow().iter().zip(&pages) {
             if let (Some(bar), Some(preview)) = (bar, &page.preview) {
                 bar.show(preview);
@@ -770,24 +1031,69 @@ impl Painel {
         *self.monitors.borrow_mut() = monitors;
     }
 
+    /// Makes a change asked in the line at `place`, which says why if it is refused, now or later.
+    fn saving(
+        self: &Rc<Self>,
+        place: Option<(usize, usize)>,
+        make: impl FnOnce() -> Result<(), FileError>,
+    ) -> Result<(), FileError> {
+        let weak = Rc::downgrade(self);
+        let refused = move |answer: Result<(), &FileError>| {
+            if let (Some(painel), Some(place), Err(error)) = (weak.upgrade(), place, answer) {
+                let refusal = Refusal {
+                    reason: error.reason.clone(),
+                    said: false,
+                    left: None,
+                };
+                painel.refused.borrow_mut().insert(place, refusal);
+            }
+        };
+        if let Some(place) = &place {
+            self.refused.borrow_mut().remove(place);
+        }
+        // a change of the page of the rules holds the close, as one made in a rule's window
+        let rules = self.place_of(|setting| matches!(setting.control, Control::Rules(_)));
+        let holds = place.is_some() && place.map(|(page, _)| page) == rules.map(|(page, _)| page);
+        let (weak, answered) = (Rc::downgrade(self), refused.clone());
+        let (result, waits) = asking(make, move |answer| {
+            if let Some(painel) = weak.upgrade().filter(|_| holds) {
+                painel.rule_answered(answer.is_ok());
+            }
+            answered(answer);
+        });
+        if holds && waits {
+            self.unsaved_rules.set(self.unsaved_rules.get() + 1);
+        }
+        if result.is_err() {
+            refused(result.as_ref().copied());
+        }
+        result
+    }
+
+    /// Where the line of the first option that `is` one is.
+    fn place_of(&self, is: impl Fn(&Setting) -> bool) -> Option<(usize, usize)> {
+        let pages = self.pages.borrow();
+        (pages.iter().enumerate()).find_map(|(p, page)| Some((p, page.settings.iter().position(&is)?)))
+    }
+
     /// Writes an option's new value, or takes its key out with `None`, and shows the files as
     /// they are then.
     fn write(self: &Rc<Self>, page: usize, setting: usize, value: Option<Item>) {
         if self.updating.get() {
             return;
         }
-        let result = change(&self.dir, &self.pages.borrow()[page].settings[setting], value);
-        if let Err(error) = result {
-            // shortcut: only logged; the reload below puts the control back, and an error in
-            // the file dims it. A message on the card, if a write ever fails otherwise.
-            eprintln!(
-                "{} {error}",
-                gettext("Painel de Configurações: a opção não foi gravada:")
-            );
+        let place = Some((page, setting));
+        let setting = self.pages.borrow()[page].settings[setting].clone();
+        if let Err(error) = self.saving(place, || change(&self.dir, &setting, value)) {
+            not_written(&error);
+            // not from inside the control's own signal: a switch would end on the value it was turned to
+            let painel = self.clone();
+            glib::idle_add_local_once(move || painel.reload());
+            return;
         }
-        // shortcut: the file monitor reads the files again once the save settles, which shows
-        // the same; the controls keep the keyboard through it (they are made again only when
-        // what they show changes). Skip that reload by comparing the files if it is ever slow.
+        // shortcut: the file monitor reads the files again once the save settles, which shows the
+        // same; the controls keep the keyboard through it (they are made again only when what they
+        // show changes). Skip that reload by comparing the files if it is ever slow.
         self.reload();
     }
 
@@ -1288,7 +1594,8 @@ impl Row {
         }
     }
 
-    fn update(&self, model: &Setting) {
+    /// Shows `model`, and why its last save was refused, with whether that was said already.
+    fn update(&self, model: &Setting, refused: Option<(&String, bool)>) {
         // the card of a key the page keeps only for the files that have it: the card's own
         // visibility is what the card's place in the group and the search follow; only a change of
         // the model's is acted on, for a page that shows and hides a card of its own
@@ -1307,15 +1614,19 @@ impl Row {
             Some(_) => self.root.add_css_class("dimmed"),
             None => self.root.remove_css_class("dimmed"),
         }
-        // why it is dimmed, in place of what the option is, or else why the file's value is not the
-        // one shown, under it
-        let why = dimmed.map(|dimmed| dimmed.why.clone()).or_else(|| {
+        // why it is dimmed, in place of what the option is, or else, under it, why what was chosen was
+        // not saved or why the file's value is not the one shown
+        let why = dimmed.map(|dimmed| dimmed.why.clone()).or(refused.map(|(reason, _)| reason.clone())).or_else(|| {
             (model.error.as_ref()).map(|error| format!("{} {error}", gettext("O valor no arquivo não vale:")))
         });
         self.description
             .set_visible(dimmed.is_none() && !model.description.is_empty());
-        self.why.set_visible(why.is_some());
-        self.why.set_label(why.as_deref().unwrap_or_default());
+        note(&self.why, why.as_deref());
+        if let Some((reason, false)) = refused
+            && why.as_ref() == Some(reason)
+        {
+            note_refused(&self.why, reason);
+        }
         let lead = dimmed.and_then(|dimmed| dimmed.leads_to.clone());
         self.lead.set_visible(lead.is_some());
         if let Some(lead) = &lead {
@@ -2129,9 +2440,11 @@ fn slider(
     scale.connect_value_changed(move |scale| {
         said(scale);
         // the files' value being shown, which is never written back
-        if weak.upgrade().is_none_or(|painel| painel.updating.get()) {
+        let Some(painel) = weak.upgrade().filter(|painel| !painel.updating.get()) else {
             return;
-        }
+        };
+        // now, and not at the save, which comes later
+        painel.used();
         if let Some(source) = pending.take() {
             source.remove();
         }

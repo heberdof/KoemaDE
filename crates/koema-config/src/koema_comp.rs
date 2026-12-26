@@ -395,7 +395,8 @@ pub struct WrittenRule {
 pub enum RuleChange {
     /// A new one, the last.
     Add(RuleDraft),
-    Replace(usize, RuleDraft),
+    /// The rule there, as it was read, by the second; it may have another place by then.
+    Replace(usize, RuleDraft, RuleDraft),
     Remove(usize),
     /// The two change places.
     Swap(usize, usize),
@@ -489,15 +490,16 @@ pub fn written_rules(document: &DocumentMut) -> Option<Vec<WrittenRule>> {
 /// file that is not TOML or whose `rules` is not a list of `[[tiling.rules]]`: the reason is
 /// given instead.
 pub fn change_rules(file: &Path, change: RuleChange) -> Result<(), FileError> {
-    let error = |reason: String| FileError {
-        file: file.to_owned(),
+    let of = file.to_owned();
+    let error = move |reason: String| FileError {
+        file: of.clone(),
         line: None,
         reason,
     };
-    if let RuleChange::Add(draft) | RuleChange::Replace(_, draft) = &change {
-        draft.check().map_err(error)?;
+    if let RuleChange::Add(draft) | RuleChange::Replace(_, _, draft) = &change {
+        draft.check().map_err(&error)?;
     }
-    crate::edit(file, |document| {
+    crate::edit(file, move |document| {
         // comments a rule taken out leaves behind, with no rule after it to stay above
         let mut orphan = None;
         let not_a_list = || error(gettext("precisa ser uma lista de [[tiling.rules]]"));
@@ -522,14 +524,21 @@ pub fn change_rules(file: &Path, change: RuleChange) -> Result<(), FileError> {
             .as_array_of_tables_mut()
             .ok_or_else(not_a_list)?;
         let no_such = || error(gettext("a regra não está mais no arquivo"));
-        match change {
+        match &change {
             RuleChange::Add(draft) => {
                 let mut table = Table::new();
                 draft.put_in(&mut table);
                 rules.push(table);
             }
-            RuleChange::Replace(index, draft) => draft.put_in(rules.get_mut(index).ok_or_else(no_such)?),
-            RuleChange::Remove(index) => {
+            RuleChange::Replace(index, old, draft) => {
+                let is_it = |table: Option<&Table>| table.is_some_and(|table| RuleDraft::read(table) == *old);
+                let now = Some(*index)
+                    .filter(|index| is_it(rules.get(*index)))
+                    .or_else(|| rules.iter().position(|table| is_it(Some(table))));
+                let table = now.and_then(|now| rules.get_mut(now));
+                draft.put_in(table.ok_or_else(no_such)?);
+            }
+            &RuleChange::Remove(index) => {
                 let gone = rules.get(index).ok_or_else(no_such)?;
                 // the comment right above it goes out with it; one before that, a blank line
                 // apart (the file's first lines, when it is the first table), is not its own
@@ -549,7 +558,7 @@ pub fn change_rules(file: &Path, change: RuleChange) -> Result<(), FileError> {
                     }
                 }
             }
-            RuleChange::Swap(a, b) => {
+            &RuleChange::Swap(a, b) => {
                 let (first, second) = (rules.get(a).cloned(), rules.get(b).cloned());
                 let (Some(mut first), Some(mut second)) = (first, second) else {
                     return Err(no_such());

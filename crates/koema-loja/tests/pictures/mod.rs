@@ -275,7 +275,7 @@ fn installing_states(koema_comp: &mut KoemaComp, loja: &mut Loja, world: &World,
     koema_comp.until(loja, &world.seen, "Remover", |s| s.find("button", "Remover").is_some() && s.find("button", "Abrir").is_some());
     all(koema_comp, loja, camera, "pagina-instalado");
     // removing: what goes along is said
-    fake.script.lock().unwrap().plans.insert(format!("compilador-facil;5.1-1;x86_64;installed:extra"), vec![
+    fake.script.lock().unwrap().plans.insert("compilador-facil;5.1-1;x86_64;installed:extra".to_string(), vec![
         (13, "libcompilador;5.1-1;x86_64;installed:extra".to_owned()),
         (13, "ferramentas-de-c;2.0-1;x86_64;installed:extra".to_owned()),
     ]);
@@ -571,7 +571,7 @@ fn pictures_of_abrir_that_did_not_open_and_what_comes_along() {
     // 1. Abrir of a Flatpak whose runtime is missing
     let (mut koema_comp, mut loja, world) = open("foto-273-abrir", &setup());
     let script = world.runtime_dir.join("bin/abrir-falha");
-    executable_file::write_executable(&script, "#!/bin/sh\necho 'error: runtime/org.freedesktop.Platform/x86_64/24.08 not installed' >&2\nexit 1\n".to_owned());
+    executable_file::write_executable(&script, "#!/bin/sh\necho 'error: runtime/org.freedesktop.Platform/x86_64/24.08 not installed' >&2\nexit 1\n");
     let entry = format!("[Desktop Entry]\nType=Application\nName=Chama\nExec={}\n", script.display());
     std::fs::write(world.flat.join("exports/share/applications/org.lagoa.Chama.desktop"), entry).unwrap();
     let page = open_chama_page(&mut koema_comp, &mut loja, &world);
@@ -608,5 +608,71 @@ fn pictures_of_abrir_that_did_not_open_and_what_comes_along() {
     for (name, shell, appearance) in looks {
         look(&mut koema_comp, &mut loja, &world, shell, appearance);
         shoot(&mut koema_comp, &mut loja, &mut camera, &format!("273-vem-junto-{name}"));
+    }
+}
+
+/// A request that waits for the updates of the system, before and during a suspension of them, in the
+/// three languages: `suspensao-loja-<state>-<language>-<look>`.
+#[test]
+#[ignore = "pictures"]
+fn pictures_of_a_suspension() {
+    let mut camera = camera();
+    for (language, install, open_updates, suspended) in [
+        ("pt", "Instalar", "Abrir Atualizações", "As atualizações do sistema estão suspensas"),
+        ("en", "Install", "Open Updates", "System updates are suspended"),
+        ("es", "Instalar", "Abrir Actualizaciones", "Las actualizaciones del sistema están suspendidas"),
+    ] {
+        let setup = Setup {
+            locale: if language == "pt" { Setup::default().locale } else { "en_US.UTF-8" },
+            language: (language != "pt").then_some(language),
+            ..Setup::default()
+        };
+        let (mut koema_comp, mut loja, world) = open(&format!("foto-suspensao-{language}"), &setup);
+        world.packagekit.as_ref().unwrap().script.lock().unwrap().updates =
+            (1..=3).map(|n| private_packagekit::Package::new(&format!("pacote-{n}"), "2", Some(1_000_000))).collect();
+        search_and_open(&mut koema_comp, &mut loja, "compilador");
+        koema_comp.type_key(&mut loja, DOWN);
+        koema_comp.type_key(&mut loja, ENTER);
+        let page = koema_comp.until(&mut loja, &world.seen, "Instalar", |s| s.find("button", install).is_some_and(|b| b.sensitive));
+        world.seen.click(page.find("button", install).unwrap());
+        koema_comp.until(&mut loja, &world.seen, "the invitation", |s| s.find("button", open_updates).is_some());
+        for state in ["1-antes", "2-durante"] {
+            if state == "2-durante" {
+                installing::put_state(&world, &suspension_state::suspended(suspension_state::LONG));
+                koema_comp.until(&mut loja, &world.seen, "the suspension", |s| !labels_with(s, suspended).is_empty());
+            }
+            for (name, shell) in [("escuro", DARK), ("claro", LIGHT)] {
+                look(&mut koema_comp, &mut loja, &world, shell, "");
+                shoot(&mut koema_comp, &mut loja, &mut camera, &format!("suspensao-loja-{state}-{language}-{name}"));
+            }
+        }
+    }
+}
+
+/// The page of an AUR package that has an update, during a suspension and before it, in the three
+/// languages: `suspensao-loja-aur-<state>-<language>-<look>`.
+#[test]
+#[ignore = "pictures"]
+fn pictures_of_a_suspension_of_the_aur() {
+    let mut camera = camera();
+    for (language, update, wait) in [
+        ("pt", "Atualizar", "As atualizações do AUR também"),
+        ("en", "Update", "AUR updates are also"),
+        ("es", "Actualizar", "Las actualizaciones del AUR también"),
+    ] {
+        let server = crate::aur::aurcommon::Server::start();
+        let (mut koema_comp, mut loja, world) =
+            crate::aur::with_an_update(&server, &format!("foto-suspensao-aur-{language}"), (language != "pt").then_some(language), "");
+        koema_comp.until(&mut loja, &world.seen, "the sentence", |s| !labels_with(s, wait).is_empty());
+        for state in ["2-durante", "1-antes"] {
+            if state == "1-antes" {
+                installing::put_state(&world, &suspension_state::released());
+                koema_comp.until(&mut loja, &world.seen, "the button", |s| s.find("button", update).is_some());
+            }
+            for (name, shell) in [("escuro", DARK), ("claro", LIGHT)] {
+                look(&mut koema_comp, &mut loja, &world, shell, "");
+                shoot(&mut koema_comp, &mut loja, &mut camera, &format!("suspensao-loja-aur-{state}-{language}-{name}"));
+            }
+        }
     }
 }

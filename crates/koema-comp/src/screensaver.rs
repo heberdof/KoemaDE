@@ -12,24 +12,18 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::{Duration, Instant},
 };
 
 use gettextrs::gettext;
-use gio::{
-    DBusSignalFlags,
-    glib::{MainContext, variant::ToVariant},
-};
+use gio::glib::variant::ToVariant;
 use smithay::reexports::calloop::channel;
 
 use koema_config::noop;
 
-use crate::{State, logind::connect};
+use crate::{
+    State,
+    session_bus::{link, on_leave, own_name},
+};
 
 const NAME: &str = "org.freedesktop.ScreenSaver";
 const PATHS: [&str; 2] = ["/org/freedesktop/ScreenSaver", "/ScreenSaver"];
@@ -41,19 +35,6 @@ const XML: &str = r#"<node>
     <method name="UnInhibit"><arg type="u" direction="in"/></method>
   </interface>
 </node>"#;
-
-/// Ends the thread when dropped.
-pub(crate) struct Link {
-    quit: Arc<AtomicBool>,
-    context: MainContext,
-}
-
-impl Drop for Link {
-    fn drop(&mut self) {
-        self.quit.store(true, Ordering::SeqCst);
-        self.context.wakeup();
-    }
-}
 
 impl State {
     /// Offers the name on the session bus, or on the bus at `address`. Needs the event loop
@@ -71,14 +52,18 @@ impl State {
         if source.is_err() {
             return;
         }
-        let quit = Arc::new(AtomicBool::new(false));
-        let context = MainContext::new();
-        let (own, stop) = (context.clone(), quit.clone());
-        thread::spawn(move || {
-            let _ = own.with_thread_default(|| run(&own, address, held, &stop));
-        });
+        let gone = held.clone();
+        let link = link(
+            address,
+            noop(
+                "Koema Comp: sem o barramento da sessão: o pedido de tela ligada dos programas não funciona ({error}).",
+            ),
+            move |connection| serve(connection, held.clone()),
+            // the callers of the dead bus are gone with it
+            move || _ = gone.send(false),
+        );
         if let Some(idle) = &mut self.idle {
-            idle.screensaver = Some(Link { quit, context });
+            idle.screensaver = Some(link);
         }
     }
 }
@@ -90,41 +75,8 @@ struct Holds {
     last: Cell<u32>,
 }
 
-/// Serves the name on one connection after the other: when the bus goes away (restarted), connects
-/// to the same address again, waiting from 1 s up to 8 s between tries, until Koema Comp quits.
-fn run(context: &MainContext, address: Option<String>, held: channel::Sender<bool>, quit: &AtomicBool) {
-    let (mut wait, mut said) = (1, false);
-    while !quit.load(Ordering::SeqCst) {
-        match connect(gio::BusType::Session, address.clone()) {
-            Ok(connection) => {
-                (wait, said) = (1, false);
-                serve(context, &connection, held.clone(), quit);
-                // the callers of the dead bus are gone with it
-                let _ = held.send(false);
-            }
-            Err(error) if !std::mem::replace(&mut said, true) => crate::logind::say(
-                noop(
-                    "Koema Comp: sem o barramento da sessão: o pedido de tela ligada dos programas não funciona ({error}).",
-                ),
-                &error,
-            ),
-            Err(_) => {}
-        }
-        // between tries (a bus that closes at once is not spun on); the 100 ms steps are cheap
-        let until = Instant::now() + Duration::from_secs(wait);
-        while !quit.load(Ordering::SeqCst) && Instant::now() < until {
-            thread::sleep(Duration::from_millis(100));
-        }
-        wait = (wait * 2).min(8);
-    }
-}
-
-fn serve(
-    context: &MainContext,
-    connection: &gio::DBusConnection,
-    held: channel::Sender<bool>,
-    quit: &AtomicBool,
-) {
+/// Offers the objects and the name on `connection`, for as long as what it returns lives.
+fn serve(connection: &gio::DBusConnection, held: channel::Sender<bool>) -> gio::SignalSubscription {
     let holds = Rc::new(Holds::default());
     // tells the loop only when "any hold" changes
     let tell = {
@@ -141,7 +93,6 @@ fn serve(
         .lookup_interface(NAME)
         .expect("the interface is there");
     // the objects before the name: a call that comes with the name finds them
-    let mut registrations = Vec::new();
     for path in PATHS {
         let (holds, tell) = (holds.clone(), tell.clone());
         let registered = connection
@@ -181,54 +132,22 @@ fn serve(
                 }
             })
             .build();
-        match registered {
-            Ok(registration) => registrations.push(registration),
-            Err(error) => crate::logind::say(noop("Koema Comp: {error}"), &error),
+        if let Err(error) = registered {
+            crate::logind::say(noop("Koema Comp: {error}"), &error);
         }
     }
     // a caller that leaves the bus (a browser that crashed) holds nothing any more
-    let _watch = {
+    let watch = {
         let (holds, tell) = (holds.clone(), tell.clone());
-        connection.subscribe_to_signal(
-            Some("org.freedesktop.DBus"),
-            Some("org.freedesktop.DBus"),
-            Some("NameOwnerChanged"),
-            Some("/org/freedesktop/DBus"),
-            None,
-            DBusSignalFlags::NONE,
-            move |signal| {
-                let Some((name, _, owner)) = signal.parameters.get::<(String, String, String)>() else {
-                    return;
-                };
-                if owner.is_empty() {
-                    holds
-                        .by_cookie
-                        .borrow_mut()
-                        .retain(|_, (sender, _)| *sender != name);
-                    tell();
-                }
-            },
-        )
+        on_leave(connection, move |name| {
+            holds
+                .by_cookie
+                .borrow_mut()
+                .retain(|_, (sender, _)| *sender != name);
+            tell();
+        })
     };
-    // not replacing another owner, and waiting in the queue for it to go. Asked of the bus by
-    // hand: gio's own way calls back with no connection when the bus goes away, and its Rust
-    // wrapper panics on that inside a C callback, which would abort Koema Comp with the session in it
-    let owned = connection
-        .call_sync(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "RequestName",
-            Some(&(NAME, 0u32).to_variant()),
-            None,
-            gio::DBusCallFlags::NONE,
-            5000,
-            gio::Cancellable::NONE,
-        )
-        .ok()
-        .and_then(|reply| reply.get::<(u32,)>());
-    // 1: the owner now; 2: in the queue behind another
-    if owned != Some((1,)) {
+    if !own_name(connection, NAME) {
         eprintln!(
             "{}",
             gettext(
@@ -236,8 +155,5 @@ fn serve(
             )
         );
     }
-    while !quit.load(Ordering::SeqCst) && !connection.is_closed() {
-        context.iteration(true);
-    }
-    drop(registrations);
+    watch
 }

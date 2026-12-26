@@ -11,6 +11,7 @@
 # sinks only.
 # polkit: libpolkit-agent-1, which the Koema Shell's authentication agent links.
 # libsoup3 (the weather's HTTP client) and glib-networking (the TLS and proxy GIO loads for it).
+# gcr-4: libgcr-4, under whose key the window for the keyring's password hands it over.
 # flatpak: libflatpak, which the Loja's Flatpak helper (koema-flatpak) links.
 # passt: the pasta the AUR builds need, so the test of a machine without the user's systemd reaches
 # that refusal and not an earlier one (the builds themselves are left out here, scripts/check-arch.sh).
@@ -26,7 +27,7 @@ RUN pacman -Syu --noconfirm --needed \
     xorg-xwayland \
     dbus at-spi2-core \
     libpulse pipewire pipewire-pulse \
-    polkit \
+    polkit gcr-4 \
     libsoup3 glib-networking \
     flatpak passt \
  && pacman -Scc --noconfirm \

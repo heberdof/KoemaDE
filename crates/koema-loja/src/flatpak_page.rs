@@ -123,7 +123,7 @@ impl Loja {
             radio.connect_toggled(move |radio| {
                 if let Some(loja) = weak.upgrade()
                     && radio.is_active()
-                    && loja.flatpak.chosen.borrow().get(&id).copied().unwrap_or_else(|| usize::MAX) != at
+                    && loja.flatpak.chosen.borrow().get(&id).copied().unwrap_or(usize::MAX) != at
                 {
                     loja.flatpak.chosen.borrow_mut().insert(id.clone(), at);
                     // after this signal: the page is built again for the other source

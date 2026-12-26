@@ -27,8 +27,10 @@ use proptest::prelude::*;
 // ---------------------------------------------------------------------------------------- harness
 
 fn config(default: u32) -> ProptestConfig {
-    let mut config = ProptestConfig::default();
-    config.failure_persistence = None;
+    let mut config = ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    };
     if std::env::var_os("PROPTEST_CASES").is_none() {
         config.cases = default;
     }
@@ -256,7 +258,7 @@ proptest! {
     fn the_scanner_reads_any_recipe_without_running_it_and_shows_only_marked_text(
         pkgbuild in pkgbuild(),
         others in proptest::collection::vec((file_name(), content(), any::<bool>()), 0..6),
-        srcinfo in proptest::option::of(srcinfo_text().prop_map(|t| t.replace("pkgbase = toy", "pkgbase = toy"))),
+        srcinfo in proptest::option::of(srcinfo_text()),
     ) {
         let Some(recipe) = make_recipe(pkgbuild, others, srcinfo) else { return Ok(()) };
         let started = Instant::now();

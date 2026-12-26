@@ -245,7 +245,7 @@ pub fn status_text(status: u32) -> Option<String> {
     Some(match status {
         1 | 30 => gettext("Esperando outro programa de pacotes terminar"),
         31 => gettext("Esperando a senha de administrador"),
-        13 | 14 | 15 => gettext("Conferindo os pacotes"),
+        13..=15 => gettext("Conferindo os pacotes"),
         8 | 20..=25 => gettext("Baixando"),
         9 | 16 => gettext("Instalando"),
         6 => gettext("Removendo"),

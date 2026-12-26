@@ -5461,8 +5461,8 @@ fn in_tiling_a_window_opens_animated_once_the_others_drew_their_new_size() {
 }
 
 /// A window whose first drawing waits for another of the layout opens
-/// from when it shows, not from when it was opened: until then the screen is unchanged, the
-/// keyboard focus already on it.
+/// from when it shows, not from when it was opened: until then the screen is unchanged and the
+/// keyboard focus stays where it was.
 #[test]
 fn in_tiling_an_opening_held_by_the_layout_starts_when_the_window_shows() {
     let mut koema_comp = Headless::new();
@@ -5474,9 +5474,7 @@ fn in_tiling_an_opening_held_by_the_layout_starts_when_the_window_shows() {
     let mut b = koema_comp.open_decorated_app(width, height, None);
     paint(&mut koema_comp, &mut b, width, height);
     screen.redraw_at(&mut koema_comp, ms(OPENED_AT + 100));
-    assert_eq!(koema_comp.state.focused_window(), Some(koema_comp.window(&b)));
-    // a, which lost the keyboard focus to b, keeps the look of it in its border and title bar
-    // until the new arrangement shows
+    assert_eq!(koema_comp.state.focused_window(), Some(koema_comp.window(&a)));
     assert!(
         screen.pixels() == alone,
         "b is not drawn while a has not drawn its new size"

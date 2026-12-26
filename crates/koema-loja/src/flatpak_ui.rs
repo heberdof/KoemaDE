@@ -220,12 +220,11 @@ impl Loja {
                     && source::flathub_ready(state)
                     && let Some(dir) = source::catalogue_dir(state)
                     && dir.join("appstream.xml.gz").is_file()
+                    && let Ok(flatpak) = catalog::read_flatpak(&dir, &catalog::session_languages())
                 {
-                    if let Ok(flatpak) = catalog::read_flatpak(&dir, &catalog::session_languages()) {
-                        let apps = join(Apps { apps: repos }, flatpak).catalog.apps;
-                        let index = Index::new(&apps);
-                        joined = Some((apps, index));
-                    }
+                    let apps = join(Apps { apps: repos }, flatpak).catalog.apps;
+                    let index = Index::new(&apps);
+                    joined = Some((apps, index));
                 }
                 Read { state, joined, refresh }
             })

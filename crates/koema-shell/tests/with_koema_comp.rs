@@ -54,10 +54,23 @@ mod private_polkit;
 #[allow(dead_code)]
 mod private_power;
 
+// the session goes on when nothing can be said
+mod dead_output;
+
 // the #[ignore]d picture tests, with this file's helpers
 mod bar_look;
 // the Avisos that hang from the Ilha
 mod avisos_ilha;
+#[allow(dead_code)]
+mod held_server;
+// the Aviso of a lock that did not happen
+mod lock_notice;
+// what is told of a Suspensão das atualizações, on the card and in pictures
+mod suspension_notice;
+#[allow(dead_code)]
+mod suspension_state;
+#[allow(dead_code)]
+mod private_packagekit;
 // every control of the bars and panels has an accessible name
 mod arvore_acessivel;
 // the capture bar and the recording of the screen
@@ -158,6 +171,7 @@ use wayland_protocols::ext::session_lock::v1::client::{ext_session_lock_manager_
 use wayland_protocols::xdg::{
     activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1},
     decoration::zv1::client::{zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1},
+    dialog::v1::client::{xdg_dialog_v1, xdg_wm_dialog_v1},
     shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base},
 };
 
@@ -679,6 +693,11 @@ fn started_as_the_shell(
     ));
     // nor the machine's Bluetooth radio: a file of this runtime folder stands for /dev/rfkill
     args.push(format!("KOEMA_RFKILL={}", runtime_dir.join("rfkill").display()));
+    // nor its state of the Suspensão das atualizações: this folder's (none, unless a test writes it)
+    args.push(format!(
+        "KOEMA_SUSPENSAO_ESTADO={}",
+        runtime_dir.join("suspensao/estado").display()
+    ));
     // nor polkit's helper, which runs PAM on the real accounts of this machine: a script of this
     // runtime folder (the Shell's `scripted_helper`), whose first line is the password it takes
     args.push(format!(
@@ -1846,6 +1865,126 @@ fn a_click_on_an_aviso_or_on_its_button_reaches_the_app_with_a_token_that_brings
     );
 }
 
+/// An Aviso outlives its app: the click opens the program its `desktop-entry` names, with a token
+/// by which Koema Comp brings its window to the user. GIO hands a token only to a program whose
+/// file says `StartupNotify=true`.
+#[test]
+fn a_click_on_the_aviso_of_an_app_that_left_opens_its_program() {
+    use glib::variant::ToVariant;
+    const NAME: &str = "org.freedesktop.Notifications";
+    let runtime_dir = runtime_dir("avisos-saiu");
+    pin(&runtime_dir, &[]);
+    let app_files = runtime_dir.join("data/applications");
+    std::fs::create_dir_all(&app_files).unwrap();
+    let programs = [("Avisa", "StartupNotify=true\n"), ("Calada", "")].map(|(name, notify)| {
+        // each writes down the token it was opened with, and that it was
+        let opened = runtime_dir.join(format!("{name}.token"));
+        let script = runtime_dir.join(format!("{name}.sh"));
+        executable_file::write_executable(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf %s \"${{XDG_ACTIVATION_TOKEN-}}\" > \"{0}.new\" && mv \"{0}.new\" \"{0}\"\n",
+                opened.display()
+            ),
+        );
+        std::fs::write(
+            app_files.join(format!("org.koemaos.{name}.desktop")),
+            format!(
+                "[Desktop Entry]\nType=Application\nName={name}\nExec=\"{0}\"\n{notify}\
+                 Actions=new-window;\n\n[Desktop Action new-window]\nName=Nova janela\nExec=false\n",
+                script.display()
+            ),
+        )
+        .unwrap();
+        (name, opened)
+    });
+    let bus = Bus::start("with-koema-comp-saiu");
+    let probe = bus.connect();
+    let mut koema_comp = KoemaComp::new();
+    koema_comp.add_monitor("1", (1280, 720));
+    let seen = Seen::start("avisos-saiu");
+    let mut shell = real_shell(&runtime_dir, None, Some(&bus), Some(&seen));
+    koema_comp.run_until(&mut shell, "the bar, and the shell answering", |k, s| {
+        k.bars_with_blur(s, 3).filter(|_| owner(&probe, NAME).is_some())
+    });
+
+    for (name, opened) in programs {
+        // its window, left on another Área, as one of a program still running would be
+        let id = format!("org.koemaos.{name}");
+        let mut app = TestWindow::open(&mut koema_comp, &mut shell, &id, name);
+        let window = koema_comp.state.focused_window().unwrap();
+        koema_comp.chord(&[56, 29, 32]); // Alt + Ctrl + D: a new Área, shown
+        koema_comp.idle(&mut shell);
+
+        let sender = bus.connect();
+        let sent = {
+            let sender = sender.clone();
+            thread::spawn(move || {
+                let hints = std::collections::HashMap::from([
+                    ("urgency", 2u8.to_variant()),
+                    ("desktop-entry", id.to_variant()),
+                ]);
+                let actions = vec!["default", "Abrir", "ok", "Certo"];
+                let args = ("Avisador", 0u32, "", name, "o corpo", actions, hints, 0);
+                sender
+                    .call_sync(
+                        Some(NAME),
+                        "/org/freedesktop/Notifications",
+                        NAME,
+                        "Notify",
+                        Some(&args.to_variant()),
+                        None,
+                        gio::DBusCallFlags::NONE,
+                        TIMEOUT.as_millis() as i32,
+                        None::<&gio::Cancellable>,
+                    )
+                    .unwrap();
+            })
+        };
+        let aviso = koema_comp.run_until(&mut shell, "an Aviso", |k, _| k.avisos_when(1))[0].geometry;
+        sent.join().unwrap();
+        sender.close_sync(None::<&gio::Cancellable>).unwrap();
+        let title = format!("Avisador: {name}");
+        koema_comp.run_until(&mut shell, "its button gone with its app", |_, _| {
+            (seen.screen().window(&title).names("button") == ["Dispensar"]).then_some(())
+        });
+        // drawn again, and laid out: lower, with no row of buttons
+        let aviso_now = koema_comp.run_until(&mut shell, "a lower Aviso", |k, _| {
+            let now = k.avisos_when(1)?.remove(0).geometry;
+            (now.size.h < aviso.size.h).then_some(now)
+        });
+        let body = (
+            f64::from(aviso_now.loc.x + aviso_now.size.w / 2),
+            f64::from(aviso_now.loc.y + 40),
+        );
+        koema_comp.click_until(&mut shell, body, "the program opened", |k| {
+            opened.exists() && k.avisos().is_empty()
+        });
+        let token = std::fs::read_to_string(&opened).unwrap();
+        assert_eq!(token.is_empty(), name == "Calada");
+        if !token.is_empty() {
+            app.activate(&mut koema_comp, &mut shell, &token);
+            assert_eq!(koema_comp.state.focused_window(), Some(window.clone()), "{name}");
+            assert!(
+                koema_comp.state.space.elements().any(|w| w == &window),
+                "it came to the user"
+            );
+        } else {
+            // with no token, the window of one still running stays where it is, and a new one
+            // shows where the user is, as any new window
+            assert!(!koema_comp.state.space.elements().any(|w| w == &window));
+            let _new = TestWindow::open(
+                &mut koema_comp,
+                &mut shell,
+                &format!("org.koemaos.{name}"),
+                "Nova",
+            );
+            assert_ne!(koema_comp.state.focused_window(), Some(window.clone()));
+            assert!(koema_comp.state.focused_window().is_some());
+        }
+    }
+}
+
 /// The Painel the clock opens has the Histórico de notificações under the
 /// month. It says who else answers for the notifications, or that there is none; lists them
 /// from when they arrive, while it is open too; never changes its width and stays on the bar;
@@ -2180,19 +2319,35 @@ fn the_nao_perturbe_and_a_window_in_tela_cheia_keep_ordinary_avisos_off_and_an_u
     koema_comp.run_until(&mut shell, "both in the Histórico", |_, _| {
         (painel().says("calada") && painel().says("urgente")).then_some(())
     });
-    // off: the next ordinary one shows; on again: it leaves the screen, the urgent one stays
+    // off: the next ordinary one shows, once the calendar it waits for is closed; on again: it
+    // leaves the screen, the urgent one stays
+    let open = |koema_comp: &mut KoemaComp, shell: &mut ShellSupervisor| {
+        koema_comp.press_and_release(clock);
+        koema_comp.run_until(shell, "the Painel again", |k, s| {
+            k.panel_with_the_keyboard(s)?;
+            painel().find("switch", "Não perturbe").map(|_| ())
+        });
+    };
+    let close = |koema_comp: &mut KoemaComp, shell: &mut ShellSupervisor| {
+        koema_comp.type_key(KEY_ESC);
+        koema_comp.run_until(shell, "the Painel closed", |k, s| k.no_panel(s, Some(&window)));
+    };
     koema_comp.idle(&mut shell);
     switch(&mut koema_comp, &mut shell, false);
     notify(&bus, "volta", 0, 1);
-    koema_comp.run_until(&mut shell, "the ordinary one's Aviso", |k, _| k.avisos_when(2));
-    koema_comp.idle(&mut shell);
-    switch(&mut koema_comp, &mut shell, true);
-    koema_comp.run_until(&mut shell, "only the urgent Aviso", |k, _| k.avisos_when(1));
-    switch(&mut koema_comp, &mut shell, false);
-    koema_comp.type_key(KEY_ESC);
-    koema_comp.run_until(&mut shell, "the Painel closed", |k, s| {
-        k.no_panel(s, Some(&window))
+    koema_comp.run_until(&mut shell, "it in the Histórico", |_, _| {
+        painel().says("volta").then_some(())
     });
+    close(&mut koema_comp, &mut shell);
+    koema_comp.run_until(&mut shell, "the ordinary one's Aviso", |k, _| k.avisos_when(2));
+    open(&mut koema_comp, &mut shell);
+    switch(&mut koema_comp, &mut shell, true);
+    close(&mut koema_comp, &mut shell);
+    koema_comp.pause(&mut shell, 1000);
+    koema_comp.run_until(&mut shell, "only the urgent Aviso", |k, _| k.avisos_when(1));
+    open(&mut koema_comp, &mut shell);
+    switch(&mut koema_comp, &mut shell, false);
+    close(&mut koema_comp, &mut shell);
 
     // the window goes into tela cheia, in front of the bar
     app.toplevel.set_fullscreen(None);
@@ -4216,6 +4371,8 @@ struct WindowEvents {
     keys: Vec<u32>,
     /// Koema Comp asked the window to close.
     asked_to_close: bool,
+    /// Every window of the app it asked to, each time.
+    closes: Vec<xdg_toplevel::XdgToplevel>,
 }
 
 impl TestWindow {
@@ -4317,6 +4474,34 @@ impl TestWindow {
             shm,
             registry,
         }
+    }
+
+    /// Opens a modal child of the window, 200 x 150, titled `title`, as an app's question is.
+    fn open_modal_child(&mut self, koema_comp: &mut KoemaComp, shell: &mut ShellSupervisor, title: &str) {
+        let qh = self.queue.handle();
+        let name = |interface: &str| self.events.globals.iter().find(|g| g.1 == interface).unwrap().0;
+        let compositor: wl_compositor::WlCompositor = self.registry.bind(name("wl_compositor"), 4, &qh, ());
+        let wm_base: xdg_wm_base::XdgWmBase = self.registry.bind(name("xdg_wm_base"), 1, &qh, ());
+        let dialogs: xdg_wm_dialog_v1::XdgWmDialogV1 =
+            self.registry.bind(name("xdg_wm_dialog_v1"), 1, &qh, ());
+        let surface = compositor.create_surface(&qh, ());
+        let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, ());
+        let toplevel = xdg_surface.get_toplevel(&qh, ());
+        toplevel.set_app_id("org.koemaos.TestApp".into());
+        toplevel.set_title(title.into());
+        toplevel.set_parent(Some(&self.toplevel));
+        dialogs.get_xdg_dialog(&toplevel, &qh, ()).set_modal();
+        surface.commit();
+        self.events.configure = None;
+        roundtrip(&self.conn, &mut self.queue, &mut self.events, koema_comp, shell);
+        xdg_surface.ack_configure(self.events.configure.take().expect("a configure"));
+        let file = unlinked_file();
+        file.set_len(200 * 150 * 4).unwrap();
+        let pool = self.shm.create_pool(file.as_fd(), 200 * 150 * 4, &qh, ());
+        let buffer = pool.create_buffer(0, 200, 150, 200 * 4, wl_shm::Format::Argb8888, &qh, ());
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        roundtrip(&self.conn, &mut self.queue, &mut self.events, koema_comp, shell);
     }
 
     /// Asks Koema Comp to lock the session, as a lock screen does: from then on nothing of the
@@ -4557,6 +4742,8 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for WindowEvents {
 }
 
 delegate_noop!(WindowEvents: ignore wl_compositor::WlCompositor);
+delegate_noop!(WindowEvents: ignore xdg_wm_dialog_v1::XdgWmDialogV1);
+delegate_noop!(WindowEvents: ignore xdg_dialog_v1::XdgDialogV1);
 delegate_noop!(WindowEvents: ignore zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);
 delegate_noop!(WindowEvents: ignore zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1);
 delegate_noop!(WindowEvents: ignore ext_session_lock_manager_v1::ExtSessionLockManagerV1);
@@ -4568,14 +4755,17 @@ delegate_noop!(WindowEvents: ignore wl_buffer::WlBuffer);
 impl Dispatch<xdg_toplevel::XdgToplevel, ()> for WindowEvents {
     fn event(
         events: &mut Self,
-        _: &xdg_toplevel::XdgToplevel,
+        toplevel: &xdg_toplevel::XdgToplevel,
         event: xdg_toplevel::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         match event {
-            xdg_toplevel::Event::Close => events.asked_to_close = true,
+            xdg_toplevel::Event::Close => {
+                events.asked_to_close = true;
+                events.closes.push(toplevel.clone());
+            }
             xdg_toplevel::Event::Configure { width, height, .. } => {
                 events.size = (width > 0 && height > 0).then_some((width, height));
             }
@@ -4963,19 +5153,9 @@ fn a_right_click_on_the_ilha_offers_editar_a_ilha_which_opens_the_painel_on_its_
     // a right click: the menu, with its one item, and a click on it opens the Painel on the page;
     // then the same from the keyboard, which the menu has
     let open_menu = |koema_comp: &mut KoemaComp, shell: &mut ShellSupervisor| -> Rectangle<i32, Logical> {
-        let deadline = Instant::now() + TIMEOUT;
-        loop {
-            koema_comp.press_and_release_button(centre, BTN_RIGHT);
-            let answer = Instant::now() + ANSWER;
-            while Instant::now() < answer {
-                koema_comp.turn(shell);
-                if let Some(menu) = popups(koema_comp, shell).first() {
-                    return *menu;
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-            assert!(Instant::now() < deadline, "the Ilha's menu never opened");
-        }
+        // once: a second click, with the shell slow to answer the first, closes the menu it opens
+        koema_comp.press_and_release_button(centre, BTN_RIGHT);
+        koema_comp.run_until(shell, "the Ilha's menu", |k, s| popups(k, s).first().copied())
     };
     let menu = open_menu(&mut koema_comp, &mut shell);
     let item = (
@@ -6955,6 +7135,134 @@ fn the_previa_de_janela_shows_live_pictures_brings_a_window_and_closes_one() {
         koema_comp.state.thumbnails_asked <= asked + 2,
         "and no picture asked for"
     );
+}
+
+/// "Fechar todas as janelas" and the X of the prévia de janela on an app with a question open, while the
+/// user types in another: its window alone is asked to close, never the question, where what was
+/// typed would be lost, and the question comes to the front with the keyboard.
+#[test]
+fn closing_an_app_with_a_modal_child_open_brings_that_one_and_never_closes_it() {
+    const KEY_ENTER: u32 = 28;
+    let runtime_dir = runtime_dir("fechar-com-pergunta");
+    pin(&runtime_dir, &[]);
+    let mut koema_comp = KoemaComp::new();
+    let size = (1280, 720);
+    let output = koema_comp.add_monitor("1", size);
+    let mut shell = real_shell(&runtime_dir, None, None, None);
+    koema_comp.run_until(&mut shell, "the bar", |k, s| k.bars_with_blur(s, 3));
+    let mut app = TestWindow::open(&mut koema_comp, &mut shell, "org.koemaos.TestApp", "Janela");
+    app.open_modal_child(&mut koema_comp, &mut shell, "Pergunta");
+    let child = koema_comp.state.focused_window().unwrap();
+    assert_eq!(child.title(), "Pergunta");
+    let mut other = TestWindow::open(&mut koema_comp, &mut shell, "org.koemaos.Outro", "Outra");
+    let other_window = koema_comp.state.focused_window().unwrap();
+    assert_ne!(other_window, child);
+    // clear of the app's, to be clicked
+    (koema_comp.state.space).map_element(other_window.clone(), (800, 100), false);
+    // the preview waits for Koema Comp's redraw checks, where the pictures are taken
+    let mut screen = camera::Screen::new(&output);
+    let mut until = |koema_comp: &mut KoemaComp,
+                     shell: &mut ShellSupervisor,
+                     what: &str,
+                     limit: Duration,
+                     done: &dyn Fn(&KoemaComp, &ShellSupervisor) -> bool| {
+        let deadline = Instant::now() + limit;
+        while !done(koema_comp, shell) {
+            if Instant::now() > deadline {
+                assert!(limit < TIMEOUT, "{what}: not within {limit:?}");
+                return false;
+            }
+            koema_comp.turn(shell);
+            screen.frame(&mut koema_comp.state, false);
+            thread::sleep(Duration::from_millis(5));
+        }
+        true
+    };
+    // the icon of the two windows, between the Menu Iniciar button and the other app's
+    let icon = (f64::from(size.0) / 2.0, f64::from(size.1 - 24));
+    let in_front = |k: &KoemaComp, _: &ShellSupervisor| {
+        k.state.focused_window().as_ref() == Some(&child) && k.state.space.elements().last() == Some(&child)
+    };
+
+    // the menu of an icon, whose only item is that one: no app file, nothing to open or pin
+    let with_menu = |k: &KoemaComp, s: &ShellSupervisor| {
+        let keyboard = k.state.seat.get_keyboard().unwrap().current_focus();
+        k.bar_menus(s) == 1 && matches!(keyboard, Some(KeyboardFocusTarget::Surface(_)))
+    };
+    macro_rules! close_all {
+        ($icon:expr) => {
+            let deadline = Instant::now() + TIMEOUT;
+            loop {
+                koema_comp.press_and_release_button($icon, BTN_RIGHT);
+                if until(&mut koema_comp, &mut shell, "the menu", ANSWER, &with_menu) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "the icon's menu never opened");
+            }
+            koema_comp.type_key(KEY_ENTER);
+            until(&mut koema_comp, &mut shell, "the question", TIMEOUT, &in_front);
+        };
+    }
+    close_all!(icon);
+    let toplevel = app.toplevel.clone();
+    assert_eq!(app.sync(&mut koema_comp, &mut shell).closes, std::slice::from_ref(&toplevel));
+    assert!(app.events.keyboard);
+
+    // back to the other app, and the X of the window's entry, the one on the left
+    koema_comp.press_and_release_button((900.0, 150.0), BTN_LEFT);
+    assert!(other.sync(&mut koema_comp, &mut shell).keyboard);
+    let time = koema_comp.time();
+    koema_comp.state.pointer_motion(icon.into(), time);
+    let taken = koema_comp.state.thumbnails_taken;
+    until(&mut koema_comp, &mut shell, "the preview", TIMEOUT, &|k, s| {
+        k.bar_menus(s) == 1 && k.state.thumbnails_taken >= taken + 2
+    });
+    until(&mut koema_comp, &mut shell, "a while", Duration::from_millis(800), &|_, _| false);
+    let popup = koema_comp.bar_popups(&shell)[0];
+    let x_button = (
+        f64::from(popup.loc.x + popup.size.w / 2 - 24),
+        f64::from(popup.loc.y + 26),
+    );
+    let time = koema_comp.time();
+    koema_comp.state.pointer_motion(x_button.into(), time);
+    until(&mut koema_comp, &mut shell, "a while", Duration::from_millis(800), &|_, _| false);
+    koema_comp.press_and_release_button(x_button, BTN_LEFT);
+    until(&mut koema_comp, &mut shell, "the question again", TIMEOUT, &in_front);
+    assert_eq!(
+        app.sync(&mut koema_comp, &mut shell).closes,
+        [toplevel.clone(), toplevel.clone()]
+    );
+    assert!(app.events.keyboard);
+
+    // the question on another monitor, its window minimised: alone in the icon of that Barra
+    koema_comp.press_and_release_button((900.0, 150.0), BTN_LEFT);
+    koema_comp.add_monitor("2", size);
+    until(&mut koema_comp, &mut shell, "the second bar", TIMEOUT, &|k, s| {
+        k.bars(s).into_iter().flatten().count() == 2
+    });
+    let parent = (koema_comp.state.space.elements())
+        .find(|w| w.title() == "Janela")
+        .unwrap()
+        .clone();
+    (koema_comp.state.space).map_element(child.clone(), (size.0 + 300, 100), false);
+    koema_comp.state.minimize_window(&parent);
+    until(&mut koema_comp, &mut shell, "a while", Duration::from_millis(800), &|_, _| false);
+    let its_icon = (f64::from(size.0) * 1.5 + ICON, f64::from(size.1 - 24));
+    close_all!(its_icon);
+    assert_eq!(app.sync(&mut koema_comp, &mut shell).closes, vec![toplevel.clone(); 3]);
+    assert!(app.events.keyboard);
+    assert!(koema_comp.state.is_minimized(&parent));
+
+    // and its window on an Área no longer shown, a new one on the first monitor in its place
+    koema_comp.press_and_release_button((900.0, 150.0), BTN_LEFT);
+    koema_comp.chord(&[56, 29, 32]); // Alt + Ctrl + D
+    assert_eq!(koema_comp.state.workspaces[&output].visible, 1);
+    assert_ne!(koema_comp.state.focused_window().as_ref(), Some(&child));
+    until(&mut koema_comp, &mut shell, "a while", Duration::from_millis(800), &|_, _| false);
+    close_all!(its_icon);
+    assert_eq!(app.sync(&mut koema_comp, &mut shell).closes, vec![toplevel; 4]);
+    assert!(app.events.keyboard);
+    assert_eq!(koema_comp.state.workspaces[&output].visible, 1);
 }
 
 /// With more apps than it holds, the bar stays as wide as its monitor, with
@@ -9938,9 +10246,16 @@ fn the_ilhas_widgets_of_the_tiling_follow_koema_comp_and_change_it() {
     // two windows; the pointer over the layout: a right click goes back, a notch of the wheel
     // goes on and one the other way goes back, and the active window stays the active one
     let _one = TestWindow::open(&mut koema_comp, &mut shell, "org.example.One", "Um");
+    let first = koema_comp.state.focused_window();
+    assert!(first.is_some(), "the first has the keyboard");
     let _two = TestWindow::open(&mut koema_comp, &mut shell, "org.example.Two", "Dois");
     koema_comp.run_until(&mut shell, "Flutuante to be pressed", |_, _| {
         button("Flutuante", false, true)
+    });
+    // the first never draws its new size: the layout shows the second, which then has the keyboard, only after
+    // waiting for it
+    koema_comp.run_until(&mut shell, "the second seen, with the keyboard", |k, _| {
+        (k.state.focused_window() != first).then_some(())
     });
     assert_eq!(window(&mut koema_comp, "Dois")["focused"], true);
     let bars = koema_comp.run_until(&mut shell, "the bars", |k, s| k.islands(s, 3));
@@ -11890,4 +12205,39 @@ fn the_controls_keep_their_size_under_a_gtk_theme_that_gives_them_none() {
         seen.place(seen.screen().all("switch").first()?)
     });
     assert!(switch.2 >= 44 && switch.3 >= 24, "a switch: {switch:?}");
+}
+
+/// Two screenshots before the server answered for the first: the second takes its place.
+#[test]
+fn a_screenshot_told_before_the_answer_takes_the_place_of_the_one_before() {
+    let runtime_dir = runtime_dir("captura-sem-resposta");
+    pin(&runtime_dir, &[]);
+    let bus = Bus::start("with-koema-comp-captura-sem-resposta");
+    let context = glib::MainContext::new();
+    let guard = context.acquire().unwrap();
+    context
+        .with_thread_default(|| {
+            let server = held_server::Held::start(&context, bus.connect());
+            let mut koema_comp = KoemaComp::new();
+            koema_comp.add_monitor("1", (1280, 720));
+            let mut shell = real_shell(&runtime_dir, None, Some(&bus), None);
+            let heard = |koema_comp: &mut KoemaComp, shell: &mut ShellSupervisor, count: usize| {
+                koema_comp.run_until(shell, "a Notify", |_, _| {
+                    while context.iteration(false) {}
+                    (server.heard() >= count).then_some(())
+                });
+            };
+            koema_comp.run_until(&mut shell, "the bar", |k, s| k.bars_with_blur(s, 3));
+            koema_comp.state.tell_screenshot("");
+            heard(&mut koema_comp, &mut shell, 1);
+            koema_comp.state.tell_screenshot("");
+            koema_comp.pause(&mut shell, 500);
+            server.a_while(&context);
+            assert_eq!(server.heard(), 1, "one at a time");
+            server.answer(0, 7);
+            heard(&mut koema_comp, &mut shell, 2);
+            assert_eq!(server.said(1).0, 7);
+        })
+        .unwrap();
+    drop(guard);
 }

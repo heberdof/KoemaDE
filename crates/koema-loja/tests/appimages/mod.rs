@@ -17,7 +17,6 @@ use super::*;
 mod abrir;
 mod photos;
 
-#[allow(dead_code)]
 #[path = "../../../koema-appimage/tests/common/mod.rs"]
 mod made_up;
 
@@ -284,7 +283,7 @@ fn many_addresses_in_a_row_make_one_card_and_a_second_never_takes_the_place_of_t
     let first = address(&server.url(1, "/First.AppImage"));
     let second = address(&server.url(1, "/Second.AppImage"));
     let (mut koema_comp, mut loja, world) = open("varios", &setup(&server, vec![first], &ON));
-    let card = card_with(&mut koema_comp, &mut loja, &world, "Instalar um AppImage?");
+    card_with(&mut koema_comp, &mut loja, &world, "Instalar um AppImage?");
     koema_comp.until(&mut loja, &world.seen, "the first file", |s| s.says("First.AppImage"));
     // twenty more while it waits: none is looked at, none replaces it, none moves the keyboard
     for _ in 0..20 {
@@ -480,6 +479,40 @@ fn an_appimage_for_another_processor_is_refused_in_words_and_nothing_is_kept() {
     assert!(page.find("button", "Guardar").is_none() && kept_ids(&world).is_empty(), "{}", page.dump());
 }
 
+/// The suspension is of the system: with it in force and updates of the system waiting, an AppImage and
+/// a Flatpak install as ever.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn during_a_suspension_an_appimage_and_a_flatpak_install() {
+    let file = world_file("suspensao", "Local-1.0.AppImage", &app_bytes(None));
+    let mut setup = crate::flatpak::setup();
+    setup.files = vec![("store.toml", "[sources]\nflatpak = true\nappimage = true\n")];
+    setup.args = vec![file.display().to_string()];
+    let (mut koema_comp, mut loja, world) = open("suspensao-outras-fontes", &setup);
+    let packagekit = world.packagekit.as_ref().unwrap();
+    packagekit.script.lock().unwrap().updates = vec![private_packagekit::Package::new("a", "2", None)];
+    crate::installing::put_state(&world, &suspension_state::suspended(suspension_state::LONG));
+
+    card_with(&mut koema_comp, &mut loja, &world, "Instalar um AppImage?");
+    let card = koema_comp.until(&mut loja, &world.seen, "Instalar", |s| s.find("button", "Instalar").is_some_and(|b| b.sensitive));
+    click(&world, &card, "Instalar");
+    let page = koema_comp.until(&mut loja, &world.seen, "the question", |s| s.find("button", "Guardar").is_some());
+    click(&world, &page, "Guardar");
+    koema_comp.run_until(&mut loja, "the AppImage kept", |_| kept_ids(&world).len() == 1);
+
+    let zimbro = crate::flatpak_world::Inst { id: "org.lagoa.Zimbro", name: "Zimbro", size: 6_000_000, eol: None };
+    crate::flatpak::after(&world, "install", &[zimbro]);
+    crate::flatpak_world::flag(&world.flat, "finish");
+    crate::flatpak::open_card(&mut koema_comp, &mut loja, &world, "zimbro", "Zimbro");
+    koema_comp.until(&mut loja, &world.seen, "Instalar", |s| s.find("button", "Instalar").is_some_and(|b| b.sensitive));
+    crate::flatpak::press(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.until(&mut loja, &world.seen, "the question", |s| has(s, "Instalar Zimbro do Flathub?"));
+    crate::flatpak::answer_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.until(&mut loja, &world.seen, "installed", |s| s.find("button", "Remover").is_some());
+    assert_eq!(crate::flatpak_world::calls_of(&world.flat, "Run").len(), 1);
+    assert!(packagekit.asked_of("InstallPackages").is_empty() && packagekit.asked_of("UpdatePackages").is_empty());
+}
+
 fn world_file(dir: &str, name: &str, bytes: &[u8]) -> std::path::PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("loja-appimages-arquivos").join(dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -532,7 +565,7 @@ fn abrir_of_an_appimage_that_the_opener_refuses_says_so_with_what_it_wrote() {
     // the opener refuses: it says why on its error output and ends with an error
     executable_file::write_executable(
         world.runtime_dir.join("bin/koema-appimage-abrir"),
-        "#!/bin/sh\necho 'o arquivo não é executável' >&2\nexit 1\n".to_owned(),
+        "#!/bin/sh\necho 'o arquivo não é executável' >&2\nexit 1\n",
     );
     go_to_the_page(&mut koema_comp, &mut loja);
     let page = koema_comp.until(&mut loja, &world.seen, "the page", |s| s.says("Bom") && s.find("button", "Abrir").is_some());

@@ -12,7 +12,7 @@ use std::{cell::{Cell, RefCell}, path::{Path, PathBuf}, rc::Rc, sync::mpsc};
 use gettextrs::gettext;
 use gtk4::{self as gtk, gio, glib, prelude::*};
 use koema_config::store::Store;
-use koema_painel::atualizacoes::{Fonte, Look, Sequence, quiet_text};
+use koema_painel::atualizacoes::{Fonte, Look, Sequence, not_started_text, quiet_text};
 
 use crate::{
     atualizacoes_appimage::AppImages,
@@ -305,7 +305,6 @@ impl Fontes {
         self.system.set_others(on.0 || on.1);
         self.flatpak.set_on(on.0);
         self.appimage.set_on(on.1);
-        self.all_line.describe(&all_text(on));
         if (on != before || aur_on != aur_before) && self.mapped.get() {
             self.check();
         }
@@ -387,15 +386,14 @@ impl Fontes {
 
     fn advance(self: &Rc<Self>) {
         loop {
-            let next = self.run.borrow_mut().next();
+            let next = self.run.borrow_mut().start_next();
             match next {
                 None => break,
                 Some(Fonte::Sistema) => {
                     if self.system.begin_update() {
                         break;
                     }
-                    let why = gettext("o serviço de atualizações não começou o trabalho");
-                    self.run.borrow_mut().finish(Fonte::Sistema, Err(why));
+                    self.run.borrow_mut().finish(Fonte::Sistema, Err(not_started_text()));
                 }
                 Some(Fonte::Flatpak) => {
                     let weak = Rc::downgrade(self);
@@ -428,12 +426,13 @@ impl Fontes {
 
     /// The system's update ended: its turn is over, well or not.
     fn system_changed(self: &Rc<Self>) {
+        self.aur.suspension_changed();
         let turn = (self.run.borrow().steps().iter()).any(|(f, step)| *f == Fonte::Sistema && *step == koema_painel::atualizacoes::Step::Running);
-        if turn && !self.system.running() {
-            if let Some(result) = self.system.result() {
-                self.finished(Fonte::Sistema, result);
-                return;
-            }
+        if turn && !self.system.running()
+            && let Some(result) = self.system.result()
+        {
+            self.finished(Fonte::Sistema, result);
+            return;
         }
         self.show();
     }
@@ -451,6 +450,7 @@ impl Fontes {
     fn show(&self) {
         let (flatpak, appimage) = self.on.get();
         let busy = self.busy();
+        self.all_line.describe(&all_text((flatpak, appimage), self.system.suspended()));
         self.flatpak.show(busy);
         self.appimage.show(busy);
         // "Atualizar tudo" is for when there are two things to update, or a run is being told
@@ -469,9 +469,13 @@ impl Fontes {
     }
 }
 
-/// What "Atualizar tudo" does, by the Fontes that are on.
-fn all_text(on: (bool, bool)) -> String {
+/// What "Atualizar tudo" does, by the Fontes that are on; the system stays out of it while its
+/// updates are suspended.
+fn all_text(on: (bool, bool), suspended: bool) -> String {
     let which = match on {
+        (true, true) if suspended => gettext("o Flatpak e os AppImages"),
+        // one other is no "um depois do outro"
+        _ if suspended => return String::new(),
         (true, true) => gettext("o sistema, o Flatpak e os AppImages"),
         (true, false) => gettext("o sistema e o Flatpak"),
         (false, true) => gettext("o sistema e os AppImages"),

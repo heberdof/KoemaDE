@@ -11,27 +11,27 @@ use koema_painel::atualizacoes::{AppImagePage, FlatpakPage, Fonte, Look, Sequenc
 #[test]
 fn the_fontes_go_in_order_one_at_a_time_and_the_system_goes_first() {
     let mut run = Sequence::new([Fonte::AppImage, Fonte::Sistema, Fonte::Flatpak, Fonte::Sistema]);
-    assert_eq!(run.next(), Some(Fonte::Sistema));
+    assert_eq!(run.start_next(), Some(Fonte::Sistema));
     // nobody else gets a turn while one runs
-    assert_eq!(run.next(), None);
+    assert_eq!(run.start_next(), None);
     run.finish(Fonte::Sistema, Ok(()));
-    assert_eq!(run.next(), Some(Fonte::Flatpak));
+    assert_eq!(run.start_next(), Some(Fonte::Flatpak));
     run.finish(Fonte::Flatpak, Ok(()));
     assert!(!run.is_over());
-    assert_eq!(run.next(), Some(Fonte::AppImage));
+    assert_eq!(run.start_next(), Some(Fonte::AppImage));
     run.finish(Fonte::AppImage, Ok(()));
-    assert!(run.is_over() && run.next().is_none());
+    assert!(run.is_over() && run.start_next().is_none());
     assert!(run.steps().iter().all(|(_, step)| *step == Step::Done));
 }
 
 #[test]
 fn a_failure_in_the_middle_does_not_stop_the_others_and_is_said_at_the_end() {
     let mut run = Sequence::new([Fonte::Sistema, Fonte::Flatpak, Fonte::AppImage]);
-    run.next();
+    run.start_next();
     run.finish(Fonte::Sistema, Ok(()));
-    run.next();
+    run.start_next();
     run.finish(Fonte::Flatpak, Err("Sem conexão".into()));
-    assert_eq!(run.next(), Some(Fonte::AppImage));
+    assert_eq!(run.start_next(), Some(Fonte::AppImage));
     run.finish(Fonte::AppImage, Ok(()));
     assert!(run.is_over());
     assert_eq!(
@@ -43,12 +43,12 @@ fn a_failure_in_the_middle_does_not_stop_the_others_and_is_said_at_the_end() {
 #[test]
 fn cancelling_leaves_the_ones_that_did_not_start_and_nothing_to_do_ends_at_once() {
     let mut run = Sequence::new([Fonte::Sistema, Fonte::Flatpak, Fonte::AppImage]);
-    run.next();
+    run.start_next();
     run.cancel();
     // the one that runs ends in its own time
     assert!(!run.is_over());
     run.finish(Fonte::Sistema, Err("Cancelado.".into()));
-    assert!(run.is_over() && run.next().is_none());
+    assert!(run.is_over() && run.start_next().is_none());
     assert_eq!(run.steps()[1].1, Step::NotRun);
     assert_eq!(run.summary()[2], "AppImages: não foi feito");
     // a Fonte finished twice, or one that never ran, changes nothing
@@ -56,7 +56,7 @@ fn cancelling_leaves_the_ones_that_did_not_start_and_nothing_to_do_ends_at_once(
     assert_eq!(run.steps()[1].1, Step::NotRun);
 
     let mut nothing = Sequence::new([]);
-    assert!(nothing.is_over() && nothing.next().is_none() && nothing.summary().is_empty());
+    assert!(nothing.is_over() && nothing.start_next().is_none() && nothing.summary().is_empty());
 }
 
 fn op(id: &str, kind: Kind, action: Action, commit: &str) -> Operation {
@@ -178,14 +178,14 @@ fn flatpak_only_runs_a_plan_that_was_shown_and_never_the_one_that_waits() {
     let page = FlatpakPage::new(&updates, &all);
     let none = HashSet::new();
     let calm = op("org.a.Calm", Kind::App, Action::Update, "a1");
-    assert!(page.allowed(&[calm.clone()], &none));
+    assert!(page.allowed(std::slice::from_ref(&calm), &none));
     // the repository moved on since it was shown
     assert!(!page.allowed(&[op("org.a.Calm", Kind::App, Action::Update, "a2")], &none));
     // something that was never shown
     assert!(!page.allowed(&[op("org.x.New", Kind::App, Action::Install, "x1")], &none));
     // the one that asks is not run until it is confirmed, and then it is
     let camera = op("org.b.Camera", Kind::App, Action::Update, "b1");
-    assert!(!page.allowed(&[camera.clone()], &none));
+    assert!(!page.allowed(std::slice::from_ref(&camera), &none));
     assert!(page.allowed(&[camera], &HashSet::from(["org.b.Camera".to_owned()])));
 }
 

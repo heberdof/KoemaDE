@@ -4,6 +4,8 @@
 //! asked, nothing is mounted or ejected, and no file manager is started (the opener is a seam).
 
 #[allow(dead_code)]
+mod held_server;
+#[allow(dead_code)]
 mod private_bus;
 #[allow(dead_code)]
 mod private_objects;
@@ -16,6 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use held_server::Held;
 use koema_shell::{
     disks::{Notice, VOLUMES},
     notifications::dbus::{Owner, Service},
@@ -495,5 +498,39 @@ fn udisks2_coming_after_the_shell_does_not_tell_of_what_it_lists() {
         plug(&udisks, "new", stick(), &["NOVO"]);
         until(context, "the notice", || setup.service.count() == 1);
         assert_eq!(setup.service.history()[0].body, "NOVO");
+    });
+}
+
+/// A stick taken out and put in again before the server answered for its notice: the second takes
+/// the place of the first, never beside it.
+#[test]
+fn a_notice_of_a_drive_sent_before_the_answer_takes_the_place_of_the_one_before() {
+    in_own_context(|context| {
+        let system = Bus::start("disks-system-unanswered");
+        let udisks = Udisks::start(&system.address, Vec::new());
+        let session = Bus::start("disks-session-unanswered");
+        let server = Held::start(context, session.connect());
+        let _notice = Notice::start(&server.connection, Some(&system.connect()), |_| {});
+        a_while(context);
+        plug(&udisks, "stick", stick(), &["FOTOS"]);
+        assert_eq!(server.call(context, 1).0, 0);
+        udisks.service.remove(&block_path("stick1"));
+        udisks.service.remove(&drive_path("stick"));
+        a_while(context);
+        plug(&udisks, "stick", stick(), &["FOTOS"]);
+        a_while(context);
+        assert_eq!(server.heard(), 1, "one at a time");
+        server.answer(0, 7);
+        assert_eq!(server.call(context, 2).0, 7);
+
+        // one that goes while its notice waits for that one is not told of: it is not there
+        plug(&udisks, "other", stick(), &["COPIA"]);
+        a_while(context);
+        udisks.service.remove(&block_path("other1"));
+        udisks.service.remove(&drive_path("other"));
+        a_while(context);
+        server.answer(1, 7);
+        a_while(context);
+        assert_eq!(server.heard(), 2);
     });
 }

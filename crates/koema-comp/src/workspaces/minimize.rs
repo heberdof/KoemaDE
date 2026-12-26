@@ -26,6 +26,11 @@ impl State {
     /// window of that Área de Trabalho, or none. Nothing for a window not on screen, nor for a
     /// Wayland one before its first commit, which would then never get its first configure.
     pub fn minimize_window(&mut self, window: &WindowElement) {
+        self.minimize_window_by(window, By::User);
+    }
+
+    /// [`minimize_window`](Self::minimize_window), at the user's wish or at its own app's.
+    pub(crate) fn minimize_window_by(&mut self, window: &WindowElement, by: By) {
         if window.toplevel().is_some_and(|t| !t.is_initial_configure_sent()) {
             return;
         }
@@ -42,9 +47,10 @@ impl State {
         let successor = self.tile_taking_place_of(window);
         if focused {
             // deactivated while still in the space, so it is told
-            self.focus_window(None, SERIAL_COUNTER.next_serial());
+            self.focus_window(None, SERIAL_COUNTER.next_serial(), by);
         }
         self.window_minimizes(window);
+        self.loses_its_turn(window);
         self.space.unmap_elem(window);
         if let Some(surface) = window.x11_surface() {
             let _ = surface.set_hidden(true);
@@ -56,7 +62,7 @@ impl State {
         self.minimized_order.push(window.clone());
         if focused {
             let next = successor.or_else(|| self.front_window_on(&output));
-            self.focus_window(next, SERIAL_COUNTER.next_serial());
+            self.focus_window(next, SERIAL_COUNTER.next_serial(), by);
         }
         // the others of its layout take its room
         self.arrange_tiled();
@@ -69,12 +75,12 @@ impl State {
     /// with the focus. On an Área de Trabalho not shown it goes in front there, and comes back
     /// with that one.
     pub fn unminimize_window(&mut self, window: &WindowElement) {
-        self.restore_minimized(window, true);
+        self.restore_minimized(window, Some(By::User));
     }
 
-    /// As [`unminimize_window`](Self::unminimize_window), but when not `focus` the active
+    /// As [`unminimize_window`](Self::unminimize_window), but with no `focus` the active
     /// window keeps the keyboard and stays in front of it.
-    pub(super) fn restore_minimized(&mut self, window: &WindowElement, focus: bool) {
+    pub(crate) fn restore_minimized(&mut self, window: &WindowElement, focus: Option<By>) {
         let shown = self.workspaces.iter_mut().flat_map(|(output, workspaces)| {
             let visible = workspaces.visible;
             let list = workspaces.list.iter_mut().enumerate();
@@ -87,7 +93,7 @@ impl State {
             workspace.unminimized_in_stack(&minimized);
             if output.is_none() {
                 workspace.hidden.push((minimized.clone(), location));
-                if focus {
+                if focus.is_some() {
                     workspace.active = Some(minimized);
                 }
             }
@@ -111,8 +117,8 @@ impl State {
         // the usable area may have changed meanwhile
         self.fit_maximized_windows();
         self.window_restores(window);
-        if focus {
-            self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial());
+        if let Some(by) = focus {
+            self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial(), by);
         } else if let Some(active) = self.active_window() {
             self.space.raise_element(&active, true);
             self.keep_floating_in_front(&active);
@@ -135,7 +141,7 @@ impl State {
             minimized.any(|(w, _)| w == *window)
         };
         if let Some(window) = self.minimized_order.iter().rev().find(on_monitor).cloned() {
-            self.activate_window(&window);
+            self.activate_window(&window, By::User);
         }
     }
 
@@ -150,8 +156,8 @@ impl State {
     }
 
     /// "Mostrar a área de trabalho", asked again on `output`, would bring windows back: it
-    /// minimised some of the Área de Trabalho shown there, and since then none was opened,
-    /// closed, minimised, brought back or moved to another Área.
+    /// minimised some of the Área de Trabalho shown there, one of them still open, and since then
+    /// none was opened, minimised, brought back or moved to another Área.
     pub fn desktop_is_shown(&self, output: &Output) -> bool {
         let Some(workspaces) = self.workspaces.get(output) else {
             return false;
@@ -176,7 +182,7 @@ impl State {
         let shown = workspace.shown_desktop.take();
         if let Some(shown) = shown.filter(|_| back) {
             for window in &shown.windows {
-                self.restore_minimized(window, false);
+                self.restore_minimized(window, None);
             }
             let workspaces = self.workspaces.get_mut(output).unwrap();
             let workspace = &mut workspaces.list[workspaces.visible];
@@ -185,8 +191,10 @@ impl State {
             for window in &shown.windows {
                 self.space.raise_element(window, false);
             }
-            if let Some(window) = shown.focus.or_else(|| shown.windows.last().cloned()) {
-                self.focus_window(Some(window), SERIAL_COUNTER.next_serial());
+            // the one that had it closed, and none takes its place
+            let front = || front_in_sight(shown.windows.iter(), |w| self.hidden_in_stack(w));
+            if let Some(window) = shown.focus.or_else(front) {
+                self.focus_window(Some(window), SERIAL_COUNTER.next_serial(), By::User);
             }
             return;
         }
@@ -226,6 +234,7 @@ impl State {
             .chain(parked)
         {
             workspace.minimized.retain(|(w, _)| w != window);
+            workspace.forget_shown_desktop(window);
         }
         self.minimized_order.retain(|w| w != window);
     }

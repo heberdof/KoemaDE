@@ -12,7 +12,8 @@
 //! the clock: exactly one frame goes down the pipe for every frame's time (1/30 or 1/60 s) of wall
 //! clock, the newest one that arrived (the last again when nothing new did, which is how a still
 //! screen costs nothing), and a thread that fell behind writes the frames it owes without
-//! waiting. The count is then the wall clock's, whatever the screen does.
+//! waiting. The count is then the wall clock's, whatever the screen does. That clock starts when
+//! the encoder takes the first frame, and the Koema Shell is told of the recording only then.
 //!
 //! The child dies with Koema Comp (`PR_SET_PDEATHSIG` before `exec`, and a kill when the
 //! recording's state is dropped): a child left behind would go on recording the microphone.
@@ -24,12 +25,12 @@
 use std::{
     ffi::OsString,
     io::Write,
-    os::unix::{ffi::OsStrExt, process::CommandExt},
+    os::unix::{ffi::OsStrExt, process::{CommandExt, ExitStatusExt}},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
         Arc,
-        atomic::{AtomicI32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
         mpsc::{Receiver, Sender, SyncSender, TryRecvError, TrySendError, channel, sync_channel},
     },
     thread::JoinHandle,
@@ -63,7 +64,7 @@ pub const SLOW: u32 = 30;
 pub const FAST: u32 = 60;
 /// Frames waiting for the writer thread: more than this are dropped.
 const QUEUE: usize = 3;
-/// The free space, in bytes, below which the recording stops.
+/// The free space, in bytes, below which a recording does not start, and one under way stops.
 const FLOOR: u64 = 500 << 20;
 /// How often the free space is looked at.
 const FLOOR_EVERY: Duration = Duration::from_secs(3);
@@ -71,6 +72,14 @@ const FLOOR_EVERY: Duration = Duration::from_secs(3);
 const OUTLINE: i32 = 2;
 /// How long a hidden leftover must be unchanged before it is taken for a dead recording's.
 const LEFTOVER_AGE: Duration = Duration::from_secs(60);
+/// How long the look for a sound may take before the video goes without it.
+const PROBE_LIMIT: Duration = Duration::from_secs(3);
+/// How long, from the key, the encoder has to take its first frame: more than the two looks for a
+/// sound together.
+const START_LIMIT: Duration = Duration::from_secs(10);
+/// How long, from the stop, the encoder has to end before it is killed: more than the worker
+/// itself gives one that took all the frames.
+const STOP_LIMIT: Duration = Duration::from_secs(20);
 
 /// The program that encodes, by its full path: never looked up in `PATH`.
 pub const FFMPEG: &str = "/usr/bin/ffmpeg";
@@ -82,8 +91,10 @@ pub enum End {
     Saved,
     /// It could not be made or saved.
     Failed,
-    /// Stopped for lack of disk space, and saved.
+    /// For lack of disk space: stopped and saved, or, with no file, never started.
     DiskFull,
+    /// Stopped before it began, by the user or the lock: there is nothing to save.
+    Cancelled,
 }
 
 /// What is recorded besides the picture.
@@ -123,6 +134,23 @@ struct Worker {
     pid: Arc<AtomicI32>,
     /// The end the user asked for, told with the file.
     end: End,
+    /// Whether a sound that was asked for did not go into the video.
+    silent: Arc<AtomicBool>,
+    /// From the stop on: whether a frame had gone in by then.
+    began: bool,
+    /// From the stop on: when an encoder that stopped reading is killed.
+    stop_by: Option<Instant>,
+}
+
+impl Worker {
+    /// Kills the child, if it lives: what ends a write the thread is stuck in.
+    fn kill_child(&self) {
+        let pid = self.pid.load(Ordering::SeqCst);
+        if pid > 0 {
+            // SAFETY: the pid of a child of the worker, which resets it to 0 once it has waited
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
 }
 
 impl Drop for Worker {
@@ -131,12 +159,12 @@ impl Drop for Worker {
     /// read would never hear it.
     fn drop(&mut self) {
         let _ = self.ctl.send(Ctl::Kill);
-        let pid = self.pid.load(Ordering::SeqCst);
-        if pid > 0 {
-            // SAFETY: the pid of a child of the worker, which resets it to 0 once it has waited
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-        }
-        if let Some(thread) = self.thread.take() {
+        self.kill_child();
+        // one already stopped may be remuxing a long file: it is not waited for, and the next
+        // start finishes what it leaves
+        if self.stop_by.is_none()
+            && let Some(thread) = self.thread.take()
+        {
             let _ = thread.join();
         }
     }
@@ -150,7 +178,10 @@ struct Active {
     /// What is recorded, in the monitor's pixels, of even size.
     area: Rectangle<i32, Physical>,
     whole_monitor: bool,
-    started: Instant,
+    /// When the encoder took the first frame: until then nothing is said to be recorded.
+    started: Option<Instant>,
+    /// When a start that has not happened is given up.
+    give_up: Instant,
     /// Frames a second.
     fps: u32,
     last: Option<Instant>,
@@ -188,7 +219,9 @@ pub struct Recording {
     next_id: u64,
     /// What the Koema Shells new enough are to be told, once the loop sends it: the path and the
     /// end of the recordings that finished.
-    pub(crate) stopped: Vec<(String, End)>,
+    pub(crate) stopped: Vec<(String, End, bool)>,
+    /// Videos a dead recording left, finished since the start and not told yet.
+    recovered: Vec<PathBuf>,
     ids: [Id; 4],
 }
 
@@ -203,6 +236,7 @@ impl Default for Recording {
             finishing: Vec::new(),
             next_id: 1,
             stopped: Vec::new(),
+            recovered: Vec::new(),
             ids: std::array::from_fn(|_| Id::new()),
         }
     }
@@ -242,14 +276,18 @@ impl Recording {
 
     /// The id of the recording under way, told to the Koema Shells.
     pub(crate) fn active_id(&self) -> Option<u64> {
-        self.active.as_ref().map(|active| active.id)
+        self.active
+            .as_ref()
+            .filter(|active| active.started.is_some())
+            .map(|active| active.id)
     }
 
     /// The seconds the recording under way has lasted.
     pub(crate) fn elapsed(&self) -> u32 {
         self.active
             .as_ref()
-            .map_or(0, |active| active.started.elapsed().as_secs() as u32)
+            .and_then(|active| active.started)
+            .map_or(0, |started| started.elapsed().as_secs() as u32)
     }
 
     /// The mean time taking a frame from the monitor took in the recording under way, for the
@@ -306,6 +344,12 @@ impl State {
             eprintln!("Koema Comp: recording: no home");
             return self.recording_failed_to_start();
         };
+        // looked at before anything is made: the folder may not be there yet, its disk is
+        let there = folder.ancestors().find(|path| path.exists()).unwrap_or(&folder);
+        if (self.recording.free_space)(there).is_some_and(|free| free < FLOOR) {
+            self.recording.stopped.push((String::new(), End::DiskFull, false));
+            return self.tell_recording_stopped();
+        }
         let Some((mkv, mp4)) = reserve(&folder) else {
             eprintln!("Koema Comp: recording: no file could be made in {}", folder.display());
             return self.recording_failed_to_start();
@@ -316,6 +360,7 @@ impl State {
         let (done_out, done) = channel();
         let (written, dropped) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
         let pid = Arc::new(AtomicI32::new(0));
+        let silent = Arc::new(AtomicBool::new(false));
         let job = Job {
             program: self.recording.program.clone(),
             size: (area.size.w, area.size.h),
@@ -330,6 +375,7 @@ impl State {
             done: done_out,
             written: written.clone(),
             pid: pid.clone(),
+            silent: silent.clone(),
         };
         let thread = std::thread::Builder::new()
             .name("koema-recording".into())
@@ -348,13 +394,17 @@ impl State {
                 thread: Some(thread),
                 pid,
                 end: End::Saved,
+                silent,
+                began: false,
+                stop_by: None,
             },
             frames,
             recycled,
             output: output.clone(),
             area,
             whole_monitor,
-            started: now,
+            started: None,
+            give_up: now + START_LIMIT,
             fps,
             last: None,
             pending: true,
@@ -369,15 +419,20 @@ impl State {
             id,
         });
         self.arm_recording_timer();
-        self.tell_recording_started();
         // the first frame is drawn at once
         self.redraw_queued = true;
     }
 
     /// A recording that could not even start is told as failed, with no file.
     fn recording_failed_to_start(&mut self) {
-        self.recording.stopped.push((String::new(), End::Failed));
+        self.recording.stopped.push((String::new(), End::Failed, false));
         self.tell_recording_stopped();
+    }
+
+    /// A video a dead recording left, finished now: the Koema Shell is told of it.
+    pub fn recording_recovered(&mut self, path: PathBuf) {
+        self.recording.recovered.push(path);
+        self.recording_tick();
     }
 
     /// Stops the recording under way, if one is, for `end`; what is recorded is saved. The
@@ -387,7 +442,16 @@ impl State {
             return;
         };
         active.worker.end = end;
+        active.worker.stop_by = Some(Instant::now() + STOP_LIMIT);
         let _ = active.worker.ctl.send(Ctl::Stop);
+        // stopped before it began: there is nothing to save, and the write under way ends now
+        active.worker.began = active.written.load(Ordering::Relaxed) > 0;
+        if !active.worker.began {
+            active.worker.kill_child();
+            if end != End::DiskFull {
+                active.worker.end = End::Cancelled;
+            }
+        }
         // the end of the queue is what tells the writer there are no more frames
         let Active { worker, path, .. } = active;
         self.recording.finishing.push((worker, path));
@@ -404,7 +468,8 @@ impl State {
     /// What every dispatch of the loop does for the recording: the child that died, the files
     /// that were finished, the free space; and what the Koema Shells are to be told.
     pub(crate) fn recording_tick(&mut self) {
-        if self.recording.active.is_none() && self.recording.finishing.is_empty() {
+        let recording = &self.recording;
+        if recording.active.is_none() && recording.finishing.is_empty() && recording.recovered.is_empty() {
             return;
         }
         // the child died, or the writer gave up
@@ -417,29 +482,48 @@ impl State {
             // what the child made before it died is saved if it could be
             self.recording.active = None;
             let path = saved.map(|path| path.to_string_lossy().into_owned());
-            self.recording.stopped.push((path.unwrap_or_default(), End::Failed));
+            self.recording.stopped.push((path.unwrap_or_default(), End::Failed, false));
             self.redraw_queued = true;
         }
         let mut finished = Vec::new();
         self.recording.finishing.retain_mut(|(worker, _)| match worker.done.try_recv() {
             Ok(done) => {
                 // saved is what the file's end was; what asked for the stop says why it stopped
-                let end = if done.end == End::Saved { worker.end } else { done.end };
-                finished.push(Done { end, ..done });
+                // with no file, why it was stopped says more than the failure: cancelled, or the
+                // disk filled while it was starting
+                let asked = done.path.is_none()
+                    && (worker.end == End::Cancelled || worker.end == End::DiskFull && !worker.began);
+                let end = if done.end == End::Saved || asked { worker.end } else { done.end };
+                finished.push((Done { end, ..done }, worker.silent.load(Ordering::Relaxed)));
                 false
             }
             Err(TryRecvError::Disconnected) => {
-                finished.push(Done {
+                let lost = Done {
                     path: None,
                     end: End::Failed,
-                });
+                };
+                finished.push((lost, false));
                 false
             }
-            Err(TryRecvError::Empty) => true,
+            Err(TryRecvError::Empty) => {
+                // stuck writing to an encoder that does not read: it never hears the stop
+                if worker.stop_by.is_some_and(|by| Instant::now() >= by) {
+                    worker.kill_child();
+                }
+                true
+            }
         });
-        for Done { path, end } in finished {
+        for (Done { path, end }, silent) in finished {
+            let silent = silent && path.is_some();
             let path = path.map(|path| path.to_string_lossy().into_owned());
-            self.recording.stopped.push((path.unwrap_or_default(), end));
+            self.recording.stopped.push((path.unwrap_or_default(), end, silent));
+        }
+        // one at a time with the recordings: the message takes a recording's sign down
+        if self.recording.active.is_none() && self.recording.finishing.is_empty() {
+            for path in std::mem::take(&mut self.recording.recovered) {
+                let path = path.to_string_lossy().into_owned();
+                self.recording.stopped.push((path, End::Saved, false));
+            }
         }
         let floor = self.recording.active.as_mut().and_then(|active| {
             let now = Instant::now();
@@ -454,8 +538,26 @@ impl State {
                 self.stop_recording(End::DiskFull);
             }
         }
-        if self.recording.active.as_ref().is_some_and(|active| active.pending) {
+        if self
+            .recording
+            .active
+            .as_ref()
+            .is_some_and(|active| active.pending)
+        {
             self.redraw_queued = true;
+        }
+        if let Some(active) = self.recording.active.as_mut()
+            && active.started.is_none()
+            && active.written.load(Ordering::Relaxed) > 0
+        {
+            active.started = Some(Instant::now());
+        }
+        // a start that hangs: the thread sees its write fail and reports the failure
+        if let Some(active) = self.recording.active.as_ref()
+            && active.written.load(Ordering::Relaxed) == 0
+            && Instant::now() >= active.give_up
+        {
+            active.worker.kill_child();
         }
         self.tell_recording_stopped();
         self.tell_recording_started();
@@ -605,9 +707,12 @@ pub(crate) fn capture(
             active.took += now.elapsed();
             match active.frames.try_send(frame) {
                 Ok(()) => {}
-                // the encoder is behind: this frame is lost, the desktop does not wait
+                // the encoder is behind: this frame is lost, the desktop does not wait. The monitor
+                // is read whole again soon, or a screen now still would never show what it shows.
                 Err(TrySendError::Full(_)) => {
                     active.dropped.fetch_add(1, Ordering::Relaxed);
+                    active.pending = true;
+                    active.texture = None;
                 }
                 Err(TrySendError::Disconnected(_)) => {}
             }
@@ -654,6 +759,37 @@ fn encoder_args(size: (i32, i32), fps: u32, sources: &[&str], mkv: &Path) -> Vec
     args
 }
 
+/// The child is killed when the thread that starts it ends, and so with Koema Comp: left behind,
+/// an encoder would go on recording, and a remux writing under the next start's.
+fn dies_with_its_thread(command: &mut Command) -> &mut Command {
+    let parent = std::process::id() as libc::pid_t;
+    // SAFETY: only async-signal-safe calls between fork and exec
+    unsafe {
+        command.pre_exec(move || {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            // one that died before that line sends no signal
+            if libc::getppid() != parent {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            // Koema Comp blocks SIGINT and SIGTERM to read them as events, and a child inherits
+            // the mask: the encoder would never hear the signal that ends it
+            let mut none: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut none);
+            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+            Ok(())
+        })
+    }
+}
+
+/// `mkv`, held for as long as the file returned lives: none when another process holds it (it
+/// records into it, or remuxes it), or when it cannot be held at all.
+fn hold(mkv: &Path) -> Option<std::fs::File> {
+    // for writing too: NFS gives no exclusive lock otherwise
+    let file = std::fs::File::options().read(true).write(true).open(mkv).ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
 /// What the worker needs.
 struct Job {
     program: PathBuf,
@@ -669,6 +805,7 @@ struct Job {
     done: Sender<Done>,
     written: Arc<AtomicU64>,
     pid: Arc<AtomicI32>,
+    silent: Arc<AtomicBool>,
 }
 
 /// The thread of a recording: finds out which sounds can be had, starts the child, paces the
@@ -680,6 +817,8 @@ fn work(job: Job) {
 }
 
 fn run(job: &Job) -> Done {
+    // from here to the remux's end: no other start of Koema Comp takes it for a leftover
+    let _held = hold(&job.mkv);
     let failed = || Done {
         path: None,
         end: End::Failed,
@@ -694,24 +833,15 @@ fn run(job: &Job) -> Done {
         .filter(|(on, source)| *on && job.pulse.is_some() && probe(&job.program, source))
         .map(|(_, source)| *source)
         .collect();
+    if sources.len() < wanted.iter().filter(|(on, _)| *on).count() {
+        job.silent.store(true, Ordering::Relaxed);
+    }
     let mut command = Command::new(&job.program);
     command
         .args(encoder_args(job.size, job.fps, &sources, &job.mkv))
         .stdin(Stdio::piped())
         .stdout(Stdio::null());
-    // SAFETY: only async-signal-safe calls between fork and exec
-    unsafe {
-        command.pre_exec(|| {
-            // the child dies with whoever started it: this thread lives as long as the child
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-            // Koema Comp blocks SIGINT and SIGTERM to read them as events, and a child inherits
-            // the mask: the encoder would never hear the signal that ends it
-            let mut none: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut none);
-            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
-            Ok(())
-        });
-    }
+    dies_with_its_thread(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => {
@@ -751,11 +881,6 @@ fn run(job: &Job) -> Done {
             }
         }
         if asked_to_stop {
-            // stopped before its first frame's time: the one frame there is is the video
-            if let (0, Some(frame)) = (ticks, &latest) {
-                let _ = stdin.write_all(frame);
-                job.written.fetch_add(1, Ordering::Relaxed);
-            }
             break 'pace false;
         }
         if let Some(frame) = &latest {
@@ -770,6 +895,13 @@ fn run(job: &Job) -> Done {
             if stdin.write_all(frame).is_err() {
                 break 'pace true;
             }
+            // The first write ends only when the encoder reads (a frame is larger than the pipe
+            // holds): the clock starts there. The time it took to load is owed to nobody, as
+            // the frames written in a burst to pay it would get one time stamp and be thrown out.
+            // shortcut: an area of up to 64 KiB a frame (128x128) does not wait; a smaller pipe would
+            if ticks == 0 {
+                next = Some(Instant::now());
+            }
             ticks += 1;
             job.written.fetch_add(1, Ordering::Relaxed);
         } else {
@@ -780,9 +912,17 @@ fn run(job: &Job) -> Done {
         }
     };
     drop(stdin);
+    // it never began (given up, stopped first, or the encoder died): no file at all
+    if ticks == 0 {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(&job.mkv);
+        return failed();
+    }
     if died {
         // the encoder is gone: what it wrote is finished into a file if it can be
         let _ = child.wait();
+        job.pid.store(0, Ordering::SeqCst);
         return Done {
             end: End::Failed,
             ..finish_file(&job.program, &job.mkv, &job.mp4)
@@ -795,10 +935,16 @@ fn run(job: &Job) -> Done {
         unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
         if !wait_for(&mut child, Duration::from_secs(8)) {
             let _ = child.kill();
-            let _ = child.wait();
         }
     }
-    finish_file(&job.program, &job.mkv, &job.mp4)
+    // killed, here or at the time limit of the stop: what it had not written is missing
+    let killed = child.wait().is_ok_and(|status| status.signal() == Some(libc::SIGKILL));
+    job.pid.store(0, Ordering::SeqCst);
+    let mut done = finish_file(&job.program, &job.mkv, &job.mp4);
+    if killed {
+        done.end = End::Failed;
+    }
+    done
 }
 
 /// Waits for `child` to end, up to `limit`.
@@ -816,14 +962,21 @@ fn wait_for(child: &mut Child, limit: Duration) -> bool {
 /// Whether `source` can be opened for a moment, which a Pulse server with no device behind it
 /// refuses.
 fn probe(program: &Path, source: &str) -> bool {
-    Command::new(program)
+    let child = Command::new(program)
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-f", "pulse", "-i", source])
         .args(["-t", "0.05", "-f", "null", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+        .spawn();
+    let Ok(mut child) = child else {
+        return false;
+    };
+    // a server that takes the connection and never answers would hold the thread for ever
+    if !wait_for(&mut child, PROBE_LIMIT) {
+        let _ = child.kill();
+    }
+    child.wait().is_ok_and(|status| status.success())
 }
 
 /// `mkv` remuxed into `mp4`: copied, with its index first, under a hidden name that becomes the
@@ -836,7 +989,7 @@ fn finish_file(program: &Path, mkv: &Path, mp4: &Path) -> Done {
         let _ = std::fs::remove_file(mkv);
     }
     let made = std::fs::metadata(mkv).is_ok_and(|meta| meta.len() > 0)
-        && Command::new(program)
+        && dies_with_its_thread(&mut Command::new(program))
             .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
             .arg(mkv)
             .args(["-c", "copy", "-movflags", "+faststart", "-f", "mp4"])
@@ -845,9 +998,14 @@ fn finish_file(program: &Path, mkv: &Path, mp4: &Path) -> Done {
             .stdout(Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
+        // on the disk before it takes the name, and the name before the original goes
+        && sync(&part)
         && std::fs::rename(&part, mp4).is_ok();
     if made {
-        let _ = std::fs::remove_file(mkv);
+        let folder = mp4.parent().map(std::fs::File::open);
+        if folder.is_some_and(|folder| folder.is_ok_and(|folder| original_may_go(folder.sync_all()))) {
+            let _ = std::fs::remove_file(mkv);
+        }
         Done {
             path: Some(mp4.to_path_buf()),
             end: End::Saved,
@@ -859,6 +1017,24 @@ fn finish_file(program: &Path, mkv: &Path, mp4: &Path) -> Done {
             end: End::Failed,
         }
     }
+}
+
+/// Whether the file at `path` reached the disk.
+fn sync(path: &Path) -> bool {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.sync_all())
+        .is_ok()
+}
+
+/// Whether the original may go, given what the sync of the video's folder answered.
+fn original_may_go(synced: std::io::Result<()>) -> bool {
+    // a system with no sync for folders (network and virtual-machine shares) says so with these
+    synced.map_or_else(
+        |error| matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOTSUP)),
+        |()| true,
+    )
 }
 
 /// `path` with a dot before its name and `suffix` after it: where it is kept hidden.
@@ -950,23 +1126,32 @@ fn videos_folder_in(home: &Path, config: Option<PathBuf>) -> PathBuf {
     }
 }
 
+/// The recovery of a start of Koema Comp: at once, and again when a file the last session had
+/// only just left is old enough; then `told` hears of each video. Blocks for that long.
+pub fn recover_at_start(program: &Path, told: impl Fn(PathBuf)) {
+    let mut videos = recover_leftovers(program);
+    std::thread::sleep(LEFTOVER_AGE + Duration::from_secs(10));
+    videos.extend(recover_leftovers(program));
+    videos.into_iter().for_each(told);
+}
+
 /// At the start: a hidden Matroska file in the recordings' folder that nothing wrote to for a
 /// minute is what a Koema Comp that died left, and still plays. It is finished into an `.mp4`
 /// (named as the recording was, with the hidden name's dot taken off) and, only then, goes.
 /// One that cannot be finished is left where it is, for the user to find: nothing the user
 /// recorded is deleted without being saved. Off the loop; returns how many it finished.
-pub fn recover_leftovers(program: &Path) -> usize {
+pub fn recover_leftovers(program: &Path) -> Vec<PathBuf> {
     let Some(folder) = videos_folder().map(|base| base.join(gettext("Gravações de tela"))) else {
-        return 0;
+        return Vec::new();
     };
     recover_in(program, &folder)
 }
 
-fn recover_in(program: &Path, folder: &Path) -> usize {
+fn recover_in(program: &Path, folder: &Path) -> Vec<PathBuf> {
     let Ok(dir) = std::fs::read_dir(folder) else {
-        return 0;
+        return Vec::new();
     };
-    let mut finished = 0;
+    let mut finished = Vec::new();
     for entry in dir.flatten() {
         let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
         let idle = entry
@@ -980,8 +1165,11 @@ fn recover_in(program: &Path, folder: &Path) -> usize {
             continue;
         }
         let mp4 = folder.join(format!("{stem}.mp4"));
-        if !mp4.exists() && finish_file(program, &path, &mp4).path.is_some() {
-            finished += 1;
+        let Some(_held) = hold(&path) else {
+            continue;
+        };
+        if !mp4.exists() {
+            finished.extend(finish_file(program, &path, &mp4).path);
         }
     }
     finished
@@ -1006,6 +1194,119 @@ mod tests {
         script
     }
 
+    /// A leftover old enough for the recovery, with `said` inside.
+    fn leftover(folder: &Path, said: &[u8]) -> PathBuf {
+        let mkv = folder.join(".Gravação de tela de 2026-01-01 10-00-00.mp4.mkv");
+        std::fs::write(&mkv, said).unwrap();
+        let long_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(&mkv).unwrap().set_modified(long_ago).unwrap();
+        mkv
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let root = crate::short_dir::base().join(format!("koema-comp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    /// The new video is on the disk before the old one goes: one that cannot be synced is not taken.
+    #[test]
+    fn the_original_stays_while_the_new_video_cannot_be_synced() {
+        let root = folder("unsynced");
+        let mkv = leftover(&root, b"matroska");
+        // what stands for a disk that takes no sync: /dev/null answers it with an error
+        let script = root.join("null.sh");
+        executable_file::write_executable(
+            &script,
+            "#!/bin/sh\nfor last; do :; done\nln -sf /dev/null \"$last\"\n",
+        );
+        recover_in(&script, &root);
+        assert!(mkv.exists(), "the only copy went");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// NFS gives an exclusive lock only on a file open for writing.
+    /// A share that has no sync for folders: the video's data is on the disk already.
+    #[test]
+    fn a_folder_with_no_sync_does_not_keep_a_second_copy() {
+        let said = |code| original_may_go(Err(std::io::Error::from_raw_os_error(code)));
+        assert!(original_may_go(Ok(())));
+        assert!(said(libc::EINVAL) && said(libc::ENOTSUP));
+        assert!(!said(libc::EIO) && !said(libc::ENOSPC));
+    }
+
+    #[test]
+    fn a_leftover_is_held_open_for_writing() {
+        let root = folder("write-lock");
+        let held = hold(&leftover(&root, b"matroska")).unwrap();
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&held);
+        let said = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).unwrap();
+        let flags = said.lines().find_map(|line| line.strip_prefix("flags:")).unwrap();
+        let flags = i32::from_str_radix(flags.trim(), 8).unwrap();
+        assert_eq!(flags & libc::O_ACCMODE, libc::O_RDWR);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_leftover_another_process_holds_is_left_alone() {
+        let root = folder("held");
+        let mkv = leftover(&root, b"matroska");
+        let held = std::fs::File::open(&mkv).unwrap();
+        held.try_lock().unwrap();
+        recover_in(&copier(&root), &root);
+        assert!(mkv.exists() && !root.join("Gravação de tela de 2026-01-01 10-00-00.mp4").exists());
+        drop(held);
+        recover_in(&copier(&root), &root);
+        assert!(!mkv.exists() && root.join("Gravação de tela de 2026-01-01 10-00-00.mp4").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The test runs itself again as the process that remuxes, and kills it: the remux goes too.
+    #[test]
+    fn the_remux_dies_with_the_process_that_started_it() {
+        if let Some(root) = std::env::var_os("KOEMA_TEST_REMUX").map(PathBuf::from) {
+            finish_file(&root.join("slow.sh"), &leftover(&root, b"matroska"), &root.join("a.mp4"));
+            return;
+        }
+        let root = folder("remux-dies");
+        executable_file::write_executable(
+            root.join("slow.sh"),
+            "#!/bin/sh\necho $$ > \"$(dirname \"$0\")/pid\"\nexec sleep 30\n",
+        );
+        let mut parent = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "recording::tests::the_remux_dies_with_the_process_that_started_it"])
+            .env("KOEMA_TEST_REMUX", &root)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        let pid = loop {
+            let said = std::fs::read_to_string(root.join("pid")).unwrap_or_default();
+            if let Ok(pid) = said.trim().parse::<i32>() {
+                break pid;
+            }
+            assert!(Instant::now() < until, "no remux");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        parent.kill().unwrap();
+        parent.wait().unwrap();
+        let alive = || {
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| !stat.contains(") Z"))
+        };
+        let until = Instant::now() + Duration::from_secs(5);
+        while alive() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let outlived = alive();
+        if outlived {
+            // SAFETY: the stand-in this test started, by its number
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(!outlived, "the remux went on alone");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_leftover_of_a_dead_koema_comp_is_finished_into_an_mp4_and_a_fresh_one_is_left_alone() {
         let root = crate::short_dir::base().join(format!("koema-comp-leftover-{}", std::process::id()));
@@ -1019,7 +1320,7 @@ mod tests {
         }
         let long_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
         std::fs::File::options().write(true).open(&old).unwrap().set_modified(long_ago).unwrap();
-        assert_eq!(recover_in(&copier(&root), &folder), 1);
+        assert_eq!(recover_in(&copier(&root), &folder).len(), 1);
         let finished = folder.join("Gravação de tela de 2026-01-01 10-00-00.mp4");
         assert_eq!(std::fs::read(&finished).unwrap(), b"matroska");
         assert!(!old.exists(), "finished, so the hidden file goes");
@@ -1028,7 +1329,7 @@ mod tests {
         let broken = folder.join(".Gravação de tela de 2026-01-01 12-00-00.mp4.mkv");
         std::fs::write(&broken, b"x").unwrap();
         std::fs::File::options().write(true).open(&broken).unwrap().set_modified(long_ago).unwrap();
-        assert_eq!(recover_in(Path::new("/bin/false"), &folder), 0);
+        assert!(recover_in(Path::new("/bin/false"), &folder).is_empty());
         assert!(broken.exists(), "kept for the user to find");
         let _ = std::fs::remove_dir_all(&root);
     }

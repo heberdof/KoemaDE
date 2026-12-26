@@ -203,12 +203,14 @@ impl Dispatch<KoemaShellV1, ()> for Received {
                     stopping: false,
                 });
             }
+            koema_shell_v1::Event::RecordingSoundMissing => received.recording_sound_missing = true,
             koema_shell_v1::Event::RecordingStopped { path, reason } => {
-                received.recording = None;
+                let began = received.recording.take().is_some();
+                let silent = std::mem::take(&mut received.recording_sound_missing);
                 let reason = reason
                     .into_result()
                     .unwrap_or(koema_shell_v1::RecordingEnd::Failed);
-                received.recordings_stopped.push((path, reason));
+                received.recordings_stopped.push((path, reason, began, silent));
             }
             koema_shell_v1::Event::SwitcherEntry { toplevel } => received.switcher_entries.push(toplevel),
             koema_shell_v1::Event::SwitcherShow { output, selected } => {

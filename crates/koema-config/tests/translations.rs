@@ -1,5 +1,5 @@
 //! Every catalogue under `po/` (`en.po`, `es.po`, ...) is complete: every text the programs'
-//! sources hand to `gettext`, `ngettext` or `noop` has a translation in it that is not empty and
+//! sources hand to `gettext`, `pgettext`, `ngettext` or `noop` has a translation in it that is not empty and
 //! not fuzzy, with the same placeholders, the same edge spaces and the same final punctuation as the
 //! Portuguese. The texts come from `scripts/po.sh pot`, the same extraction the packages use, so this
 //! needs GNU gettext (`xgettext`), which the Arch container and the PKGBUILDs have. A second list,
@@ -13,6 +13,7 @@ use std::{
 
 #[derive(Default, Debug)]
 struct Entry {
+    /// With a context (`msgctxt`), the context, U+0004 and the text, as gettext itself joins them.
     msgid: String,
     plural: Option<String>,
     msgstr: Vec<String>,
@@ -54,6 +55,7 @@ fn parse(text: &str) -> Vec<Entry> {
     // which string the continuation lines add to: 0 msgid, 1 msgid_plural, 2.. msgstr[i]
     let mut target = 0;
     let mut started = false;
+    let mut context = String::new();
     let finish = |entries: &mut Vec<Entry>, entry: Entry| {
         if !entry.msgid.is_empty() {
             entries.push(entry);
@@ -68,12 +70,14 @@ fn parse(text: &str) -> Vec<Entry> {
         } else if let Some(flags) = line.strip_prefix("#,") {
             current.fuzzy |= flags.contains("fuzzy");
         } else if line.starts_with('#') {
+        } else if line.starts_with("msgctxt") {
+            context = unquote(line) + "\u{4}";
         } else if line.starts_with("msgid_plural") {
             current.plural = Some(unquote(line));
             target = 1;
         } else if line.starts_with("msgid") {
             started = true;
-            current.msgid = unquote(line);
+            current.msgid = std::mem::take(&mut context) + &unquote(line);
             target = 0;
         } else if let Some(rest) = line.strip_prefix("msgstr") {
             started = true;
@@ -150,6 +154,7 @@ fn problems_of(language: &str, pots: &Path) -> (Vec<String>, usize) {
         "koema-login",
         "koema-lock",
         "koema-hw",
+        "koema-loja",
     ] {
         let pot = std::fs::read_to_string(pots.join(format!("{domain}.pot"))).unwrap();
         for text in parse(&pot) {
@@ -224,8 +229,8 @@ fn edge_problem(source: &str, msgstr: &str) -> Option<&'static str> {
     (ending(source) != ending(msgstr) && !am_pm).then_some("final punctuation differs")
 }
 
-/// The string literals that are the direct argument of `gettext(`, `ngettext(` (its two texts) and
-/// `noop(` in every crate's `src`, read by a tokenizer here and not by xgettext.
+/// The string literals that are the direct argument of `gettext(`, `pgettext(` (after its context),
+/// `ngettext(` (its two texts) and `noop(` in every crate's `src`, read by a tokenizer here and not by xgettext.
 fn source_texts() -> BTreeSet<(String, Option<String>)> {
     let mut found = BTreeSet::new();
     let mut files = Vec::new();
@@ -238,7 +243,7 @@ fn source_texts() -> BTreeSet<(String, Option<String>)> {
             let Token::Ident(name) = token else { continue };
             let wanted = match name.as_str() {
                 "gettext" | "noop" => 1,
-                "ngettext" => 2,
+                "ngettext" | "pgettext" => 2,
                 _ => continue,
             };
             if tokens.get(i + 1) != Some(&Token::Punct('(')) {
@@ -248,11 +253,14 @@ fn source_texts() -> BTreeSet<(String, Option<String>)> {
             let Some(Token::Str(text)) = tokens.get(i + 2) else {
                 continue;
             };
-            let plural = match (wanted, tokens.get(i + 3), tokens.get(i + 4)) {
-                (2, Some(Token::Punct(',')), Some(Token::Str(plural))) => Some(plural.clone()),
+            let second = match (wanted, tokens.get(i + 3), tokens.get(i + 4)) {
+                (2, Some(Token::Punct(',')), Some(Token::Str(second))) => Some(second.clone()),
                 _ => None,
             };
-            found.insert((text.clone(), plural));
+            match second {
+                Some(second) if name == "pgettext" => found.insert((format!("{text}\u{4}{second}"), None)),
+                plural => found.insert((text.clone(), plural)),
+            };
         }
     }
     found
@@ -416,6 +424,9 @@ fn every_text_of_the_sources_has_a_translation_in_every_catalogue_with_the_same_
         "po.sh pot: {}",
         String::from_utf8_lossy(&made.stderr)
     );
+    // a context the extraction misses would leave the text in Portuguese, and nothing below sees it
+    let store = parse(&std::fs::read_to_string(out.join("koema-loja.pot")).unwrap());
+    assert!(store.iter().any(|text| text.msgid == "package\u{4}Atualizar"), "pgettext is not extracted");
     let mut languages = std::fs::read_dir(root().join("po"))
         .unwrap()
         .filter_map(|entry| {
@@ -479,4 +490,161 @@ fn the_tokenizer_reads_what_the_source_scan_relies_on() {
     assert_eq!(edge_problem("Sair?", "¿Salir?"), None);
     assert_eq!(edge_problem("Sair?", "Salir"), Some("final punctuation differs"));
     assert_eq!(edge_problem("Sair…", "Salir…"), None);
+}
+
+/// The sentences of the Suspensão das atualizações that the terminal and the screens both show, in
+/// Portuguese, English and Spanish.
+const SUSPENSION: [[&str; 3]; 4] = [
+    [
+        "Atualizações do sistema suspensas por enquanto",
+        "System updates suspended for now",
+        "Actualizaciones del sistema suspendidas por ahora",
+    ],
+    [
+        "Para proteger o seu computador, o KoemaOS suspendeu as atualizações do sistema.",
+        "To protect your computer, KoemaOS has suspended system updates.",
+        "Para proteger tu equipo, KoemaOS suspendió las actualizaciones del sistema.",
+    ],
+    ["Motivo:", "Reason:", "Motivo:"],
+    [
+        "Já estamos resolvendo. Assim que estiver resolvido, as atualizações serão liberadas e você receberá um aviso. \
+         Enquanto isso, pode continuar usando o computador normalmente.",
+        "We are already working on it. As soon as it is resolved, updates will be released and you will get a notice. \
+         Meanwhile, you can keep using your computer as usual.",
+        "Ya lo estamos resolviendo. En cuanto esté resuelto, las actualizaciones se liberarán y recibirás un aviso. \
+         Mientras tanto, puedes seguir usando el equipo normalmente.",
+    ],
+];
+
+/// One word in Portuguese, two in English: a package is updated, the weather is refreshed.
+#[test]
+fn updating_a_package_and_refreshing_the_weather_are_two_texts() {
+    for (language, package, weather) in [("en", "Update", "Refresh"), ("es", "Actualizar", "Actualizar")] {
+        let entries = parse(&std::fs::read_to_string(root().join(format!("po/{language}.po"))).unwrap());
+        let said = |text: &str| entries.iter().find(|entry| entry.msgid == text).map(|entry| entry.msgstr.clone());
+        assert_eq!(said("package\u{4}Atualizar"), Some(vec![package.to_owned()]), "{language}");
+        assert_eq!(said("Atualizar"), Some(vec![weather.to_owned()]), "{language}");
+    }
+    let has = |file: &str, text: &str| std::fs::read_to_string(root().join(file)).unwrap().contains(text);
+    let page = "crates/koema-loja/src/aur_page.rs";
+    assert!(has(page, r#"pgettext("package", "Atualizar")"#));
+    assert!(!has(page, r#"&gettext("Atualizar")"#));
+    assert!(has("crates/koema-shell/src/bar/weather/content.rs", r#"&gettext("Atualizar")"#));
+}
+
+#[test]
+fn a_suspension_is_told_in_the_same_words_on_the_screens_and_in_the_terminal() {
+    let sources = source_texts();
+    for (language, column) in [("en", 1), ("es", 2)] {
+        let entries = parse(&std::fs::read_to_string(root().join(format!("po/{language}.po"))).unwrap());
+        for sentence in SUSPENSION {
+            assert!(sources.contains(&(sentence[0].to_owned(), None)), "not in the sources: {}", sentence[0]);
+            let entry = entries.iter().find(|entry| entry.msgid == sentence[0]).unwrap();
+            assert_eq!(entry.msgstr, [sentence[column]], "{language}");
+        }
+    }
+    // the script of the pacman hook; a tree without the package has only the words above to go by
+    if let Ok(script) = std::fs::read_to_string(root().join("packaging/koema-suspensao/decide")) {
+        for text in SUSPENSION.as_flattened() {
+            assert!(script.contains(&format!("='{text}'")), "not in the terminal: {text}");
+        }
+    }
+}
+
+/// The entries of the Spanish catalogue with one of `words`, whole and in any case, in a translation.
+fn spanish_with(words: &[&str]) -> Vec<String> {
+    let entries = parse(&std::fs::read_to_string(root().join("po/es.po")).unwrap());
+    let has = |text: &String| {
+        text.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| words.contains(&word))
+    };
+    entries
+        .iter()
+        .filter(|entry| entry.msgstr.iter().any(&has))
+        .map(|entry| entry.msgstr.join(" | "))
+        .collect()
+}
+
+/// The Spanish of these programs is the Latin American one, which writes «video». The one exception is the
+/// name of the Videos folder, kept as the system creates it: `xdg-user-dirs` calls it «Vídeos».
+#[test]
+fn spanish_writes_video_without_an_accent() {
+    assert_eq!(spanish_with(&["vídeo", "vídeos"]), ["Vídeos"]);
+}
+
+/// And the person's computer is «equipo» in all of it.
+#[test]
+fn spanish_calls_the_computer_equipo() {
+    let others = [
+        "ordenador",
+        "ordenadores",
+        "computadora",
+        "computadoras",
+        "computador",
+        "computadores",
+    ];
+    assert_eq!(spanish_with(&others), Vec::<String>::new());
+}
+
+/// Forms that only address the reader formally, or nearly so: «usted» and the imperatives and
+/// subjunctives of «usted». The reader is «tú». «puede», «quiere», «su» and «le» are far more often
+/// about something else, so only the phrases below are barred; «entre» is left out, being «between».
+const FORMAL: &str = "usted ustedes abra ábrala acepte active actívelo actualice agregue apague apártelo \
+    arrastre asigne asígnele borre busque cambie cámbiele cierre compílelo compruebe comuníquese conecte \
+    confíe confirme consulte corrija deje déjelo desactive descargue descubra ejecute elija elimine \
+    encienda enciéndala envíe escriba espere fije grabe guarde haga indique inicie instale instálela \
+    instálelo intente inténtelo introduzca lea léala léalo libere mantenga manténgalo mire muévala olvide \
+    pegue pida pídalo ponga presione pruebe pulse quite quítelo reinicie reinstale repita revise revíselo \
+    seleccione siga suelte tenga toque trátelo use vaya vea vuelva";
+
+const FORMAL_PHRASES: [&str; 5] = ["¿quiere", "si quiere", "verdad quiere", "puede seguir", "puede soltar"];
+
+/// The true third persons among them, each with its word and its sentence.
+const NOT_THE_READER: [(&str, &str); 10] = [
+    ("toque", "Abre o cierra el Menú Inicio. Predeterminado: Mod+S en el modo ventana; en la sesión real, ninguno, porque el Menú se abre con un toque de Super."),
+    ("reinicie", "Koema Shell: el bus de sesión volvió; salgo para que Koema Comp me reinicie."),
+    ("deje", "Solo dibuja donde el otro programa lo deje."),
+    ("siga", "La lista de dependencias es demasiado grande para que la Tienda la siga."),
+    ("pida", "Inténtalo de nuevo y, cuando pida la contraseña, escribe la de quien cuida del equipo."),
+    ("instale", "Sin ella la Tienda no tiene qué mostrar. Viene en el paquete archlinux-appstream-data: pide a quien cuida del equipo que lo instale y abre la Tienda de nuevo."),
+    ("acepte", "Esta aplicación no tiene un identificador que el servicio acepte."),
+    ("toque", "Un toque leve en el panel táctil equivale a un clic."),
+    ("use", "Desactívalo para que {nome} solo use lo que ya está instalado."),
+    ("toque", "Toque de Super"),
+];
+
+/// A form right after «se» («hasta que se corrija») speaks of a thing and passes.
+#[test]
+fn spanish_addresses_the_person_as_tu() {
+    let formal: Vec<&str> = FORMAL.split_whitespace().collect();
+    let entries = parse(&std::fs::read_to_string(root().join("po/es.po")).unwrap());
+    let mut used = [false; NOT_THE_READER.len()];
+    let mut found = Vec::new();
+    for entry in &entries {
+        for text in &entry.msgstr {
+            let lower = text.to_lowercase();
+            let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+            let hits = words
+                .iter()
+                .enumerate()
+                .filter(|&(i, word)| formal.contains(word) && (i == 0 || words[i - 1] != "se"))
+                .map(|(_, word)| *word)
+                .chain(FORMAL_PHRASES.into_iter().filter(|phrase| {
+                    // whole words: «si quieres» is not «si quiere»
+                    lower.match_indices(phrase).any(|(at, _)| !lower[at + phrase.len()..].starts_with(char::is_alphanumeric))
+                }));
+            for hit in hits {
+                match NOT_THE_READER.iter().position(|&(word, sentence)| word == hit && text == sentence) {
+                    Some(n) => used[n] = true,
+                    None => found.push(format!("{hit}: {text}")),
+                }
+            }
+        }
+    }
+    let mut sentences: Vec<&str> = found.iter().map(|line| line.split_once(": ").unwrap().1).collect();
+    sentences.sort_unstable();
+    sentences.dedup();
+    assert!(found.is_empty(), "{} sentences in «usted»:\n{}", sentences.len(), found.join("\n"));
+    assert!(used.iter().all(|&u| u), "an exception no sentence needs any more: {used:?}");
 }

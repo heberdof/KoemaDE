@@ -125,6 +125,7 @@ impl Control {
                 if control.showing.get() || asked == control.shown.get().min(100) {
                     return;
                 }
+                crate::view::used();
                 control.asked.set(Some(asked));
                 set_percent(asked);
                 // a server that never says it: its word is taken again

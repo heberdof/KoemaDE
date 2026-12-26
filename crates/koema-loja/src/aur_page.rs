@@ -7,7 +7,7 @@
 
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::{Rc, Weak}};
 
-use gettextrs::{gettext, ngettext};
+use gettextrs::{gettext, ngettext, pgettext};
 use gtk4::{self as gtk, glib, prelude::*};
 use koema_aur::{Choice, Error, Needs, Package as AurPackage, Recipe, Review, Severity, deps::Where, marks::visible};
 use koema_loja::{
@@ -18,6 +18,7 @@ use koema_loja::{
     repo::{self, Request},
 };
 use koema_painel::layout;
+use koema_shell::updates::suspension;
 
 use crate::{
     aur_source::{aur, source_on},
@@ -54,6 +55,9 @@ struct Reviewed {
     system: bool,
 }
 
+/// Told of a change in the page; `false` once it no longer wants to be.
+type Watcher = Box<dyn Fn(&Rc<Ctx>) -> bool>;
+
 /// What the handlers of the page share.
 struct Ctx {
     loja: Weak<Loja>,
@@ -65,7 +69,7 @@ struct Ctx {
     alerts: gtk::Box,
     /// What the recipe needs, as last seen; whoever shows it is in `watchers`.
     needs: RefCell<NeedsState>,
-    watchers: RefCell<Vec<Box<dyn Fn(&Rc<Ctx>) -> bool>>>,
+    watchers: RefCell<Vec<Watcher>>,
 }
 
 enum NeedsState {
@@ -478,10 +482,13 @@ fn cut_lines(shown: &str) -> (String, Vec<i32>) {
     (out, starts)
 }
 
+/// A file on show: its view and the lines marked in it.
+type Shown = (gtk::TextView, Vec<i32>);
+
 /// One file of the recipe, folded; its text is put in the view only when it is opened.
 struct FileView {
     expander: gtk::Expander,
-    view: Rc<RefCell<Option<(gtk::TextView, Vec<i32>)>>>,
+    view: Rc<RefCell<Option<Shown>>>,
 }
 
 impl FileView {
@@ -638,7 +645,7 @@ impl Loja {
         let version = self.installed_name(&name).map(|package| package.version);
         // a request that ended badly stays in the Fila, but the page offers the button again
         let busy = pending.as_ref().is_some_and(|task| task.state().active());
-        let state = format!("{:?}", (pending.as_ref().map(|task| task.id), busy, installed, self.protection.borrow().can_remove(&name), version));
+        let state = format!("{:?}", (pending.as_ref().map(|task| task.id), busy, installed, self.protection.borrow().can_remove(&name), version, suspension::in_force().is_some()));
         if *built.borrow() == state {
             return;
         }
@@ -696,10 +703,10 @@ impl Loja {
         if had_focus {
             let weak = action.downgrade();
             glib::idle_add_local_once(move || {
-                if let Some(action) = weak.upgrade() {
-                    if let Some(button) = crate::sheet::last_button(action.upcast_ref()) {
-                        button.grab_focus();
-                    }
+                if let Some(action) = weak.upgrade()
+                    && let Some(button) = crate::sheet::last_button(action.upcast_ref())
+                {
+                    button.grab_focus();
                 }
             });
         }
@@ -710,28 +717,35 @@ impl Loja {
     fn offer_update(self: &Rc<Self>, ctx: &Rc<Ctx>, action: &gtk::Box, have: String) {
         let (version, cancel) = (ctx.info.version.clone(), self.page.borrow().clone());
         let (ctx, action) = (ctx.clone(), action.clone());
+        let suspended = suspension::in_force().is_some();
         glib::spawn_future_local(async move {
             let (new, old) = (version.clone(), have.clone());
             let order = gio::spawn_blocking(move || koema_aur::updates::vercmp(&new, &old)).await;
-            if cancel.is_cancelled() || !matches!(order, Ok(Ok(std::cmp::Ordering::Greater))) {
+            // the buttons are made again when the suspension comes or ends
+            let stale = cancel.is_cancelled() || suspended != suspension::in_force().is_some();
+            if stale || !matches!(order, Ok(Ok(std::cmp::Ordering::Greater))) {
                 return;
             }
-            let go = gtk::Button::with_label(&gettext("Atualizar"));
-            go.add_css_class("primary");
             let note = gettext("Há uma versão nova no AUR: a instalada é {old} e a receita é {new}.").replace("{old}", &visible(&have)).replace("{new}", &visible(&version));
-            go.update_property(&[gtk::accessible::Property::Description(&note)]);
-            go.connect_clicked(move |button| {
-                button.grab_focus();
-                if let Some(loja) = ctx.loja.upgrade() {
-                    loja.open_recipe(&ctx, &gettext("Atualizar"), None);
-                }
+            let go = (!suspended).then(|| {
+                let go = gtk::Button::with_label(&pgettext("package", "Atualizar"));
+                go.add_css_class("primary");
+                go.update_property(&[gtk::accessible::Property::Description(&note)]);
+                go.connect_clicked(move |button| {
+                    button.grab_focus();
+                    if let Some(loja) = ctx.loja.upgrade() {
+                        loja.open_recipe(&ctx, &pgettext("package", "Atualizar"), None);
+                    }
+                });
+                action.prepend(&go);
+                go
             });
-            action.prepend(&go);
+            let note = if suspended { suspension::aur_text() } else { note };
             let note = text(&note, &["card-description"]);
             note.set_max_width_chars(30);
             note.set_xalign(0.5);
             note.set_justify(gtk::Justification::Center);
-            action.insert_child_after(&note, Some(&go));
+            action.insert_child_after(&note, go.as_ref());
         });
     }
 
@@ -1062,10 +1076,10 @@ fn pick_row(ctx: &Rc<Ctx>, choice: &Choice) -> (gtk::Box, PickRow) {
             let open = !list.is_visible();
             list.set_visible(open);
             change.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
-            if open {
-                if let Some(radio) = radios.iter().find(|r| r.is_active()).or(radios.first()) {
-                    radio.grab_focus();
-                }
+            if open
+                && let Some(radio) = radios.iter().find(|r| r.is_active()).or(radios.first())
+            {
+                radio.grab_focus();
             }
         });
     }

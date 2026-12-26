@@ -483,6 +483,18 @@ fn keys_that_cannot_be_had_are_an_error_of_their_own() {
     assert_eq!(leftovers(&c), 0);
 }
 
+/// Ends what gpg left running for a throwaway home and removes the folder it made for the home's
+/// sockets in the user's runtime one, however the test ends.
+struct GpgHome(PathBuf);
+
+impl Drop for GpgHome {
+    fn drop(&mut self) {
+        for args in [&["--kill", "all"][..], &["--remove-socketdir"]] {
+            let _ = Command::new("gpgconf").arg("--homedir").arg(&self.0).args(args).output();
+        }
+    }
+}
+
 /// Runs gpg on a throwaway home of the test's own (never the machine's keyring).
 fn gpg(home: &Path, args: &[&str]) -> Vec<u8> {
     let out = Command::new("gpg").arg("--homedir").arg(home).args(["--batch", "--quiet", "--pinentry-mode", "loopback", "--passphrase", ""]).args(args).output().unwrap();
@@ -496,6 +508,7 @@ fn a_real_signature_with_the_recipe_key_builds_and_a_signature_of_other_bytes_is
     let c = case("build-signed");
     // a throwaway signing key, made here; the recipe carries its public part in keys/pgp/, as AUR recipes do
     let home = c.dir.join("gnupg");
+    let _sockets = GpgHome(home.clone());
     std::fs::create_dir_all(&home).unwrap();
     std::fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     gpg(&home, &["--quick-gen-key", "Toy Signer", "ed25519", "sign", "never"]);
@@ -508,7 +521,6 @@ fn a_real_signature_with_the_recipe_key_builds_and_a_signature_of_other_bytes_is
     let other = c.dir.join("other");
     std::fs::write(&other, b"not the source").unwrap();
     let bad = gpg(&home, &["--detach-sign", "--output", "-", other.to_str().unwrap()]);
-    let _ = Command::new("gpgconf").arg("--homedir").arg(&home).args(["--kill", "all"]).status();
 
     let offline = Options { keyserver: "hkp://127.0.0.1:1".into(), ..Options::default() };
     let build = |sig: &[u8]| {

@@ -28,7 +28,7 @@ use koema_config::koema_comp::RuleAction;
 
 use crate::{
     animation::monotonic_now,
-    focus::KeyboardFocusTarget,
+    focus::{By, KeyboardFocusTarget},
     frame::{TITLE_BAR_HEIGHT, pending_title_bar_height},
     grabs::MoveSurfaceGrab,
     state::{State, take_floating_geometry},
@@ -108,17 +108,20 @@ struct Tile {
 
 /// The keyboard focus when a Wayland window opened: on an Área de Trabalho in Tiling it enters
 /// the layout after the window that had it, once its first commit tells whether it floats
-/// alone; sent elsewhere by a rule, it gives the focus back to it.
+/// alone.
 struct OpensAfter(RefCell<Option<KeyboardFocusTarget>>);
 
 /// The front one of `windows`, given from back to front, to take the focus as the focused one
-/// leaves: one that is `hidden` in a Pilha only when no other is left.
+/// leaves: one that is `hidden` in a Pilha only when no other is left, and one not drawn yet, which
+/// gets it at its first picture, after those.
 pub(crate) fn front_in_sight<'a>(
     windows: impl Iterator<Item = &'a WindowElement>,
     hidden: impl Fn(&WindowElement) -> bool,
 ) -> Option<WindowElement> {
     let windows: Vec<_> = windows.collect();
-    let in_sight = windows.iter().rev().find(|w| !hidden(w));
+    let drawn = |w: &&&WindowElement| w.has_picture();
+    let in_sight = windows.iter().rev().filter(drawn).find(|w| !hidden(w));
+    let in_sight = in_sight.or_else(|| windows.iter().rev().find(drawn));
     in_sight.or(windows.last()).map(|w| (*w).clone())
 }
 
@@ -295,13 +298,25 @@ impl Workspace {
 
     /// The window shown in place of `window`, shown in its Pilha, as it leaves the screen: the
     /// one before it there, or the one after it when it was the first (note 01, §6), passing
-    /// over the minimised, maximised and fullscreen ones, as [`tabbed`](Self::tabbed) does.
+    /// over the minimised, maximised and fullscreen ones, as [`tabbed`](Self::tabbed) does, and
+    /// over those not drawn yet while there is another.
     /// `None` when it is in none, or no other one takes the piece.
     pub(crate) fn shown_instead(&self, window: &WindowElement) -> Option<WindowElement> {
+        self.shown_instead_of(window, |w| self.takes_piece(w))
+    }
+
+    /// [`shown_instead`](Self::shown_instead), with what `takes_piece` says of the others.
+    pub(crate) fn shown_instead_of(
+        &self,
+        window: &WindowElement,
+        takes_piece: impl Fn(&WindowElement) -> bool,
+    ) -> Option<WindowElement> {
         let stack = &self.stacks[self.stack_of(window)?];
         let at = stack.iter().position(|w| w == window).unwrap();
         let others = (0..at).rev().chain(at + 1..stack.len());
-        others.map(|i| &stack[i]).find(|w| self.takes_piece(w)).cloned()
+        let others: Vec<_> = others.map(|i| &stack[i]).filter(|w| takes_piece(w)).collect();
+        let drawn = others.iter().find(|w| w.has_picture());
+        drawn.or(others.first()).map(|w| (*w).clone())
     }
 
     /// `window` leaves its layout. Shown in a Pilha, another of it takes its place (see
@@ -349,14 +364,14 @@ impl Workspace {
     }
 
     /// Moves `window` to the end of the Pilha of `onto`, a window shown in its layout, where it
-    /// is shown in its stead; a place left empty goes.
-    fn stack_onto(&mut self, window: &WindowElement, onto: &WindowElement) {
+    /// is shown in its stead unless it stays `behind`; a place left empty goes.
+    fn stack_onto(&mut self, window: &WindowElement, onto: &WindowElement, behind: bool) {
         self.unlist(window);
         match self.stack_of(onto) {
             Some(index) => self.stacks[index].push(window.clone()),
             None => self.stacks.push(vec![onto.clone(), window.clone()]),
         }
-        if let Some(place) = self.tiled.iter_mut().find(|w| *w == onto) {
+        if let Some(place) = self.tiled.iter_mut().find(|w| *w == onto).filter(|_| !behind) {
             *place = window.clone();
         }
     }
@@ -511,7 +526,13 @@ impl State {
             (Some(true), Some(kept)) => self.kept_focus_look = Some((kept, window.clone())),
             _ => self.release_focus_look(),
         }
-        let had = self.keyboard().current_focus();
+        // one still to draw, made after the focused one opened, comes before this one
+        let waiting = self
+            .output_of(window)
+            .and_then(|output| self.waiting_on(&output, Some(window)));
+        let had = waiting
+            .map(KeyboardFocusTarget::Window)
+            .or_else(|| self.keyboard_focus());
         if window.toplevel().is_some() {
             window
                 .user_data()
@@ -577,7 +598,7 @@ impl State {
         let Some(output) = self.output_of(window) else {
             return;
         };
-        if workspace.is_some_and(|number| self.open_on_workspace(window, &output, number, had.clone())) {
+        if workspace.is_some_and(|number| self.open_on_workspace(window, &output, number)) {
             return;
         }
         let after = match had {
@@ -606,11 +627,19 @@ impl State {
             self.centre_opened(window);
             return;
         }
+        // hidden in a Pilha, it goes after the one shown there
+        let after = after.map(|after| {
+            let stack = workspace.stack_of(&after).map(|stack| &workspace.stacks[stack]);
+            let shown = stack.and_then(|stack| workspace.tiled.iter().find(|w| stack.contains(w)));
+            shown.cloned().unwrap_or(after)
+        });
+        // a Wayland one is shown, in its Pilha or out of a monóculo, once it takes the keyboard
+        let behind = window.toplevel().is_some();
         match after
             .clone()
             .filter(|after| workspace.stack_new_windows && laid_out.contains(after))
         {
-            Some(onto) => workspace.stack_onto(window, &onto),
+            Some(onto) => workspace.stack_onto(window, &onto, behind),
             None => {
                 let after = after.and_then(|after| workspace.tiled.iter().position(|w| *w == after));
                 let at = after.map_or(workspace.tiled.len(), |index| index + 1);
@@ -620,22 +649,23 @@ impl State {
         // one that asked to be maximised as it opened goes to its piece all the same
         window.set_maximized_state(false);
         // it is shown with the others
-        workspace.monocle = None;
+        if !behind {
+            workspace.monocle = None;
+        }
         self.fit_maximized_windows();
         self.keep_floating_in_front(window);
     }
 
-    /// Sends `window`, just opened on `output` and focused if it took the focus from `had`,
-    /// to `output`'s Área de Trabalho `number` (from 1), as a rule of the file says, unless that
-    /// is the one shown: it waits there in front, as a window sent there, and the focus goes
-    /// back. False when it stays on the one shown: that one is asked, it is the child of a
-    /// window (it goes with that one), or the Área is not there.
+    /// Sends `window`, just opened on `output`, to `output`'s Área de Trabalho `number` (from 1),
+    /// as a rule of the file says, unless that is the one shown: it waits there in front, as a
+    /// window sent there, and never has the keyboard here. False when it stays on the one shown:
+    /// that one is asked, it is the child of a window (it goes with that one), or the Área is not
+    /// there.
     fn open_on_workspace(
         &mut self,
         window: &WindowElement,
         output: &Output,
         number: u32,
-        had: Option<KeyboardFocusTarget>,
     ) -> bool {
         let workspaces = &self.workspaces[output];
         let index = number as usize - 1;
@@ -668,24 +698,6 @@ impl State {
                 take_floating_geometry(window);
             }
         }
-        // a Wayland one took the focus before it could be matched; deactivated while in the space
-        if self.focused_window().as_ref() == Some(window) {
-            let in_space = |w: &WindowElement| self.space.elements().any(|s| s == w);
-            let serial = SERIAL_COUNTER.next_serial();
-            match had {
-                // a Painel gets it back, the window it gives it back to looking active again
-                Some(KeyboardFocusTarget::Surface(surface)) => {
-                    let before = self.focus_before_layer.clone().filter(in_space);
-                    self.focus_window(before, serial);
-                    let painel = Some(KeyboardFocusTarget::Surface(surface));
-                    self.set_keyboard_focus(painel, serial);
-                }
-                Some(KeyboardFocusTarget::Window(focused)) if in_space(&focused) => {
-                    self.focus_window(Some(focused), serial);
-                }
-                _ => self.focus_window(None, serial),
-            }
-        }
         // out of the space it would never be sent its first configure
         if let Some(toplevel) = window.toplevel()
             && !toplevel.is_initial_configure_sent()
@@ -709,7 +721,8 @@ impl State {
     /// one. One that asks for more than the area is asked for the area, its frame counted, and
     /// one that would hide the window in front goes down and right of that one, while it fits:
     /// the centre again, a little off it if it would cover whole a window the last round put
-    /// there (see [`start_of_round`](Self::start_of_round)), when it does not.
+    /// there (see [`start_of_round`](Self::start_of_round)), when it does not. A window with no
+    /// room for a step along one axis goes only along the other.
     pub(crate) fn centre_opened(&mut self, window: &WindowElement) {
         let Some(tile) = window.user_data().get::<Tile>() else {
             return;
@@ -767,12 +780,25 @@ impl State {
             // a step down and right of the window in front, if this one would cover where its
             // title bar begins, as one the same size does, and fits there whole; else the
             // centre, where a new round of the cascade begins
-            let step = Point::from((TITLE_BAR_HEIGHT, TITLE_BAR_HEIGHT));
-            let stepped = self.cascade_front(window, &output).map(|front| front + step);
+            // none along an axis the window leaves no room for one on: it stays centred there, and
+            // the cascade goes along the other alone
+            let room = |at: i32, len: i32, end: i32| {
+                if at + TITLE_BAR_HEIGHT + len <= end { TITLE_BAR_HEIGHT } else { 0 }
+            };
+            let end = area.loc + area.size.to_point();
+            let step = Point::from((room(place.x, fitted.w, end.x), room(place.y, fitted.h, end.y)));
+            let front = self.cascade_front(window, &output).filter(|_| step != Point::default());
+            let stepped = front.map(|front| {
+                let next = front + step;
+                Point::from((
+                    if step.x == 0 { place.x } else { next.x },
+                    if step.y == 0 { place.y } else { next.y },
+                ))
+            });
             let stepped = stepped.filter(|at| {
                 Rectangle::new(place, fitted).contains(*at) && area.contains_rect(Rectangle::new(*at, fitted))
             });
-            at = stepped.unwrap_or_else(|| self.start_of_round(window, &output, area, fitted, place));
+            at = stepped.unwrap_or_else(|| self.start_of_round(window, &output, area, fitted, place, step));
         }
         tile.opened_at.set(Some(at));
         self.relocate_window(window, at);
@@ -838,7 +864,8 @@ impl State {
     /// new round: the centre of `area`, `place`, unless that would cover whole a window where
     /// [`centre_opened`](Self::centre_opened) put it; then half a title bar's height down and
     /// right of it, so that the left and the top of such a window show, and the quarters around
-    /// that, when each covers one too. The centre when none fits or none is free of that.
+    /// that, when each covers one too; only along the axes of `step`. The centre when none fits
+    /// or none is free of that.
     fn start_of_round(
         &self,
         window: &WindowElement,
@@ -846,6 +873,7 @@ impl State {
         area: Rectangle<i32, Logical>,
         size: Size<i32, Logical>,
         place: Point<i32, Logical>,
+        step: Point<i32, Logical>,
     ) -> Point<i32, Logical> {
         let covers_whole = |at: Point<i32, Logical>| {
             self.space.elements().any(|w| {
@@ -860,7 +888,7 @@ impl State {
         let half = TITLE_BAR_HEIGHT / 2;
         [0, half, half / 2, half + half / 2]
             .into_iter()
-            .map(|by| place + Point::from((by, by)))
+            .map(|by| place + Point::from((by.min(step.x), by.min(step.y))))
             .find(|at| area.contains_rect(Rectangle::new(*at, size)) && !covers_whole(*at))
             .unwrap_or(place)
     }
@@ -902,7 +930,7 @@ impl State {
                 workspace.active = Some(shown.clone());
             }
             if behind(&self.focused_window()) {
-                self.focus_window(Some(shown), SERIAL_COUNTER.next_serial());
+                self.focus_window(Some(shown), SERIAL_COUNTER.next_serial(), By::User);
             }
         }
         self.arrange(&area);
@@ -945,6 +973,30 @@ impl State {
         {
             *monocle = Some(window.clone());
             self.arrange_tiled();
+        }
+    }
+
+    /// `window`, new in the layout shown on its monitor, ends the monóculo there, which is
+    /// returned.
+    pub(crate) fn end_monocle_over(&mut self, window: &WindowElement) -> Option<(Area, WindowElement)> {
+        let area = self.area_of(window)?;
+        let workspace = &mut self.workspaces.get_mut(&area.0)?.list[area.1];
+        let ended = if workspace.lists(window) {
+            workspace.monocle.take()?
+        } else {
+            return None;
+        };
+        self.arrange(&area);
+        Some((area, ended))
+    }
+
+    /// The monóculo that ended is on `window` again, unless its Área went elsewhere since.
+    pub(crate) fn monocle_again(&mut self, area: &Area, window: WindowElement) {
+        let workspaces = self.workspaces.get_mut(&area.0);
+        let workspace = workspaces.and_then(|workspaces| workspaces.list.get_mut(area.1));
+        if let Some(workspace) = workspace.filter(|workspace| workspace.lists(&window)) {
+            workspace.monocle = Some(window);
+            self.arrange(area);
         }
     }
 
@@ -1135,14 +1187,15 @@ impl State {
             let workspace = &workspaces.list[workspaces.visible];
             // also maximised or in tela cheia: the front window could be a hidden one of it
             if workspace.tiled.contains(window)
-                && let Some(instead) = workspace.shown_instead(window)
+                && let Some(instead) = workspace.shown_instead(window).filter(WindowElement::has_picture)
             {
                 return Some(instead);
             }
         }
         let (_, laid_out, index) = self.focused_tile().filter(|(_, l, i)| l[*i] == *window)?;
         let before = index.checked_sub(1).and_then(|i| laid_out.get(i));
-        laid_out.get(index + 1).or(before).cloned()
+        let beside = [laid_out.get(index + 1), before].into_iter().flatten();
+        beside.into_iter().find(|w| w.has_picture()).cloned()
     }
 
     /// `window`'s neighbour in `direction` in its layout, if it has one, and their Área.
@@ -1158,7 +1211,7 @@ impl State {
     pub(crate) fn focus_tile_beside(&mut self, direction: Direction) {
         let focused = self.focused_window();
         if let Some((_, to)) = focused.and_then(|focused| self.tile_beside(&focused, direction)) {
-            self.focus_window(Some(to), SERIAL_COUNTER.next_serial());
+            self.focus_window(Some(to), SERIAL_COUNTER.next_serial(), By::User);
         }
     }
 
@@ -1207,8 +1260,10 @@ impl State {
         } else {
             (neighbour, focused)
         };
-        workspace.stack_onto(window, onto);
-        self.stacks_changed(&area, window);
+        // the one with the keyboard stays in sight till the other draws
+        let behind = !window.has_picture();
+        workspace.stack_onto(window, onto, behind);
+        self.stacks_changed(&area, if behind { onto } else { window });
     }
 
     /// Takes `window`, of a layout, out of its Pilha to a place of its own right after it;
@@ -1278,13 +1333,13 @@ impl State {
     }
 
     /// Shows the window `step` places after `shown`, the one shown in its Pilha (before it when
-    /// negative), going round and passing over the minimised, maximised and fullscreen ones;
-    /// nothing for a window alone. It takes the focus if a window of that Pilha had it.
+    /// negative), going round and passing over the minimised, maximised, fullscreen and not yet
+    /// drawn ones; nothing for a window alone. It takes the focus if a window of that Pilha had it.
     pub(crate) fn cycle_stack(&mut self, shown: &WindowElement, step: isize) {
         let Some((area, next)) = self.next_in_stack(shown, step) else {
             return;
         };
-        self.show_in_stack(&area, &next);
+        self.show_in_stack(&area, &next, By::User);
     }
 
     /// Shows the window `step` places after `shown`, the window shown in its Pilha, as
@@ -1293,7 +1348,7 @@ impl State {
     pub(crate) fn cycle_stack_of(&mut self, shown: &WindowElement, step: isize) {
         // the focus shows it (see `stack_follows_focus`)
         if let Some((_, next)) = self.next_in_stack(shown, step) {
-            self.focus_window(Some(next), SERIAL_COUNTER.next_serial());
+            self.focus_window(Some(next), SERIAL_COUNTER.next_serial(), By::User);
         }
     }
 
@@ -1310,7 +1365,7 @@ impl State {
         let tabbed = workspace.tabbed(shown);
         let next = (1..len)
             .map(|i| &stack[(at + step * i).rem_euclid(len) as usize])
-            .find(|w| tabbed.contains(w))
+            .find(|w| tabbed.contains(w) && w.has_picture())
             .cloned();
         Some((area, next?))
     }
@@ -1370,7 +1425,7 @@ impl State {
         }
         let focused = self.focused_window();
         if in_it(&focused) && focused.as_ref() != Some(shown) {
-            self.focus_window(Some(shown.clone()), SERIAL_COUNTER.next_serial());
+            self.focus_window(Some(shown.clone()), SERIAL_COUNTER.next_serial(), By::User);
         }
         self.arrange(area);
     }
@@ -1383,13 +1438,13 @@ impl State {
             .output_of(window)
             .and_then(|output| self.area_shown_on(&output));
         if let Some(area) = area {
-            self.show_in_stack(&area, window);
+            self.show_in_stack(&area, window, By::Itself);
         }
     }
 
     /// Shows `window`, hidden in a Pilha of `area`, there instead: it takes the monóculo of
     /// the one it hides, and its focus, now or when a hidden Área shows.
-    pub(crate) fn show_in_stack(&mut self, area: &Area, window: &WindowElement) {
+    pub(crate) fn show_in_stack(&mut self, area: &Area, window: &WindowElement, by: By) {
         let focused = self.focused_window();
         let workspace = &mut self.workspaces.get_mut(&area.0).unwrap().list[area.1];
         let Some(stack) = workspace.stacks.iter().find(|stack| stack.contains(window)) else {
@@ -1410,7 +1465,7 @@ impl State {
         let had_focus = focused.as_ref() == Some(place);
         *place = window.clone();
         if had_focus {
-            self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial());
+            self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial(), by);
         }
         self.arrange(area);
     }

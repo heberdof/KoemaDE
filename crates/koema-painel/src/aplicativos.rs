@@ -272,6 +272,19 @@ pub fn rows(dir: &Path, env: &Env) -> Vec<Row> {
         .collect()
 }
 
+/// Why GLib could not save `list`, in the words of the other options.
+pub fn not_saved(list: &Path, error: glib::Error) -> String {
+    use glib::FileError::{Acces, Nospc, Perm, Rofs};
+    use std::io::{Error, ErrorKind};
+    let kind = match error.kind() {
+        Some(Nospc) => ErrorKind::StorageFull,
+        Some(Acces | Perm) => ErrorKind::PermissionDenied,
+        Some(Rofs) => ErrorKind::ReadOnlyFilesystem,
+        _ => ErrorKind::Other,
+    };
+    koema_config::refused(list, &Error::new(kind, error)).reason
+}
+
 /// Makes `id` the app of `kind`, at once: the terminal in `koema-comp.toml`, the rest in the
 /// user's `mimeapps.list`, for every type the kind stands for and, for the file kinds, every other
 /// type of the same subject (`image/*`...) the app declares.
@@ -282,7 +295,7 @@ pub fn choose(dir: &Path, env: &Env, kind: &str, id: &str) -> Result<(), String>
     let file = koema_config::file_in(dir, KoemaComp::FILE);
     if kind == "terminal" {
         let item = (!id.is_empty()).then(|| value(id));
-        return koema_config::set(&file, &["shortcuts", "terminal"], item).map_err(|e| e.to_string());
+        return koema_config::set(&file, &["shortcuts", "terminal"], item).map_err(|e| e.reason);
     }
     let list = env.user_list();
     let keys = glib::KeyFile::new();
@@ -292,7 +305,7 @@ pub fn choose(dir: &Path, env: &Env, kind: &str, id: &str) -> Result<(), String>
             &list,
             glib::KeyFileFlags::KEEP_COMMENTS | glib::KeyFileFlags::KEEP_TRANSLATIONS,
         )
-        .map_err(|e| format!("{}: {e}", list.display()))?;
+        .map_err(|e| koema_config::refused(&list, &std::io::Error::other(e)).reason)?;
     }
     // the rest of the subject's types (bmp, svg...) that the app itself declares
     let family = match kind {
@@ -336,13 +349,13 @@ pub fn choose(dir: &Path, env: &Env, kind: &str, id: &str) -> Result<(), String>
         keys.set_string("Default Applications", mime, &format!("{id};"));
     }
     if let Some(parent) = list.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(parent).map_err(|e| koema_config::refused(&list, &e).reason)?;
     }
-    keys.save_to_file(&list)
-        .map_err(|e| format!("{}: {e}", list.display()))?;
+    // GLib's own save, for a file of the whole desktop: what is not UTF-8 in it stays as it is
+    keys.save_to_file(&list).map_err(|e| not_saved(&list, e))?;
     if kind == "navegador" {
         // the shortcut follows the system's browser: one choice, not two
-        koema_config::set(&file, &["shortcuts", "browser"], None).map_err(|e| e.to_string())?;
+        koema_config::set(&file, &["shortcuts", "browser"], None).map_err(|e| e.reason)?;
     }
     Ok(())
 }

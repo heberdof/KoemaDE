@@ -132,7 +132,7 @@ mod tests {
         let dir = crate::short_dir::base().join(format!("koema-loja-browsers-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("applications")).unwrap();
         std::fs::write(dir.join("applications/org.mozilla.firefox.desktop"), "").unwrap();
-        let found = installed(&[dir.clone()]);
+        let found = installed(std::slice::from_ref(&dir));
         assert_eq!(found.iter().map(|f| f.browser.name).collect::<Vec<_>>(), ["Firefox"]);
         std::fs::remove_dir_all(dir).unwrap();
     }

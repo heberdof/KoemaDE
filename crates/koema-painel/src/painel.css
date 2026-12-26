@@ -647,6 +647,10 @@ tooltip label {
   color: inherit;
 }
 
+.koema-painel .monitor-drawing {
+  font-size: 13px;
+}
+
 /* the cards of the monitors reach the edges of the drawing above them: a flow box child has
  * 4 px of its own all round */
 .koema-painel .monitor-cards flowboxchild {

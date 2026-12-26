@@ -8,8 +8,27 @@ pub mod dbus;
 
 use std::{path::PathBuf, time::Duration};
 
+use gio::prelude::{AppInfoExt, Cast};
+
 /// The most Notificações the Histórico keeps: past it the oldest goes.
 pub const MAX_HISTORY: usize = 100;
+
+/// The installed app a `desktop-entry` names, one the person may see and open: found by its id in
+/// the app folders, never a path or a command of the sender's.
+pub fn program(entry: &str) -> Option<gio_unix::DesktopAppInfo> {
+    if entry.contains('/') {
+        return None;
+    }
+    // an id may end in ".desktop" of its own (org.telegram.desktop): that file first
+    gio_unix::DesktopAppInfo::new(&format!("{entry}.desktop"))
+        .or_else(|| {
+            entry
+                .ends_with(".desktop")
+                .then(|| gio_unix::DesktopAppInfo::new(entry))
+                .flatten()
+        })
+        .filter(|app| app.should_show() && crate::accounts::parental::current().allows(app.upcast_ref()))
+}
 
 /// The most letters kept of what an app sends, each as shown: its name, a title, a body and the
 /// label of an action; and the most actions. Any program on the bus sends as much as it likes,
@@ -36,6 +55,9 @@ pub const DEFAULT_LIFE: Duration = Duration::from_secs(5);
 /// The category of a Lembrete of the calendar. Its Aviso comes through the Não perturbe, as an
 /// urgent one does, without the looks of one.
 pub const REMINDER: &str = "x-koema.calendar.reminder";
+/// The category of what the Koema Shell tells of a Suspensão das atualizações. Its card shows the
+/// whole text, which the approved sentences and the Motivo make longer than the lines of the others.
+pub const SUSPENSION: &str = "x-koema.updates.suspension";
 
 /// The most bytes of pixels kept for one Notificação's picture (1024 by 1024 with alpha): any
 /// program on the bus can send one, and a hundred stay in the Histórico.
@@ -287,13 +309,25 @@ impl Notifications {
         ))
     }
 
-    /// The app `sender` left the bus: its Notificações stay, with nothing left to choose.
-    /// Whether any changed.
-    pub fn sender_left(&mut self, sender: &str) -> bool {
+    /// The app of unique name `sender` left the bus: nobody would hear an action of its
+    /// Notificações any more. Only the default one of those whose `desktop-entry` `opens` a
+    /// program stays, to open it, and their sender is left empty: one that comes back is a new
+    /// one to the bus. Whether anything changed.
+    pub fn sender_left(&mut self, sender: &str, opens: impl Fn(&str) -> bool) -> bool {
         let mut changed = false;
         for notification in self.list.iter_mut().filter(|n| n.sender == sender) {
-            changed |= !notification.actions.is_empty();
-            notification.actions.clear();
+            if notification.actions.is_empty() {
+                continue;
+            }
+            changed = true;
+            if notification.desktop_entry.as_deref().is_some_and(&opens) {
+                notification.actions.retain(|action| action.key == "default");
+            } else {
+                notification.actions.clear();
+            }
+            if !notification.actions.is_empty() {
+                notification.sender.clear();
+            }
         }
         changed
     }
@@ -408,8 +442,8 @@ pub struct Avisos {
     /// Oldest first: the first is the one at the bottom.
     shown: Vec<Aviso>,
     /// In the order they came, each with how long its Aviso will stay, whether it comes through
-    /// the Não perturbe, and whether it [yields](Aviso::yields).
-    waiting: Vec<(u32, Option<Duration>, bool, bool)>,
+    /// the Não perturbe, whether it [yields](Aviso::yields), and whether it is urgent.
+    waiting: Vec<(u32, Option<Duration>, bool, bool, bool)>,
     /// With the Não perturbe on, or a window in tela cheia in front where the Avisos would
     /// show: only an urgent Notificação or a Lembrete that arrives gets an Aviso.
     quiet: bool,
@@ -422,6 +456,14 @@ struct Aviso {
     /// Whether it leaves for one that arrives when none on screen would leave by itself: any
     /// but an urgent one, and a passing one, which would end with its Aviso.
     yields: bool,
+    /// Whether it is urgent: it passes those that wait.
+    critical: bool,
+    /// Whether it has no surface: a Painel covers it, and an urgent one may take its place.
+    aside: bool,
+    /// Since when it is on screen with its surface.
+    since: Duration,
+    /// Whether it stays by itself and was given a time to leave, for one that waits.
+    leaving: bool,
     /// When it leaves; `None` for one that stays, or whose time is held.
     until: Option<Duration>,
     /// The time left to one under the pointer, which holds it.
@@ -451,17 +493,21 @@ impl Avisos {
         let yields = !critical && !notification.transient;
         let urgent = critical || notification.category.as_deref() == Some(REMINDER);
         if let Some(aviso) = self.shown.iter_mut().find(|aviso| aviso.id == id) {
-            (aviso.urgent, aviso.yields) = (urgent, yields);
+            (aviso.urgent, aviso.yields, aviso.critical) = (urgent, yields, critical);
+            aviso.leaving = false;
             match &mut aviso.held {
                 Some(left) => *left = life,
                 None => aviso.until = life.map(|life| now + life),
             }
+            // it may be the one that was leaving for one that waits
+            self.fill(now);
         } else if let Some(waiting) = self.waiting.iter_mut().find(|waiting| waiting.0 == id) {
-            (waiting.1, waiting.2, waiting.3) = (life, urgent, yields);
+            (waiting.1, waiting.2, waiting.3, waiting.4) = (life, urgent, yields, critical);
+            self.fill(now);
         } else if self.quiet && !urgent {
             return false;
         } else {
-            self.waiting.push((id, life, urgent, yields));
+            self.waiting.push((id, life, urgent, yields, critical));
             self.fill(now);
         }
         true
@@ -474,7 +520,7 @@ impl Avisos {
 
     /// The Não perturbe was turned on: the Avisos that are not urgent leave the screen, and
     /// those that waited for room wait no more. Their ids, for [`Notifications::left_screen`].
-    pub fn silence(&mut self) -> Vec<u32> {
+    pub fn silence(&mut self, now: Duration) -> Vec<u32> {
         let shown = self
             .shown
             .iter()
@@ -488,6 +534,7 @@ impl Avisos {
         let gone = shown.chain(waiting).collect();
         self.shown.retain(|aviso| aviso.urgent);
         self.waiting.retain(|waiting| waiting.2);
+        self.fill(now);
         gone
     }
 
@@ -509,7 +556,11 @@ impl Avisos {
             return;
         };
         match (over, aviso.held) {
-            (true, None) => aviso.held = Some(aviso.until.take().map(|until| until.saturating_sub(now))),
+            (true, None) => {
+                aviso.held = Some(aviso.until.take().map(|until| until.saturating_sub(now)));
+                // one on its way out passes its turn at once
+                self.fill(now);
+            }
             (false, Some(left)) => {
                 aviso.until = left.map(|left| now + left);
                 aviso.held = None;
@@ -519,6 +570,25 @@ impl Avisos {
             }
             _ => {}
         }
+    }
+
+    /// The Aviso of `id` has no surface, or has one again: its time stops meanwhile, as under the
+    /// pointer, and an urgent one that waits may take its place.
+    pub fn set_aside(&mut self, id: u32, aside: bool, now: Duration) {
+        let Some(aviso) = self.shown.iter_mut().find(|aviso| aviso.id == id) else {
+            return;
+        };
+        aviso.aside = aside;
+        if !aside {
+            aviso.since = now;
+        }
+        self.hover(id, aside, now);
+        self.fill(now);
+    }
+
+    /// Whether `id` has an Aviso, or waits for one.
+    pub fn has(&self, id: u32) -> bool {
+        self.shown.iter().any(|aviso| aviso.id == id) || self.waiting.iter().any(|waiting| waiting.0 == id)
     }
 
     /// The Avisos whose time is over at `now` leave the screen: their ids, for
@@ -546,28 +616,70 @@ impl Avisos {
         self.shown.iter().map(|aviso| aviso.id).collect()
     }
 
-    /// Those that wait come in while there is room; the time of each counts from then.
+    /// Those that wait come in while there is room, the urgent ones first; the time of each counts
+    /// from then. One that yields is on screen [`DEFAULT_LIFE`] at least before it gives its place
+    /// to one that waits. An urgent one never waits for that: with no room it takes the place of
+    /// the newest one set aside, or of the newest one still in its first [`DEFAULT_LIFE`]; that one
+    /// goes back to the head of the line with the time it had left: never more than
+    /// [`MAX_ON_SCREEN`].
     fn fill(&mut self, now: Duration) {
-        while self.shown.len() < MAX_ON_SCREEN && !self.waiting.is_empty() {
-            let (id, life, urgent, yields) = self.waiting.remove(0);
+        // whether one has to leave for another is decided again each time
+        for aviso in &mut self.shown {
+            if std::mem::take(&mut aviso.leaving) {
+                aviso.until = None;
+                if let Some(held) = &mut aviso.held {
+                    *held = None;
+                }
+            }
+        }
+        let stays = |aviso: &Aviso| aviso.until.is_none() && !matches!(aviso.held, Some(Some(_)));
+        let yields = |aviso: &Aviso| aviso.yields && aviso.held.is_none();
+        while !self.waiting.is_empty() {
+            let next = self.waiting.iter().position(|waiting| waiting.4);
+            let mut back = None;
+            if self.shown.len() >= MAX_ON_SCREEN {
+                let aside = |aviso: &Aviso| aviso.aside && !aviso.critical;
+                // an urgent one does not wait for the time an ordinary one is being shown
+                let shown_first = self.shown.iter().all(stays)
+                    && self
+                        .shown
+                        .iter()
+                        .find(|aviso| yields(aviso))
+                        .is_some_and(|oldest| oldest.since + DEFAULT_LIFE > now);
+                let place = next.and_then(|_| {
+                    let newest = || self.shown.iter().rposition(yields).filter(|_| shown_first);
+                    self.shown.iter().rposition(aside).or_else(newest)
+                });
+                let Some(place) = place else {
+                    break;
+                };
+                back = Some(self.shown.remove(place));
+            }
+            let (id, life, urgent, yields, critical) = self.waiting.remove(next.unwrap_or(0));
+            if let Some(back) = back {
+                let left = back.held.flatten();
+                self.waiting
+                    .insert(0, (back.id, left, back.urgent, back.yields, false));
+            }
             self.shown.push(Aviso {
                 id,
                 urgent,
                 yields,
+                critical,
+                aside: false,
+                since: now,
+                leaving: false,
                 until: life.map(|life| now + life),
                 held: None,
             });
         }
         // one still waits and none on screen would leave by itself: the oldest that yields, and
-        // is not under the pointer, leaves now, so that what arrives is seen
-        let stays = |aviso: &Aviso| aviso.until.is_none() && !matches!(aviso.held, Some(Some(_)));
+        // is not under the pointer, leaves once it was seen, so that what arrives is seen too
         if !self.waiting.is_empty() && self.shown.iter().all(stays) {
-            let oldest = self
-                .shown
-                .iter_mut()
-                .find(|aviso| aviso.yields && aviso.held.is_none());
+            let oldest = self.shown.iter_mut().find(|aviso| yields(aviso));
             if let Some(oldest) = oldest {
-                oldest.until = Some(now);
+                let seen = now.max(oldest.since + DEFAULT_LIFE);
+                (oldest.until, oldest.leaving) = (Some(seen), true);
             }
         }
     }

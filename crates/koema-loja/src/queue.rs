@@ -293,6 +293,9 @@ impl Handle {
     }
 }
 
+/// Called when a task ends.
+type Ender = Rc<dyn Fn(&Rc<Task>)>;
+
 #[derive(Default)]
 struct Inner {
     tasks: RefCell<Vec<Rc<Task>>>,
@@ -300,7 +303,7 @@ struct Inner {
     /// The task whose turn it is.
     running: Cell<Option<u64>>,
     watchers: RefCell<Vec<Rc<dyn Fn()>>>,
-    enders: RefCell<Vec<Rc<dyn Fn(&Rc<Task>)>>>,
+    enders: RefCell<Vec<Ender>>,
 }
 
 /// The Fila: cheap to clone, one for the whole application.

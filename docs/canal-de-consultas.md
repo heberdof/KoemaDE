@@ -227,7 +227,7 @@ Uma conexão manda `{"query":"events"}` e passa a ser assinante: recebe o estado
 |---|---|---|
 | `workspace` | `workspace`: o objeto da consulta `workspaces` | Uma Área de Trabalho foi criada ou mudou: modo, layout, monóculo, lugares do layout e pilhas, "janelas novas entram na pilha", se é a mostrada, o monitor ou a posição nele. |
 | `window` | `window`: o objeto da consulta `windows` | Uma janela abriu ou mudou: título, aplicativo, Área de Trabalho, flutuante, minimizada, maximizada, tela cheia. O `focused` do objeto vale para o momento da linha, mas a troca de foco sozinha não gera este evento. |
-| `focus` | `window`, `workspace`: os números, ou `null` | O foco do teclado passou a outra janela, ou a nenhuma, ou a Área de Trabalho ativa passou a ser outra. |
+| `focus` | `window`, `workspace`: os números, ou `null` | O foco do teclado passou a outra janela, ou a nenhuma, ou a Área de Trabalho ativa passou a ser outra. O evento `focus` de uma janela nova sai quando ela aparece na tela, e não quando é criada. |
 | `window-closed` | `id` | A janela não existe mais. |
 | `workspace-removed` | `id` | A Área de Trabalho foi removida; as janelas dela aparecem em eventos `window`, com a Área nova. |
 | `config-reloaded` |  | O `koema-comp.toml` foi relido, com ou sem erros. O que mudou nas Áreas vem nos eventos seguintes. |

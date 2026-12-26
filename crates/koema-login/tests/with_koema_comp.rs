@@ -436,8 +436,7 @@ struct Session {
 
 /// `name` that no other test uses: each run empties the folder of its name first.
 fn runtime_dir(name: &str) -> PathBuf {
-    let dir = short_dir::folder(&format!("runtime-login-{name}"));
-    dir
+    short_dir::folder(&format!("runtime-login-{name}"))
 }
 
 fn accounts() -> HashMap<&'static str, (Kind, &'static str)> {
@@ -530,6 +529,14 @@ impl Session {
             koema_comp, login, ..
         } = self;
         koema_comp.type_key(login, code);
+    }
+
+    fn back_tab(&mut self) {
+        let Self {
+            koema_comp, login, ..
+        } = self;
+        // Shift+Tab, in evdev codes
+        koema_comp.chord(login, &[42, 15]);
     }
 
     /// Types `text` and waits for the entry to hold that many characters.
@@ -864,6 +871,118 @@ fn reboot_and_power_off_ask_logind_without_interaction() {
         s.logind.acted(),
         [("Reboot".to_owned(), false), ("PowerOff".to_owned(), false)]
     );
+}
+
+/// The screen refreshed while a name is typed, as when logind answers something: what is typed
+/// stays, and the next letter goes after it.
+#[test]
+fn a_name_being_typed_survives_the_screen_being_refreshed() {
+    let mut s = Session::start("digitando", "yes", None, true);
+    let entry = s.entry("Usuário");
+    s.type_into(&entry, "an");
+    s.logind.script.lock().unwrap().refused = Some("recusado pelo teste");
+    let restart = s.wait("Reiniciar free", |screen| {
+        screen.find("button", "Reiniciar").filter(|b| b.sensitive).cloned()
+    });
+    s.seen.click(&restart);
+    s.says("recusado pelo teste");
+    s.type_text("a");
+    let Session {
+        koema_comp,
+        login,
+        seen,
+        ..
+    } = &mut s;
+    let mut turns = 0;
+    koema_comp.run_until(login, "the letter in", |_| {
+        turns += 1;
+        (turns > 200).then_some(())
+    });
+    assert_eq!(seen.text(&entry), "ana");
+}
+
+/// Tab and Shift+Tab go through every control of the screen, in order, and round.
+#[test]
+fn tab_goes_through_every_control_and_round() {
+    let mut s = Session::start("tab", "yes", None, true);
+    s.entry("Usuário");
+    s.wait("both power buttons free", |screen| {
+        screen.find("button", "Reiniciar").filter(|b| b.sensitive)?;
+        screen.find("button", "Desligar").filter(|b| b.sensitive).map(|_| ())
+    });
+    walk(
+        &mut s,
+        "Usuário",
+        &[
+            (false, "Entrar"),
+            (false, "Reiniciar"),
+            (false, "Desligar"),
+            (false, "Usuário"),
+            (true, "Desligar"),
+            (true, "Reiniciar"),
+            (true, "Entrar"),
+            (true, "Usuário"),
+        ],
+    );
+}
+
+/// The same while the password is asked: the field of the answer and Cancelar in the round.
+#[test]
+fn tab_goes_round_while_the_password_is_asked() {
+    let mut s = Session::start("tab-senha", "yes", None, true);
+    s.log_in_as("ana", "Senha:");
+    s.wait("both power buttons free", |screen| {
+        screen.find("button", "Reiniciar").filter(|b| b.sensitive)?;
+        screen.find("button", "Desligar").filter(|b| b.sensitive).map(|_| ())
+    });
+    walk(
+        &mut s,
+        "Senha:",
+        &[
+            (false, "Cancelar"),
+            (false, "Entrar"),
+            (false, "Reiniciar"),
+            (false, "Desligar"),
+            (false, "Senha:"),
+            (true, "Desligar"),
+        ],
+    );
+}
+
+/// Tab, or Shift+Tab when `back`, from the control named `from`: each time to the one named.
+fn walk(s: &mut Session, from: &str, steps: &[(bool, &str)]) {
+    let has = |screen: &Screen| (screen.nodes().iter()).find(|n| n.focused).map(|n| n.name.clone());
+    let mut was = from.to_owned();
+    for &(back, next) in steps {
+        if back {
+            s.back_tab();
+        } else {
+            s.key(15);
+        }
+        was = s.wait(&format!("the keyboard from {was} to {next}"), |screen| {
+            has(screen).filter(|now| now == next)
+        });
+    }
+}
+
+/// The keyboard on a power button stays there through a refresh of the screen.
+#[test]
+fn the_keyboard_on_a_power_button_survives_the_screen_being_refreshed() {
+    let mut s = Session::start("desligar", "yes", None, true);
+    s.entry("Usuário");
+    let restart = s.wait("Reiniciar free", |screen| {
+        screen.find("button", "Reiniciar").filter(|b| b.sensitive).cloned()
+    });
+    // the chain goes round: back from the field is the last of the screen
+    s.back_tab();
+    let on_off = |screen: &Screen| {
+        screen.find("button", "Desligar").filter(|b| b.focused).map(|_| ())
+    };
+    s.wait("the keyboard on Desligar", on_off);
+    s.logind.script.lock().unwrap().refused = Some("recusado pelo teste");
+    s.seen.click(&restart);
+    s.says("recusado pelo teste");
+    s.wait("the keyboard still on Desligar", on_off);
 }
 
 #[test]

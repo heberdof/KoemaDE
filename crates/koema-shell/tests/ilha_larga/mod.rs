@@ -219,9 +219,9 @@ fn fits(measured: &Measured, width: i32) {
 }
 
 /// Of the Ilha with `right` on a monitor of `monitor` with the text at `text_scale`: the bar is
-/// within the monitor, nothing is cut, and what shows is the start of the bar, `count` Widgets of
-/// `all` (the Widgets the room hid are the last).
-fn shows(name: &str, monitor: (i32, i32), text_scale: &str, right: &str, all: &[String], count: usize) {
+/// within the monitor, nothing is cut, and what shows is every Widget of `all` but the `hidden`
+/// ones, in the bar's order.
+fn shows(name: &str, monitor: (i32, i32), text_scale: &str, right: &str, all: &[String], hidden: &[&str]) {
     let measured = measure(name, monitor, text_scale, right);
     eprintln!(
         "{monitor:?}, text {text_scale}: shows {} of {}: {}",
@@ -230,19 +230,28 @@ fn shows(name: &str, monitor: (i32, i32), text_scale: &str, right: &str, all: &[
         measured.describe()
     );
     fits(&measured, monitor.0);
-    shows_the_first(&measured, all, count);
+    let left: Vec<&str> = all
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !hidden.contains(name))
+        .collect();
+    assert!(
+        hidden.iter().all(|name| all.iter().any(|known| known == name)),
+        "{hidden:?}: {all:?}"
+    );
+    assert_eq!(measured.names(), left, "{}", measured.describe());
 }
 
 #[test]
 fn the_ilha_with_the_four_more_widgets_shows_all_of_them_on_a_monitor_of_1280_at_the_normal_size() {
     let all = everything("ilha-larga-tudo-1280");
-    shows("ilha-larga-1280", (1280, 720), "1.0", FOUR_MORE, &all, all.len());
+    shows("ilha-larga-1280", (1280, 720), "1.0", FOUR_MORE, &all, &[]);
 }
 
-/// With the text larger the title is shrunk to its floor, and only the Timer, the last, has no room:
-/// the Zonas' 28 px on each side of the centre take it (with 20 px it would fit).
+/// With the text larger there is no room even with the title at its floor: the title goes, the
+/// buttons of the media left, and nothing else (the name of the song is a title and a button).
 #[test]
-fn the_ilha_with_the_four_more_widgets_hides_only_the_last_on_a_monitor_of_1280_with_the_text_larger() {
+fn the_ilha_with_the_four_more_widgets_hides_only_the_title_on_a_monitor_of_1280_with_the_text_larger() {
     let all = everything("ilha-larga-tudo-1280-grande");
     shows(
         "ilha-larga-1280-grande",
@@ -250,30 +259,24 @@ fn the_ilha_with_the_four_more_widgets_hides_only_the_last_on_a_monitor_of_1280_
         "1.5",
         FOUR_MORE,
         &all,
-        all.len() - 1,
+        &[SONG],
     );
 }
 
 #[test]
 fn the_ilha_with_the_four_more_widgets_shows_all_of_them_on_a_monitor_of_1024_at_the_normal_size() {
     let all = everything("ilha-larga-tudo-1024");
-    shows("ilha-larga-1024", (1024, 768), "1.0", FOUR_MORE, &all, all.len());
+    shows("ilha-larga-1024", (1024, 768), "1.0", FOUR_MORE, &all, &[]);
 }
 
-/// With the text larger the processor and the network leave no room for the volume and the layout of
-/// the keyboard (the song is there twice, as a title and as a button): they are the two that go.
+/// With the text larger the processor and the network leave no room for the rest: the title of the
+/// song goes, and every Widget after them stays.
 #[test]
-fn the_ilha_with_the_processor_and_the_network_hides_the_last_on_a_monitor_of_1024_with_the_text_larger() {
+fn the_ilha_with_the_processor_and_the_network_hides_only_the_title_on_a_monitor_of_1024_with_the_text_larger()
+ {
     let right = "\"media\", \"cpu_memory\", \"network_speed\", \"volume\", \"keyboard_layout\"";
     let all = everything_of("ilha-larga-1024-grande-tudo", right);
-    shows(
-        "ilha-larga-1024-grande",
-        (1024, 768),
-        "1.5",
-        right,
-        &all,
-        all.len() - 2,
-    );
+    shows("ilha-larga-1024-grande", (1024, 768), "1.5", right, &all, &[SONG]);
 }
 
 /// The factory's Ilha of before the network, the battery and the notifications joined it is as wide
@@ -382,7 +385,7 @@ fn the_wheel_over_the_volume_of_a_bar_that_does_not_fit_changes_the_volume_and_n
         input::pointer::AxisFrame,
     };
     // the volume alone is wider than the monitor
-    let toml = "[[bar]]\nname = \"main\"\nleft = [\"volume\"]\nright = [\"workspaces\"]\n";
+    let toml = "[[bar]]\nname = \"main\"\nleft = [\"volume\"]\nright = [\"weather\"]\n";
     let mut world = World::start_with("ilha-larga-roda-volume", (50, 400), "1.5", toml);
     let before = world.measure();
     eprintln!("50, volume: {}", before.describe());
@@ -434,11 +437,6 @@ fn everything(name: &str) -> Vec<String> {
     everything_of(name, FOUR_MORE)
 }
 
-/// Asserts that `measured` shows Widgets from the start of `all`, as many as `count` says.
-fn shows_the_first(measured: &Measured, all: &[String], count: usize) {
-    assert_eq!(measured.names(), all[..count], "{}", measured.describe());
-}
-
 /// A bar that fits shows every Widget: the title of the song shrinks first, and nothing is hidden.
 #[test]
 fn a_bar_whose_widgets_fit_hides_none_of_them_even_with_the_title_shrunk() {
@@ -449,32 +447,6 @@ fn a_bar_whose_widgets_fit_hides_none_of_them_even_with_the_title_shrunk() {
     assert_eq!(measured.names(), all, "{}", measured.describe());
 }
 
-/// When the title at its floor is still too much, the last Widgets are the ones that go, the last
-/// first; the bar stays within its monitor and nothing in it is cut or scrolled.
-#[test]
-fn the_last_widgets_that_do_not_fit_are_hidden_the_last_first_and_the_title_keeps_its_floor() {
-    let all = everything("ilha-larga-tudo-some");
-    let mut shown = Vec::new();
-    for width in [1100, 1000, 900, 800] {
-        let measured = measure(
-            &format!("ilha-larga-some-{width}"),
-            (width, 720),
-            "1.0",
-            FOUR_MORE,
-        );
-        eprintln!("{width}: {}", measured.describe());
-        fits(&measured, width);
-        // what is shown is the start of the bar: the ones hidden are the last
-        let names = measured.names();
-        assert!(names.len() <= all.len(), "{}", measured.describe());
-        assert_eq!(names, all[..names.len()], "{}", measured.describe());
-        shown.push(names.len());
-    }
-    // the narrower the monitor, the fewer Widgets, and some do go
-    assert!(shown.windows(2).all(|pair| pair[0] >= pair[1]), "{shown:?}");
-    assert!(shown[3] < all.len(), "{shown:?}");
-}
-
 /// The title of the song shrinks before any Widget is hidden, and never below its floor: the
 /// width of a title of the bar that has nothing else but the song, on a monitor narrower than it.
 #[test]
@@ -483,10 +455,24 @@ fn the_title_of_the_song_shrinks_before_a_widget_is_hidden_and_never_below_its_f
     let whole = measure("ilha-larga-piso-inteiro", (3840, 2160), "1.0", FOUR_MORE)
         .song()
         .2;
+    // the narrowest the title gets on a bar with nothing else: then it goes, the buttons left
     let alone = "[[bar]]\nname = \"main\"\nleft = [\"media\"]\n";
     let floor = {
-        let mut world = World::start_with("ilha-larga-piso", (140, 400), "1.0", alone);
-        world.measure().song().2
+        let mut world = World::start_with("ilha-larga-piso", (600, 400), "1.0", alone);
+        let mut floor = world.measure().song().2;
+        for width in (100..600).rev().step_by(10) {
+            let now = narrowed(&mut world, width);
+            if !now.names().contains(&SONG) {
+                assert!(
+                    now.names().contains(&"Pausar"),
+                    "the buttons stay: {}",
+                    now.describe()
+                );
+                break;
+            }
+            floor = now.song().2;
+        }
+        floor
     };
     eprintln!("the floor is {floor} px, the whole title {whole} px");
     assert!(
@@ -510,13 +496,13 @@ fn the_title_of_the_song_shrinks_before_a_widget_is_hidden_and_never_below_its_f
             "{width}: title {title:?} of {whole}, {} Widgets",
             measured.names().len()
         );
+        hid |= measured.names().len() < count;
         let Some(title) = title else { continue };
         assert!(
             title >= floor,
             "{width}: the title is {title}, under its floor of {floor}"
         );
         shrunk_whole |= measured.names().len() == count && title < whole;
-        hid |= measured.names().len() < count;
     }
     assert!(shrunk_whole, "the title shrank with every Widget still shown");
     assert!(hid, "a Widget was hidden on a narrow enough monitor");
@@ -529,7 +515,11 @@ fn a_hidden_widget_comes_back_when_there_is_room_and_the_bar_does_not_flicker() 
     let mut world = World::start("ilha-larga-volta", (1024, 768), "1.5", FOUR_MORE);
     let before = world.measure();
     eprintln!("1024, text 1.5: {}", before.describe());
-    assert!(!before.names().contains(&"Timer"), "{}", before.describe());
+    assert!(
+        !before.names().contains(&"Velocidade da rede"),
+        "{}",
+        before.describe()
+    );
     // still: the check does not hide and show again
     for _ in 0..6 {
         world.koema_comp.idle(&mut world.shell);
@@ -540,14 +530,244 @@ fn a_hidden_widget_comes_back_when_there_is_room_and_the_bar_does_not_flicker() 
     let deadline = Instant::now() + TIMEOUT;
     loop {
         let now = world.measure();
-        if now.names().contains(&"Timer") {
+        if now.names().contains(&"Velocidade da rede") {
             fits(&now, 1024);
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "the Timer came back: {}",
+            "the speed of the network came back: {}",
             now.describe()
         );
+    }
+}
+
+// ---- the order in which the Widgets leave ----
+
+/// Puts the only monitor of `world` at `width` and waits for the bar to be still.
+fn narrowed(world: &mut World, width: i32) -> Measured {
+    let output = world.koema_comp.state.space.outputs().next().unwrap().clone();
+    world.koema_comp.state.resize_output(&output, (width, 720).into());
+    // longer than a few looks of the bar for room, which bring back one Widget each
+    let until = Instant::now() + Duration::from_millis(900);
+    while Instant::now() < until {
+        world.koema_comp.idle(&mut world.shell);
+    }
+    world.measure()
+}
+
+/// What is missed least leaves first, wherever it stands on the bar: the Clima while the title of the
+/// song is still whole, then the title by itself, the buttons of the media left, then the rest in turn;
+/// and each comes back when there is room again.
+#[test]
+fn what_is_missed_least_leaves_the_bar_first_wherever_it_stands_and_comes_back() {
+    // on the bar the other way round: the ones that stay longest are the last
+    let toml = "[[bar]]\nname = \"main\"\nleft = [\"weather\", \"cpu_memory\", \"network_speed\", \"volume\"]\n\
+                right = [\"media\", \"timer\", \"workspaces\"]\n";
+    let mut world = World::start_with("ilha-larga-ordem", (1920, 720), "1.0", toml);
+    let order = [
+        "Clima",
+        SONG,
+        "Velocidade da rede",
+        "Processador e memória",
+        "Volume",
+        "Pausar",
+        "Timer",
+    ];
+    let all = narrowed(&mut world, 1920);
+    let whole = all.song().2;
+    for name in order {
+        assert!(all.names().contains(&name), "{name}: {}", all.describe());
+    }
+    let mut left = 0;
+    for width in (180..=900).rev().step_by(80) {
+        // until the bar has answered the new width: a loaded machine takes longer than one look
+        let deadline = Instant::now() + TIMEOUT;
+        let (now, gone) = loop {
+            let now = narrowed(&mut world, width);
+            let names = now.names();
+            let gone: Vec<&str> = order
+                .iter()
+                .copied()
+                .filter(|name| !names.contains(name))
+                .collect();
+            // under 340 px not even what is left fits, and the bar scrolls to it
+            let held = width < 340 || now.within(width) && now.cut().is_empty();
+            if held && gone == order[..gone.len()] && names.contains(&"Área de Trabalho 1") {
+                break (now, gone);
+            }
+            assert!(Instant::now() < deadline, "{width}: {gone:?}, {}", now.describe());
+        };
+        eprintln!("{width}: gone {gone:?}");
+        if width >= 340 {
+            fits(&now, width);
+        }
+        if gone.is_empty() {
+            assert_eq!(
+                now.song().2,
+                whole,
+                "{width}: the Clima leaves before the title is cut"
+            );
+        }
+        left = left.max(gone.len());
+    }
+    assert!(
+        left >= order.len() - 1,
+        "the monitors were narrow enough: {left} left"
+    );
+    let back = narrowed(&mut world, 1920);
+    let deadline = Instant::now() + TIMEOUT;
+    let mut back = back;
+    while back.names() != all.names() {
+        assert!(Instant::now() < deadline, "all came back: {}", back.describe());
+        back = narrowed(&mut world, 1920);
+    }
+}
+
+/// With the lyrics in the title's place each verse changes what the title asks for: the Clima, which
+/// leaves before the title is cut, is kept or not by the number of letters chosen for the lyrics, and
+/// does not come and go with the verses.
+#[test]
+fn the_verses_in_the_title_do_not_take_the_weather_and_bring_it_back() {
+    let toml = "[[bar]]\nname = \"main\"\nleft = [\"weather\"]\nright = [\"media\", \"volume\"]\n";
+    let mut world = World::start_with("ilha-larga-versos", (1920, 720), "1.0", toml);
+    std::fs::write(
+        world.config.join("media.toml"),
+        "lyrics = true\nlyrics_in_title = true\n",
+    )
+    .unwrap();
+    let mut shown = Vec::new();
+    for width in [500, 580, 660, 740, 820] {
+        let [short, long] = ["sim", "um verso inventado bem mais comprido que o outro"].map(|verse| {
+            sing(&mut world, verse);
+            narrowed(&mut world, width).names().contains(&"Clima")
+        });
+        assert_eq!(
+            short, long,
+            "{width}: the Clima with the short verse and with the long one"
+        );
+        shown.push(short);
+    }
+    assert!(
+        shown.contains(&true) && shown.contains(&false),
+        "the widths reach the edge: {shown:?}"
+    );
+}
+
+/// The player announces `verse` as the line sung now, and the Ilha shows it.
+fn sing(world: &mut World, verse: &str) {
+    announce(world, &format!("[00:00.00]{verse}"), verse);
+}
+
+/// The player announces `text` as its lyrics, and the Ilha shows `shows`.
+fn announce(world: &mut World, text: &str, shows: &str) {
+    use glib::variant::ToVariant;
+    world.player.set(|state| {
+        state
+            .metadata
+            .insert("mpris:length".to_owned(), 400_000_000i64.to_variant());
+        state
+            .metadata
+            .insert("xesam:asText".to_owned(), text.to_variant());
+    });
+    let seen = &world.seen;
+    world
+        .koema_comp
+        .run_until(&mut world.shell, "the words on the Ilha", |_, _| {
+            island_window(&seen.screen(), "main", "headless-1")
+                .says(shows)
+                .then_some(())
+        });
+}
+
+/// The weather and the media with the volume, and the lyrics in the title's place as `media` says.
+fn verses_world(name: &str, media: &str) -> World {
+    let toml = "[[bar]]\nname = \"main\"\nleft = [\"weather\"]\nright = [\"media\", \"volume\"]\n";
+    let world = World::start_with(name, (1920, 720), "1.0", toml);
+    std::fs::write(
+        world.config.join("media.toml"),
+        format!("lyrics = true\nlyrics_in_title = true\n{media}"),
+    )
+    .unwrap();
+    world
+}
+
+/// Between two verses the song's name is back in the title: with a short limit and a long name the
+/// room kept is the name's, and the Clima stays as it is.
+#[test]
+fn the_name_between_two_verses_does_not_take_the_weather_the_verses_leave() {
+    let mut world = verses_world("ilha-larga-entre-versos", "lyrics_width = \"short\"\n");
+    let mut shown = Vec::new();
+    for width in [500, 540, 580, 620, 660, 700, 740, 780, 820] {
+        sing(&mut world, "sim");
+        let sung = narrowed(&mut world, width).names().contains(&"Clima");
+        // the only line has not begun yet: the name is shown
+        announce(&mut world, "[05:00.00]depois", SONG);
+        let between = narrowed(&mut world, width).names().contains(&"Clima");
+        assert_eq!(
+            sung, between,
+            "{width}: the Clima with a verse and between verses"
+        );
+        shown.push(sung);
+    }
+    assert!(
+        shown.contains(&true) && shown.contains(&false),
+        "the widths reach the edge: {shown:?}"
+    );
+}
+
+/// Lyrics with no times never take the title's place, and no room is kept for them.
+#[test]
+fn lyrics_with_no_times_keep_no_room_in_the_title() {
+    use glib::variant::ToVariant;
+    let mut world = verses_world("ilha-larga-sem-tempos", "");
+    world.player.set(|state| {
+        state.metadata = song("Sol", &["Zé"], "Playing").metadata;
+        state
+            .metadata
+            .insert("mpris:trackid".to_owned(), "/outra".to_variant());
+    });
+    let widths = [340, 380, 420, 460, 500, 540, 580, 620, 660];
+    let weather = |world: &mut World| widths.map(|width| narrowed(world, width).names().contains(&"Clima"));
+    let without = weather(&mut world);
+    announce(&mut world, "uma letra sem tempos\noutra linha", "Sol – Zé");
+    // the lyrics are read a moment after they are announced
+    let until = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < until {
+        world.koema_comp.idle(&mut world.shell);
+    }
+    assert_eq!(weather(&mut world), without, "at {widths:?}");
+    assert!(
+        without.contains(&true) && without.contains(&false),
+        "the widths reach the edge: {without:?}"
+    );
+}
+
+/// A title the room has hidden is tried again with the next song: a short name fits where the long one
+/// did not.
+#[test]
+fn a_short_song_brings_back_the_title_the_long_one_lost() {
+    use glib::variant::ToVariant;
+    let toml = "[[bar]]\nname = \"main\"\nright = [\"media\", \"volume\"]\n";
+    let mut world = World::start_with("ilha-larga-curta", (600, 400), "1.0", toml);
+    let mut width = 600;
+    while narrowed(&mut world, width).names().contains(&SONG) {
+        width -= 10;
+        assert!(width > 100, "the long title left");
+    }
+    world.player.set(|state| {
+        state.metadata = song("Sol", &["Zé"], "Playing").metadata;
+        state
+            .metadata
+            .insert("mpris:trackid".to_owned(), "/outra".to_variant());
+    });
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let now = narrowed(&mut world, width);
+        if now.names().contains(&"Sol – Zé") {
+            fits(&now, width);
+            break;
+        }
+        assert!(Instant::now() < deadline, "{width}: {}", now.describe());
     }
 }

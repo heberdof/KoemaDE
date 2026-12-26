@@ -144,6 +144,7 @@ impl Dispatch<KoemaShellV1, ()> for Events {
                 let reason = u32::from(reason.into_result().expect("a recording_end"));
                 events.recordings_stopped.push((path, reason))
             }
+            koema_shell_v1::Event::RecordingSoundMissing => events.sounds_missing += 1,
             koema_shell_v1::Event::DesktopShown { output, shown } => {
                 events.desktops_shown.push((output, shown))
             }

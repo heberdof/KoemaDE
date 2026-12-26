@@ -210,6 +210,11 @@ impl Source {
         self.0.ready.get()
     }
 
+    /// Whether there is a bus to ask PackageKit on.
+    pub fn on_a_bus(&self) -> bool {
+        self.0.connection.is_some()
+    }
+
     /// What a search or an update is doing, while one is.
     pub fn running(&self) -> Option<Running> {
         self.0.running.borrow().clone()

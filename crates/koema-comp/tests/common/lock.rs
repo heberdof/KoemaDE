@@ -36,6 +36,13 @@ pub struct LockScreen {
     pub size: (u32, u32),
 }
 
+/// `client` asks for the lock, and does not wait for the answer.
+#[allow(dead_code)] // not every test file has a lock screen with a connection of its own
+pub fn request(client: &TestClient) -> ExtSessionLockV1 {
+    let manager: ExtSessionLockManagerV1 = client.bind(1);
+    manager.lock(&client.qh, Told::default())
+}
+
 impl Headless {
     /// A new client, marked as the lock screen Koema Comp started, asks for the lock, with a
     /// keyboard to hear the password, and shows nothing yet.

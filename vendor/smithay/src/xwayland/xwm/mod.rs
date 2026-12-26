@@ -1070,6 +1070,12 @@ impl X11Wm {
         self.id
     }
 
+    /// The bits of a window id that tell apart the windows of one client; the others tell the
+    /// client.
+    pub fn resource_id_mask(&self) -> u32 {
+        self.conn.setup().resource_id_mask
+    }
+
     /// Whether or not the XSYNC extension is present
     ///
     /// This can be used to tell if the `_NET_WM_SYNC_REQUEST` protocol can be used.

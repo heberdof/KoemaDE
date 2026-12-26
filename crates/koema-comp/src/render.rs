@@ -592,7 +592,7 @@ impl BackgroundEffects {
         damage_tracker: &mut OutputDamageTracker,
         age: usize,
     ) -> Result<Option<Vec<Rectangle<i32, Physical>>>, DamageError<GlesError>> {
-        self.draw_with(
+        let drawn = self.draw_with(
             state,
             output,
             renderer,
@@ -606,7 +606,11 @@ impl BackgroundEffects {
                 DamageError::Rendering(err) => Some(err),
                 _ => None,
             },
-        )
+        );
+        if drawn.is_ok() {
+            state.locked_frame_shown(output);
+        }
+        drawn
     }
 
     /// Takes the capture bar, the dimming and the outline out of `elements`, which follow the
@@ -687,9 +691,6 @@ impl BackgroundEffects {
             Err(Veto::Off)
         };
         let result = render(renderer, &elements, false, self.direct.is_ok());
-        if result.is_ok() {
-            state.locked_frame_checked(output);
-        }
         let Some(err) = result.as_ref().err().filter(|_| with_blur).and_then(&rendering) else {
             return result;
         };

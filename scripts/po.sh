@@ -11,8 +11,8 @@
 #                               drops the ones the code no longer has; fill the empty ones in
 #
 # Needs GNU gettext (xgettext, msgmerge, msgfmt): `gettext` in the Arch container and in the
-# PKGBUILDs' makedepends. Texts reach xgettext as `gettext("...")`, `ngettext("...", "...", n)`
-# and `noop("...")` (koema_config::noop: a text a table holds and `gettext` is called on later).
+# PKGBUILDs' makedepends. Texts reach xgettext as `gettext("...")`, `pgettext("context", "...")`,
+# `ngettext("...", "...", n)` and `noop("...")` (koema_config::noop: a text a table holds and `gettext` is called on later).
 set -eu
 # the tools own messages, and the order of the texts, do not follow the machine language
 export LC_ALL=C.UTF-8
@@ -48,7 +48,7 @@ pot_of() { # domain, output file
     done
     # shellcheck disable=SC2086
     (cd "$copies" && xgettext --language=Rust --from-code=UTF-8 --no-location \
-        --keyword=gettext --keyword=ngettext:1,2 --keyword=noop \
+        --keyword=gettext --keyword=pgettext:1c,2 --keyword=ngettext:1,2 --keyword=noop \
         --package-name=koema --msgid-bugs-address=koema@localhost --add-comments=TRANSLATORS \
         -o "$2" $sources)
     rm -rf "$copies"
@@ -85,7 +85,7 @@ case ${1:-} in
         done
         ;;
     *)
-        sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' >&2
+        sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' >&2
         exit 2
         ;;
 esac

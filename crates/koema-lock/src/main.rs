@@ -2,6 +2,10 @@
 //! exits 0 once the right password unlocks it. It takes no option: what is checked is the
 //! password of the user, with PAM, and nothing here can change that.
 
+#[macro_use]
+#[path = "../../koema-comp/src/out.rs"]
+mod out;
+
 // gtk4-layer-shell has to be loaded before libwayland-client, or the lock windows become plain
 // windows (the shell does the same in its `main.rs`; `scripts/build-package.sh` checks the order).
 #[link(name = "gtk4-layer-shell")]

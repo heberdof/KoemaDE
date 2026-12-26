@@ -42,6 +42,8 @@ serde_json = "1.0.154"
 png = "0.18"
 
 [dev-dependencies]
+# already in the lock file, for Smithay: the test of the dead outputs writes a line of the log
+tracing = "0.1"
 koema-protocol = { path = "../koema-protocol", features = ["client"] }
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client", "staging", "unstable"] }
@@ -50,3 +52,8 @@ rustix = { version = "1", features = ["event", "fs", "mm", "param", "process"] }
 # the fake logind of the shell's tests (tests/session.rs)
 glib = "0.22.11"
 x11rb = { version = "0.14", features = ["xkb"] }
+
+# `arch_container`: set by scripts/check-arch.sh, it leaves out the test that takes a descriptor from
+# another process, which a Docker container refuses.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(arch_container)"] }

@@ -12,11 +12,13 @@ use std::{
 
 use gettextrs::gettext;
 use gtk4::{self as gtk, prelude::*};
+use koema_config::FileError;
 use koema_painel::aplicativos::{self, Env, Row};
 
 use crate::{
     layout,
-    network_view::{note, wrapped},
+    network_view::{note, note_refused, wrapped},
+    saving::asking,
     service::ServiceLine,
 };
 
@@ -64,9 +66,9 @@ struct Entry {
     list: gtk::DropDown,
     /// The error of a choice, and the app the file names that is no longer there.
     why: gtk::Label,
-    shown: Rc<RefCell<Shown>>,
+    shown: RefCell<Shown>,
     /// Set while the list is given what the file says, which its handler must not write.
-    updating: Rc<Cell<bool>>,
+    updating: Cell<bool>,
 }
 
 /// Puts the sections on `column`.
@@ -80,7 +82,8 @@ pub fn attach(column: &gtk::Box, dir: &Path) {
                 .iter()
                 .find(|(id, _, _)| id == kind)
                 .expect("a kind of the model");
-            let entry = Rc::new(Entry::new(kind, icon, &dir, &env));
+            let entry = Rc::new(Entry::new(kind, icon));
+            entry.listen(&dir, &env);
             group.append(entry.line.root());
             entries.push(entry);
         }
@@ -98,44 +101,70 @@ pub fn attach(column: &gtk::Box, dir: &Path) {
 }
 
 impl Entry {
-    fn new(kind: &'static str, icon: &str, dir: &Path, env: &Env) -> Self {
+    fn new(kind: &'static str, icon: &str) -> Self {
         let line = ServiceLine::new(icon, "", &about(kind));
         let list = gtk::DropDown::from_strings(&[]);
         list.set_valign(gtk::Align::Center);
         line.line.end.append(&list);
         let why = wrapped();
         line.line.text.append(&why);
-        let entry = Self {
+        Self {
             kind,
             line,
             list,
             why,
-            shown: Rc::default(),
-            updating: Rc::default(),
-        };
-        let (dir, env): (PathBuf, Env) = (dir.to_path_buf(), env.clone());
-        let (shown, updating, why) = (entry.shown.clone(), entry.updating.clone(), entry.why.clone());
-        entry.list.connect_selected_notify(move |list| {
-            // before the borrow: the list is given its apps while `shown` is being set
-            if updating.get() {
-                return;
-            }
-            let mut shown = shown.borrow_mut();
-            let Some(i) = (list.selected() as usize).checked_sub(shown.skip) else {
+            shown: RefCell::default(),
+            updating: Cell::new(false),
+        }
+    }
+
+    /// Makes what is chosen in the list the kind's app.
+    fn listen(self: &Rc<Self>, dir: &Path, env: &Env) {
+        let (entry, dir, env): (_, PathBuf, Env) = (Rc::downgrade(self), dir.to_path_buf(), env.clone());
+        self.list.connect_selected_notify(move |list| {
+            let Some(this) = entry.upgrade().filter(|entry| !entry.updating.get()) else {
                 return;
             };
-            if shown.done == Some(i) || i >= shown.ids.len() {
-                return;
-            }
-            match aplicativos::choose(&dir, &env, kind, &shown.ids[i]) {
-                Ok(()) => {
-                    shown.done = Some(i);
-                    note(&why, None);
+            let id = {
+                let mut shown = this.shown.borrow_mut();
+                let Some(i) = (list.selected() as usize).checked_sub(shown.skip) else {
+                    return;
+                };
+                if shown.done == Some(i) || i >= shown.ids.len() {
+                    return;
                 }
-                Err(error) => note(&why, Some(&error)),
+                // before it is known: the same again while a save waits asks for nothing
+                shown.done = Some(i);
+                shown.ids[i].clone()
+            };
+            let (entry, files) = (entry.clone(), (dir.clone(), env.clone()));
+            let put_back = move |reason: &str| {
+                let Some(entry) = entry.upgrade() else {
+                    return;
+                };
+                let rows = aplicativos::rows(&files.0, &files.1);
+                if let Some(row) = rows.iter().find(|row| row.kind == entry.kind) {
+                    entry.show(row);
+                }
+                note_refused(&entry.why, reason);
+            };
+            let refused = {
+                let put_back = put_back.clone();
+                move |answer: Result<(), &FileError>| {
+                    if let Err(error) = answer {
+                        put_back(&error.reason);
+                    }
+                }
+            };
+            match asking(|| aplicativos::choose(&dir, &env, this.kind, &id), refused).0 {
+                Ok(()) => note(&this.why, None),
+                Err(error) => {
+                    this.shown.borrow_mut().done = None;
+                    // not from inside the list's own signal: it gets new items
+                    gtk::glib::idle_add_local_once(move || put_back(&error));
+                }
             }
         });
-        entry
     }
 
     /// What `row` says of the kind: its name, its apps, the one chosen.

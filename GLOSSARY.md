@@ -4,6 +4,8 @@ O ambiente gráfico próprio do KoemaOS: o compositor Wayland e o conjunto de su
 
 ## Language
 
+No espanhol, todos os programas tratam a pessoa por «tú», nunca por «usted»; escreve-se «video», «equipo» para o computador, «máquina virtual», e a pasta «Vídeos» fica com acento.
+
 **KoemaOS**:
 A distribuição Linux de base Arch Linux para a qual este ambiente gráfico é feito, tratada no masculino ("o KoemaOS"), instalada por uma imagem (ISO) com o instalador do Koema. O nome do sistema, no `os-release` e na imagem (`koemaos-AAAA.MM.DD-x86_64.iso`), é KoemaOS (`ID=koemaos`, `ID_LIKE=arch`); "baseado no Arch Linux" diz de onde ele vem, mas o nome Arch não é dado ao sistema.
 
@@ -113,7 +115,7 @@ A caixa pequena com o nome ou o resumo de um item (um Ícone de aplicativo, o re
 _Avoid_: tooltip, balão
 
 **Mostrar a área de trabalho**:
-A ação do Koema Comp que minimiza todas as janelas à vista num monitor e, pedida de novo sem nada ter mudado, as devolve como estavam. Pedida pela faixa no canto da Barra de Tarefas (que só aparece com o ponteiro ou o teclado nela), por atalho ou pelo Canal de consultas. Aqui "área de trabalho" é o fundo da tela, não uma Área de Trabalho.
+A ação do Koema Comp que minimiza todas as janelas à vista num monitor e, pedida de novo sem outra janela aberta, devolvida ou minimizada desde então, as devolve como estavam. Pedida pela faixa no canto da Barra de Tarefas (que só aparece com o ponteiro ou o teclado nela), por atalho ou pelo Canal de consultas. Aqui "área de trabalho" é o fundo da tela, não uma Área de Trabalho.
 _Avoid_: show desktop, espiar
 
 

@@ -301,11 +301,11 @@ const ROOM: i32 = 16;
 /// weather and with one): it is there whole and nothing in it scrolls. It fits with room to spare, so that
 /// nothing is shortened (the title of the song is as wide as on the first monitor, and the bar as
 /// wide as it is there), but on 1024 px with a player and the text at 1,5, or at 1,25 with a battery
-/// too: the Ilha is wider than the monitor, and the title of the song gives way, not the Widgets. Of
-/// its 39 letters it keeps at least 35 at 1,5, and with a battery 34 at 1,25 and 20 at 1,5. That
-/// shorter title is accepted, as the price of icons that grow with the text.
+/// too: there the Ilha would be wider than the monitor, and the weather gives way. Only with a
+/// battery and the text at 1,5 is the title of the song shortened as well, keeping at least 35 of its
+/// 39 letters.
 #[test]
-fn the_factory_ilha_fits_the_small_monitors_and_on_1024_px_the_larger_text_shortens_only_the_title() {
+fn the_factory_ilha_fits_the_small_monitors_and_on_1024_px_the_larger_text_costs_the_weather_first() {
     use crate::{
         weather_server::{Reply, Server},
         weather_widget::{LISBON, Sky, forecast_json},
@@ -359,7 +359,7 @@ fn the_factory_ilha_fits_the_small_monitors_and_on_1024_px_the_larger_text_short
                         );
                         let ilha = factory.ilha();
                         // what comes from the factory, in the Zonas it comes in
-                        for name in ["Clima", "Rede", "Volume", "Notificações"] {
+                        for name in ["Rede", "Volume", "Notificações"] {
                             assert!(ilha.find("button", name).is_some(), "{name}\n{}", ilha.dump());
                         }
                         assert!(
@@ -387,29 +387,31 @@ fn the_factory_ilha_fits_the_small_monitors_and_on_1024_px_the_larger_text_short
                             (seen.0, natural[&(false, media, battery, (scale * 10.0) as i32)].1)
                         });
                         let bar_is_known = natural.contains_key(&state);
-                        if size.0 == 1024 && media && (scale == 1.5 || scale == 1.25 && battery) {
-                            // the ones that do not fit: the title gives way, the bar stays within
-                            // the monitor and the rest is as wide as ever
+                        let tight = size.0 == 1024 && media && (scale == 1.5 || scale == 1.25 && battery);
+                        // the weather is what is missed least: it goes before a letter of the title
+                        assert_eq!(
+                            ilha.find("button", "Clima").is_none(),
+                            tight,
+                            "{state:?}\n{}",
+                            ilha.dump()
+                        );
+                        if tight {
                             let (natural_song, song) = (first.1.unwrap(), song.unwrap());
                             eprintln!(
-                                "the title gives way on {} px, {city}: {song} px of {natural_song}, the bar {} px of {}",
-                                size.0, measured.bar.size.w, first.0
+                                "the weather gives way on {} px, {city}: the title {song} px of {natural_song}, the bar {} px",
+                                size.0, measured.bar.size.w
                             );
+                            let letters = if battery && scale == 1.5 { 35 } else { 39 };
+                            if letters == 35 {
+                                assert!(
+                                    (song - 348).abs() <= 5,
+                                    "the title: {song} px, the manual says 348"
+                                );
+                            }
                             assert!(
-                                song < natural_song && (!bar_is_known || measured.bar.size.w < first.0),
-                                "the title is not shortened: {song} px of {natural_song}, the bar {} px of {}",
-                                measured.bar.size.w,
-                                first.0
-                            );
-                            let letters = match (battery, scale) {
-                                (false, _) => 35,
-                                (true, 1.25) => 34,
-                                (true, _) => 20,
-                            };
-                            assert!(
-                                song * 39 >= natural_song * letters,
-                                "the shorter title accepted on 1024 px with the text at {scale} keeps {letters} of its 39 \
-                                 letters, battery {battery}: {song} px of {natural_song} are fewer"
+                                song <= natural_song && song * 39 >= natural_song * letters,
+                                "on 1024 px with the text at {scale} the title keeps {letters} of its 39 letters, battery \
+                                 {battery}: {song} px of {natural_song}"
                             );
                             assert!(measured.room(size.0) >= 8, "the bar is out of the monitor");
                         } else {
@@ -577,15 +579,87 @@ fn the_factory_ilha_has_the_weather_and_with_no_city_nothing_is_sent() {
     );
 }
 
+/// The widths the manual gives for the factory Ilha, within a few pixels, on a monitor where
+/// nothing gives way.
+#[test]
+fn the_factory_ilha_measures_what_the_manual_says() {
+    use crate::{
+        weather_server::{Reply, Server},
+        weather_widget::{LISBON, Sky, forecast_json},
+    };
+    let server = Server::start(|request, _| {
+        if request.target.starts_with("/v1/search") {
+            return Reply::Json("{}".into());
+        }
+        Reply::Json(forecast_json(&Sky::default(), glib::real_time() / 1_000_000))
+    });
+    let near = |what: &str, width: i32, said: i32| {
+        eprintln!("FACTORY manual: {what}: {width} px (the manual says {said})");
+        assert!(
+            (width - said).abs() <= 5,
+            "{what}: {width} px, the manual says {said}"
+        );
+    };
+    let start = |name: &str, layouts, city: Option<&str>| {
+        let mut factory = Factory::start_full(name, (1920, 1080), None, layouts, |runtime_dir| {
+            std::fs::write(runtime_dir.join("weather-server"), server.base()).unwrap();
+            if let Some(file) = city {
+                std::fs::write(runtime_dir.join("config/koema/weather.toml"), file).unwrap();
+            }
+        });
+        factory.notices(3);
+        if city.is_some() {
+            let (seen, main) = (&factory.seen, factory.main);
+            factory
+                .koema_comp
+                .run_until(&mut factory.shell, "the temperature of the city", |_, _| {
+                    weather_text(&island_window(&seen.screen(), main, "headless-1"))
+                        .filter(|text| text.contains('°'))
+                        .map(drop)
+                });
+        }
+        factory
+    };
+    // the bar with everything, and what the weather takes of it, at 1,0 and at 1,5
+    let everything = |factory: &mut Factory| {
+        [1.0, 1.5].map(|scale| {
+            factory.text(scale);
+            let measured = factory.state(true, true);
+            let at = |name| factory.place(measured.bar, "button", name).expect(name).0;
+            (measured.bar.size.w, at("Rede") - at("Clima"))
+        })
+    };
+
+    let mut factory = start("factory-manual", 2, None);
+    let [(whole, weather), (large, large_weather)] = everything(&mut factory);
+    near("everything, 1,0", whole, 917);
+    near("everything, 1,5", large, 1139);
+    near("the weather, 1,0", weather, 75);
+    near("the weather, 1,5", large_weather, 94);
+    for (scale, said) in [(1.0, 478), (1.5, 537)] {
+        factory.text(scale);
+        let width = factory.state(false, false).bar.size.w;
+        near(&format!("no player and no battery, {scale}"), width, said);
+    }
+    drop(factory);
+
+    let [one, large_one] = everything(&mut start("factory-manual-one-layout", 1, None));
+    near("what one layout saves, 1,0", whole - one.0, 40);
+    near("what one layout saves, 1,5", large - large_one.0, 40);
+
+    let [city, large_city] = everything(&mut start("factory-manual-city", 2, Some(LISBON)));
+    near("with a city, 1,0", city.0, 917);
+    near("with a city, 1,5", large_city.0, 1139);
+}
+
 /// What the factory Ilha measures, to say how much room it has: with no city chosen for the
 /// weather (the icon and the word "Clima") and with a city and a temperature of three characters
 /// ("23°"), on the two small monitors and on a large one (the width the bar has when nothing gives
-/// way), with the text at 1,0 and 1,5, with a player and a battery and with neither. It prints the
-/// widths and asserts only that the Widget is there: whether it fits is
-/// `the_factory_ilha_fits_the_small_monitors_and_on_1024_px_the_larger_text_shortens_only_the_title`. It takes
-/// minutes, so it is `#[ignore]`d: `cargo test -p koema-shell --test with_koema_comp -- --ignored
-/// --nocapture the_factory_ilha_is_measured_with_and_without_a_city`, and the lines that start with
-/// `FACTORY`.
+/// way), with the text at 1,0 and 1,5, with a player and a battery and with neither. It asserts nothing:
+/// it prints the widths, to be read when the numbers of the manual change (those are held by
+/// `the_factory_ilha_measures_what_the_manual_says`). It takes minutes, so it is `#[ignore]`d:
+/// `cargo test -p koema-shell --test with_koema_comp -- --ignored --nocapture
+/// the_factory_ilha_is_measured_with_and_without_a_city`, and the lines that start with `FACTORY`.
 #[test]
 #[ignore]
 fn the_factory_ilha_is_measured_with_and_without_a_city() {
@@ -615,7 +689,6 @@ fn the_factory_ilha_is_measured_with_and_without_a_city() {
                     for battery in [true, false] {
                         let measured = factory.state(media, battery);
                         let ilha = factory.ilha();
-                        ilha.find("button", "Clima").expect("the weather Widget");
                         let text = weather_text(&ilha);
                         let width = factory.place(measured.bar, "button", "Clima").map(|(_, w)| w);
                         let song = factory.place(measured.bar, "label", SONG).map(|(_, w)| w);
@@ -631,4 +704,124 @@ fn the_factory_ilha_is_measured_with_and_without_a_city() {
             }
         }
     }
+}
+
+/// Before the shell starts: a program on the camera, in the graph of PipeWire's stand-in.
+pub fn camera_in_use(runtime_dir: &std::path::Path) {
+    use crate::privacy_widget::{link, node, stand_in};
+    use serde_json::json;
+    let dump = runtime_dir.join("pw-dump");
+    std::fs::create_dir_all(&dump).unwrap();
+    let graph = json!([
+        node(
+            11,
+            "Video/Source",
+            json!({ "node.name": "camera", "media.role": "Camera" })
+        ),
+        node(
+            12,
+            "Stream/Input/Video",
+            json!({ "application.name": "Reunião", "application.icon-name": "camera-web" })
+        ),
+        link(13, 11, 12, "active"),
+    ]);
+    std::fs::write(
+        dump.join("feed"),
+        format!("{}\n", serde_json::to_string_pretty(&graph).unwrap()),
+    )
+    .unwrap();
+    stand_in(&dump);
+}
+
+/// The narrowest common case: 1024 px, the text at 1.5, a player, a battery, and the microphone and
+/// the camera in use. The bell of the Notificações and the sign of what is in use stay in view.
+#[test]
+fn on_1024_px_with_everything_in_use_the_bell_and_the_privacy_signs_stay_in_view() {
+    let mut factory = Factory::start_full("factory-in-use", (1024, 768), None, 2, camera_in_use);
+    factory.sound.record("Gravador", "mic", &[]);
+    factory.notices(3);
+    factory.text(1.5);
+    let (seen, main) = (&factory.seen, factory.main);
+    factory
+        .koema_comp
+        .run_until(&mut factory.shell, "the player and the signs of use", |_, _| {
+            let ilha = island_window(&seen.screen(), main, "headless-1");
+            (ilha.find("button", "Privacidade").is_some() && ilha.find("button", "Pausar").is_some())
+                .then_some(())
+        });
+    let measured = factory.state(true, true);
+    factory.report(measured, "everything in use, 1024 px, text 1.5");
+    let ilha = factory.ilha();
+    for name in ["Privacidade", "Notificações"] {
+        assert!(ilha.find("button", name).is_some(), "{name}\n{}", ilha.dump());
+    }
+    assert_eq!(factory.cut(measured), Vec::<String>::new(), "{}", ilha.dump());
+    assert!(measured.room(1024) >= 8, "the bar is out of the monitor");
+    // the weather is what pays for the signs of use, and the title of the song after it
+    assert!(ilha.find("button", "Clima").is_none(), "{}", ilha.dump());
+    let song = factory.place(measured.bar, "label", SONG).map(|(_, width)| width);
+    let song = song.expect("the title of the song");
+    eprintln!(
+        "FACTORY in use: the title {song} px, the bar {} px",
+        measured.bar.size.w
+    );
+    assert!(
+        (song - 280).abs() <= 5,
+        "the title: {song} px, the manual says 280"
+    );
+}
+
+/// The bell and the sign of what is in use leave after everything else, even on an Ilha of the
+/// person's own that puts them first on the right; of the two, the further right goes first.
+#[test]
+fn the_notices_and_the_signs_of_use_leave_last_wherever_the_ilha_has_them() {
+    use std::time::{Duration, Instant};
+    let toml = "[[bar]]\nname = \"main\"\nleft = [\"workspaces\"]\n\
+                right = [\"privacy\", \"notifications\", \"network_speed\", \"volume\", \"battery\"]\n";
+    let mut factory = Factory::start_full("factory-last", (1280, 720), Some(toml), 2, camera_in_use);
+    factory.sound.record("Gravador", "mic", &[]);
+    factory.notices(3);
+    let output = factory.koema_comp.state.space.outputs().next().unwrap().clone();
+    let order = [
+        "Velocidade da rede",
+        "Volume",
+        "Bateria",
+        "Área de Trabalho 1",
+        "Notificações",
+        "Privacidade",
+    ];
+    let mut most = 0;
+    for width in [1280, 600, 460, 360, 280, 220, 160, 110, 70] {
+        factory
+            .koema_comp
+            .state
+            .resize_output(&output, (width, 720).into());
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let gone = loop {
+            let until = Instant::now() + Duration::from_millis(900);
+            while Instant::now() < until {
+                factory.koema_comp.idle(&mut factory.shell);
+            }
+            let measured = factory.measured();
+            let ilha = factory.ilha();
+            let gone: Vec<&str> = order
+                .into_iter()
+                .filter(|name| {
+                    ilha.find("button", name).is_none() && ilha.find("toggle button", name).is_none()
+                })
+                .collect();
+            // one is left for the bar to scroll when not even it fits
+            if gone == order[..gone.len()] && (gone.len() + 1 >= order.len() || measured.room(width) >= 0) {
+                break gone;
+            }
+            assert!(Instant::now() < deadline, "{width}: {gone:?}\n{}", ilha.dump());
+        };
+        eprintln!("{width}: gone {gone:?}");
+        most = most.max(gone.len());
+    }
+    assert_eq!(
+        most,
+        order.len() - 1,
+        "narrow enough for the bell to leave, the sign of use staying"
+    );
 }

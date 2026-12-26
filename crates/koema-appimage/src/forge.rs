@@ -425,7 +425,7 @@ impl Client {
     /// The release and the project's own address of a file known only by GitHub's storage address
     /// (see `storage_asset`). The name alone is not enough, since some projects give every version's
     /// file the same one: the size has to agree too. `None` is a file with no Origem.
-    fn from_storage(
+    fn in_storage(
         &self,
         address: &str,
         (number, file): (String, String),
@@ -504,7 +504,7 @@ impl Client {
             .and_then(|forge| classify(forge, &uri.path()).map(|c| (forge, c)));
         let Some((forge, (project, kind))) = classified else {
             if let Some(found) = storage_asset(&uri).filter(|_| self.is_storage(&host)) {
-                match self.from_storage(address, found, cancel) {
+                match self.in_storage(address, found, cancel) {
                     Ok(Some(offer)) => return Ok(Looked::One(offer)),
                     Err(Error::Cancelled) => return Err(Error::Cancelled),
                     // the project cannot be found now: the address is still a file, with no Origem

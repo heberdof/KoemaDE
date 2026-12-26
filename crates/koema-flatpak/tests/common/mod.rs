@@ -14,6 +14,10 @@ mod executable_file;
 use std::{
     fs,
     io::Read,
+    os::unix::{
+        fs::{DirBuilderExt, MetadataExt},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -21,6 +25,67 @@ use std::{
 
 use gio::prelude::*;
 use koema_flatpak::Flatpak;
+
+/// Set in a test binary that already runs under its `bwrap`.
+pub const WRAPPED: &str = "KOEMA_TEST_WRAPPED";
+const REVOKEFS: &str = "FLATPAK_DISABLE_REVOKEFS";
+
+/// Every test binary that has this module runs under a `bwrap` with folders of the tests' own over the
+/// person's one of gpg sockets and over `/var/tmp`. ostree checks signatures in gpg homes of its own,
+/// whose names no test learns, and the folder gpg makes for each one's sockets outlives it; an install
+/// leaves its cache folder in `/var/tmp` as well. Before `main`, so with one thread.
+/// `KOEMA_TEST_WRAPPED=1 cargo test -p koema-flatpak` runs them unwrapped: with revokefs, as people
+/// have it, and leaving those folders behind.
+#[used]
+#[unsafe(link_section = ".init_array")]
+static WRAP_BEFORE_MAIN: extern "C" fn() = wrap;
+
+extern "C" fn wrap() {
+    if std::env::var_os(WRAPPED).is_some() {
+        return;
+    }
+    let var_tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("var-tmp");
+    // what the runs before left in it; not under the counting test, whose own binary is using it
+    if std::env::var_os("KOEMA_TEST_COUNTED").is_none() {
+        let _ = fs::remove_dir_all(&var_tmp);
+    }
+    // without `bwrap` or user namespaces, the tests run as they are
+    if let (Ok((mut bwrap, _)), Ok(exe)) = (shut_in(&var_tmp), std::env::current_exe()) {
+        let _ = bwrap.arg(exe).args(std::env::args_os().skip(1)).env(WRAPPED, "1").exec();
+    }
+}
+
+/// A `bwrap` that leaves the machine as it is but for the folder of gpg sockets, empty and its own, and
+/// `/var/tmp`, which is `var_tmp`; and the first of the two. Or why there is none.
+pub fn shut_in(var_tmp: &Path) -> Result<(Command, String), String> {
+    let uid = fs::metadata("/proc/self").map_err(|e| e.to_string())?.uid();
+    let dir = format!("/run/user/{uid}/gnupg");
+    // where it is missing gpg would make it, and the tmpfs needs it
+    if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&dir)
+        && e.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(format!("{dir}: {e}"));
+    }
+    fs::create_dir_all(var_tmp).map_err(|e| format!("{}: {e}", var_tmp.display()))?;
+    let bwrap = || {
+        let mut c = Command::new("bwrap");
+        // 0700 as the real one: gpg passes over a socket folder that others may open
+        c.args(["--dev-bind", "/", "/", "--perms", "0700", "--tmpfs", &dir]);
+        c.arg("--bind").arg(var_tmp).args(["/var/tmp", "--die-with-parent", "--"]);
+        // shortcut: the wrapped install path skips revokefs (revokefs-fuse does not unmount inside a user
+        // namespace); the unwrapped path, where bwrap is missing, still runs it
+        c.env(REVOKEFS, "1");
+        c
+    };
+    // the binary that runs again in there is to be seen in there: a build folder under `/var/tmp` is not
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    match bwrap().args(["test", "-x"]).arg(&exe).output() {
+        Ok(o) if o.status.success() => Ok((bwrap(), dir)),
+        Ok(o) if o.stderr.is_empty() => Err(format!("{} is not seen inside `bwrap`", exe.display())),
+        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        Err(e) => Err(format!("bwrap: {e}")),
+    }
+}
 
 pub const HELPER: &str = env!("CARGO_BIN_EXE_koema-flatpak-ajudante");
 
@@ -68,6 +133,8 @@ pub struct Env {
     pub var_app: PathBuf,
     pub repo: PathBuf,
     pub gpg: PathBuf,
+    /// Every home a key was made in, the one above and others a test asked for.
+    homes: std::cell::RefCell<Vec<PathBuf>>,
     pub key: String,
     vars: Vec<(String, String)>,
     children: Vec<Child>,
@@ -107,7 +174,7 @@ impl Env {
             ("all_proxy".into(), "http://127.0.0.1:1".into()),
             ("LC_ALL".into(), "C.UTF-8".into()),
         ];
-        let mut env = Env { dir: dir.clone(), sys, var_app, repo: dir.join("repo"), gpg, key: String::new(), vars, children: Vec::new() };
+        let mut env = Env { dir: dir.clone(), sys, var_app, repo: dir.join("repo"), gpg, homes: Default::default(), key: String::new(), vars, children: Vec::new() };
         env.start_bus(&bus);
         // the installation's repository, with Flathub marked as already applied so that flatpak does not add
         // the one from `/usr/share/flatpak/remotes.d`
@@ -154,6 +221,8 @@ impl Env {
             .args(["--session", "--no-idle-exit", "-v"])
             .env_clear()
             .envs(self.vars.clone())
+            // what `shut_in` set on this run, and only then
+            .envs(std::env::var_os(REVOKEFS).map(|v| (REVOKEFS, v)))
             .stdout(log.try_clone().unwrap())
             .stderr(log)
             .spawn()
@@ -199,6 +268,7 @@ impl Env {
     }
 
     pub fn make_key_in(&self, home: &Path) -> String {
+        self.homes.borrow_mut().push(home.to_owned());
         run(Command::new("gpg").env("GNUPGHOME", home).args(["--batch", "--passphrase", "", "--quick-gen-key", "Test key", "rsa2048", "sign", "never"]));
         let colons = run(Command::new("gpg").env("GNUPGHOME", home).args(["--list-keys", "--with-colons"]));
         colons.lines().find(|l| l.starts_with("fpr")).unwrap().split(':').nth(9).unwrap().to_owned()
@@ -336,12 +406,14 @@ impl Env {
 
 impl Drop for Env {
     fn drop(&mut self) {
-        // the processes this test started, by their handles; and the daemon its GNUPGHOME started
+        // the processes this test started, by their handles; and the daemons its GNUPGHOMEs started
         for child in self.children.iter_mut().rev() {
             let _ = child.kill();
             let _ = child.wait();
         }
-        stop_key_daemon(&self.gpg);
+        for home in self.homes.get_mut().iter() {
+            stop_key_daemon(home);
+        }
     }
 }
 

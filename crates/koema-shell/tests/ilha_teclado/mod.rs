@@ -730,17 +730,19 @@ fn an_ilha_that_does_not_fit_its_monitor_scrolls_to_the_widget_with_the_keyboard
 }
 
 /// A Widget the room hides while it has the keyboard leaves the keyboard on a Widget that is
-/// left, not nowhere: the text grows, the last Widgets no longer fit, and the one with the
-/// keyboard was the last.
+/// left, not nowhere: the text grows, the bar no longer fits, and the one with the
+/// keyboard is the one missed least.
 #[test]
 fn a_widget_the_room_hides_with_the_keyboard_on_it_leaves_the_keyboard_on_a_widget_that_is_left() {
-    use super::ilha_larga::{FOUR_MORE, World};
-    let mut world = World::start("ilha-teclado-aperta", (1024, 768), "1.0", FOUR_MORE);
+    use super::ilha_larga::World;
+    // the speed of the network last on the bar, where End takes the keyboard
+    let right = "\"media\", \"cpu_memory\", \"volume\", \"keyboard_layout\", \"calendar\", \"timer\", \"network_speed\"";
+    let mut world = World::start("ilha-teclado-aperta", (1024, 768), "1.0", right);
     let seen = &world.seen;
     let whole = world.koema_comp.read_the_ilha(&mut world.shell, seen);
     assert!(
         island_window(&whole, "main", "headless-1")
-            .find("button", "Timer")
+            .find("button", "Velocidade da rede")
             .is_some(),
         "everything fits at the normal size"
     );
@@ -757,11 +759,11 @@ fn a_widget_the_room_hides_with_the_keyboard_on_it_leaves_the_keyboard_on_a_widg
         "the keyboard on the last Widget",
         |_, screen| {
             held(screen, &["main"])
-                .filter(|(_, what)| what == "button Timer")
+                .filter(|(_, what)| what == "button Velocidade da rede")
                 .map(|_| ())
         },
     );
-    // the text grows: the last Widgets no longer fit
+    // the text grows: the bar no longer fits
     std::fs::write(
         world.config.join("appearance.toml"),
         "[accessibility]\ntext_scale = 1.5\n",
@@ -775,8 +777,9 @@ fn a_widget_the_room_hides_with_the_keyboard_on_it_leaves_the_keyboard_on_a_widg
         |_, screen| {
             let ilha = island_window(screen, "main", "headless-1");
             let (_, what) = held(screen, &["main"])?;
-            // the Timer is gone from the tree, and the keyboard is on something else
-            (ilha.find("button", "Timer").is_none() && what != "button Timer").then_some(what)
+            // the speed of the network is gone from the tree, and the keyboard is on something else
+            (ilha.find("button", "Velocidade da rede").is_none() && what != "button Velocidade da rede")
+                .then_some(what)
         },
     );
     eprintln!("the keyboard went to {left}");
@@ -787,7 +790,10 @@ fn a_widget_the_room_hides_with_the_keyboard_on_it_leaves_the_keyboard_on_a_widg
     let at = held(&screen, &["main"])
         .expect("the keyboard is still on the Ilha")
         .1;
-    assert_ne!(at, "button Timer", "the keyboard did not reach the hidden Widget");
+    assert_ne!(
+        at, "button Velocidade da rede",
+        "the keyboard did not reach the hidden Widget"
+    );
 }
 
 /// A Widget that goes while it has the keyboard does not leave it nowhere: the one beside it has

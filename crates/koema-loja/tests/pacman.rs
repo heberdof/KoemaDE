@@ -50,8 +50,11 @@ impl Runner for Fake {
     }
 }
 
+/// A repository: `(name, [(package, version, provides)])`.
+type Repository<'a> = (&'a str, &'a [(&'a str, &'a str, &'a [&'a str])]);
+
 /// A sync folder with a gzipped tar per repository: `(repository, [(package, version, provides)])`.
-fn sync(name: &str, repos: &[(&str, &[(&str, &str, &[&str])])]) -> PathBuf {
+fn sync(name: &str, repos: &[Repository]) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("sync-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for (repo, packages) in repos {

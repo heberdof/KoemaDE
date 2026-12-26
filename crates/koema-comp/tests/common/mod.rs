@@ -216,6 +216,10 @@ pub struct Events {
     pub keymaps: usize,
     /// (mods_locked, group) of the latest wl_keyboard.modifiers
     pub modifiers: (u32, u32),
+    /// mods_depressed of the latest wl_keyboard.modifiers
+    pub modifiers_held: u32,
+    /// (mods_depressed, mods_locked) of every wl_keyboard.modifiers, in order
+    pub modifiers_log: Vec<(u32, u32)>,
     pub pointer_focus: Option<wl_surface::WlSurface>,
     /// the serial of the latest wl_pointer.enter, which a pointer image request must carry
     pub pointer_enter_serial: u32,
@@ -292,6 +296,7 @@ pub struct Events {
     pub recordings_started: Vec<(wl_output::WlOutput, u32)>,
     /// koema_shell_v1.recording_stopped events: the file ("" for none) and the reason
     pub recordings_stopped: Vec<(String, u32)>,
+    pub sounds_missing: usize,
     /// koema_shell_v1.desktop_shown events, in that order
     pub desktops_shown: Vec<(wl_output::WlOutput, u32)>,
     /// koema_shell_v1.config_error events since the last config_errors_done: (file, line,
@@ -316,6 +321,17 @@ pub struct Events {
     pub tiling: Vec<koema_shell::Tiling>,
 }
 
+/// A client's socket, hung up as the client is dropped: closing it is not enough for the server to
+/// see the end at once, as a program another test's thread is starting holds a copy of it until its
+/// exec.
+pub struct HangsUp(pub UnixStream);
+
+impl Drop for HangsUp {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Both); // gone already if the server ended it
+    }
+}
+
 pub struct TestClient {
     pub conn: Connection,
     pub queue: EventQueue<Events>,
@@ -323,10 +339,12 @@ pub struct TestClient {
     pub registry: wl_registry::WlRegistry,
     pub server_client: Client,
     pub events: Events,
+    pub socket: HangsUp,
 }
 
 impl TestClient {
     pub fn new(stream: UnixStream, server_client: Client) -> Self {
+        let socket = HangsUp(stream.try_clone().unwrap());
         let conn = Connection::from_socket(stream).unwrap();
         let queue = conn.new_event_queue();
         let qh = queue.handle();
@@ -338,6 +356,7 @@ impl TestClient {
             registry,
             server_client,
             events: Events::default(),
+            socket,
         }
     }
 
@@ -678,8 +697,15 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Events {
                 events.keymaps += 1;
             }
             wl_keyboard::Event::Modifiers {
-                mods_locked, group, ..
-            } => events.modifiers = (mods_locked, group),
+                mods_depressed,
+                mods_locked,
+                group,
+                ..
+            } => {
+                events.modifiers = (mods_locked, group);
+                events.modifiers_held = mods_depressed;
+                events.modifiers_log.push((mods_depressed, mods_locked));
+            }
             _ => {}
         }
     }
@@ -1013,12 +1039,23 @@ pub fn open_panel(
     layer: zwlr_layer_shell_v1::Layer,
     interactivity: zwlr_layer_surface_v1::KeyboardInteractivity,
 ) -> Bar {
+    open_panel_on(koema_comp, c, None, layer, interactivity)
+}
+
+/// The same, on the monitor it names, if any.
+pub fn open_panel_on(
+    koema_comp: &mut Headless,
+    c: &mut TestClient,
+    output: Option<&wl_output::WlOutput>,
+    layer: zwlr_layer_shell_v1::Layer,
+    interactivity: zwlr_layer_surface_v1::KeyboardInteractivity,
+) -> Bar {
     use zwlr_layer_surface_v1::Anchor;
     let compositor: wl_compositor::WlCompositor = c.bind(6);
     let shm: wl_shm::WlShm = c.bind(1);
     let layer_shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 = c.bind(4);
     let surface = compositor.create_surface(&c.qh, ());
-    let layer = layer_shell.get_layer_surface(&surface, None, layer, "koema-painel".into(), &c.qh, ());
+    let layer = layer_shell.get_layer_surface(&surface, output, layer, "koema-painel".into(), &c.qh, ());
     layer.set_anchor(Anchor::Bottom | Anchor::Left);
     layer.set_size(PANEL_SIZE.0, PANEL_SIZE.1);
     layer.set_keyboard_interactivity(interactivity);
@@ -1181,9 +1218,21 @@ impl Headless {
     /// connected with [`connect_with`](Self::connect_with)'s data; `setup` gets its surface too.
     pub fn open_app_on(
         &mut self,
-        mut client: TestClient,
+        client: TestClient,
         width: i32,
         height: i32,
+        setup: impl FnOnce(&TestClient, &wl_surface::WlSurface, &xdg_toplevel::XdgToplevel),
+    ) -> App {
+        let mut app = self.open_undrawn_on(client, setup);
+        self.redraw(&mut app, width, height);
+        app
+    }
+
+    /// A window as [`open_app_on`](Self::open_app_on) opens it, which has not drawn yet: only its
+    /// first commit came, with no picture.
+    pub fn open_undrawn_on(
+        &mut self,
+        mut client: TestClient,
         setup: impl FnOnce(&TestClient, &wl_surface::WlSurface, &xdg_toplevel::XdgToplevel),
     ) -> App {
         let compositor: wl_compositor::WlCompositor = client.bind(6);
@@ -1199,7 +1248,7 @@ impl Headless {
         setup(&client, &surface, &toplevel);
         surface.commit();
         self.roundtrip(&mut client);
-        let mut app = App {
+        App {
             client,
             surface,
             xdg_surface,
@@ -1208,9 +1257,7 @@ impl Headless {
             seat,
             pointer,
             decoration: None,
-        };
-        self.redraw(&mut app, width, height);
-        app
+        }
     }
 
     /// Acks the latest configure and commits a new width x height buffer, as an app does.

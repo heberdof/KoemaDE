@@ -551,6 +551,16 @@ impl Shared {
 /// Opens a new window of the app `info` describes, as [`OpenApps::launch`] says, telling
 /// Koema Comp it came `from` that widget.
 pub fn launch(info: &gio::AppInfo, from: Option<(&Rc<KoemaComp>, &gtk::Widget)>) {
+    start(info, from, true);
+}
+
+/// Opens the app `info` describes as its file says, asking it for no new window: what a click on
+/// the Aviso of one that left does.
+pub fn open(info: &gio::AppInfo) {
+    start(info, None, false);
+}
+
+fn start(info: &gio::AppInfo, from: Option<(&Rc<KoemaComp>, &gtk::Widget)>, new_window: bool) {
     // the one door every launch of an app of the Shell goes through
     if !koema_shell::accounts::parental::current().allows(info) {
         return;
@@ -574,7 +584,7 @@ pub fn launch(info: &gio::AppInfo, from: Option<(&Rc<KoemaComp>, &gtk::Widget)>)
         });
     }
     let file = info.downcast_ref::<gio_unix::DesktopAppInfo>();
-    match file.filter(|file| file.list_actions().iter().any(|a| a == "new-window")) {
+    match file.filter(|file| new_window && file.list_actions().iter().any(|a| a == "new-window")) {
         Some(file) => file.launch_action("new-window", Some(&context)),
         None => {
             if let Err(error) = info.launch(&[], Some(&context)) {
@@ -617,7 +627,10 @@ impl OpenApps {
             (Action::NewWindow, Some(app)) => self.launch(app, None),
             (Action::Pin | Action::Unpin, Some(app)) => self.set_pinned(app, action == Action::Pin),
             (Action::CloseAll, _) => {
-                for window in &icon.windows {
+                // the parent of one of them may be minimised on an Área not shown
+                let windows = self.shared.koema_comp.received.borrow().of_every_area();
+                let installed = self.shared.installed.borrow();
+                for window in apps::to_close(&windows, &installed.apps, icon) {
                     window.close();
                 }
                 self.shared.koema_comp.flush();

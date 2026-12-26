@@ -3031,6 +3031,20 @@ overlay:hover > .taskbar-preview-close,
   color: rgb(255, 255, 255);
 }
 
+/* A senha pedida pelo chaveiro ou pelo gpg: qualquer programa pode pedir, com o texto que quiser,
+ * e por isso o cartão não se parece com o do administrador. */
+.session-password {
+  min-width: 320px;
+  padding: 28px 24px 24px;
+}
+
+.session-password-key {
+  padding: 16px;
+  border-radius: 999px;
+  background: rgba(31, 95, 168, 0.12);
+  color: rgb(31, 95, 168);
+}
+
 .password-error {
   color: rgb(192, 57, 43);
 }

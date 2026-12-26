@@ -16,6 +16,7 @@ use std::{
 use gettextrs::{gettext, ngettext};
 use gio::prelude::{CancellableExt, DataInputStreamExtManual, OutputStreamExt, OutputStreamExtManual};
 use glib::thread_guard::ThreadGuard;
+use koema_shell::updates::suspension;
 use koema_aur::{Aur, Built, Error, Installed, Needs, Network, Options, Recipe, Step, deps::ANY_VERSION, recipe::dep_name};
 
 use crate::{
@@ -106,6 +107,15 @@ async fn walk(job: &Job, handle: &Handle, before: &mut Vec<String>) -> End {
         Ok(have) => have,
         Err(failure) => return trouble(&failure),
     };
+    // an update that would be held ends here, before anything is installed or built
+    if job.order.iter().flat_map(|(_, names)| names).any(|name| have.contains_key(name)) {
+        suspension::fetch().await;
+    }
+    for (_, names) in &job.order {
+        if let Some(end) = suspended(names, |name| have.contains_key(name)) {
+            return end;
+        }
+    }
     let missing: Vec<String> = job.repo.iter().filter(|name| !have.contains_key(*name)).cloned().collect();
     if let Some((first, more)) = missing.split_first() {
         handle.detail(gettext("Primeiro vêm os programas dos repositórios que a montagem precisa: {}.").replace("{}", &missing.join(", ")));
@@ -134,6 +144,10 @@ async fn walk(job: &Job, handle: &Handle, before: &mut Vec<String>) -> End {
         if handle.cancelled() {
             return End::Cancelled;
         }
+        // before the build, which can be long
+        if let Some(end) = suspended(names, |name| have.contains_key(name)) {
+            return end;
+        }
         match step(job, handle, base, names).await {
             Ok(text) => {
                 said.push(text);
@@ -148,6 +162,13 @@ async fn walk(job: &Job, handle: &Handle, before: &mut Vec<String>) -> End {
         text = format!("{text} {note}");
     }
     End::Done(text)
+}
+
+/// Why `names` cannot be installed now, if it is so: one of them is installed, and the hook of the
+/// suspension holds back every change of version. What is new passes.
+fn suspended(names: &[String], installed: impl Fn(&str) -> bool) -> Option<End> {
+    let held = names.iter().any(|name| installed(name)) && suspension::in_force().is_some();
+    held.then(|| failed(suspension::aur_text(), String::new()))
 }
 
 /// One base: the isolated build and the installing of what it made.
@@ -287,7 +308,7 @@ async fn erase(built: Built) {
 async fn install(job: &Job, handle: &Handle, built: &Built, names: &[String]) -> Result<(), End> {
     let waker = handle.clone();
     let _changes = job.client.changes(move || waker.nudge());
-    let approved = loop {
+    let (approved, have) = loop {
         if handle.cancelled() {
             return Err(End::Cancelled);
         }
@@ -295,7 +316,7 @@ async fn install(job: &Job, handle: &Handle, built: &Built, names: &[String]) ->
         let have = installed_now(&job.client).await.map_err(|failure| trouble(&failure))?;
         let refusal = match job.client.simulate_files(built, names, &|name| have.contains_key(name), &job.protection).await {
             Err(failure) => return Err(trouble(&failure)),
-            Ok(Ok(approved)) => break approved,
+            Ok(Ok(approved)) => break (approved, have),
             Ok(Err(refusal)) => refusal,
         };
         // updates of the system that wait are the person's, in the Painel; what was built waits for them
@@ -313,7 +334,15 @@ async fn install(job: &Job, handle: &Handle, built: &Built, names: &[String]) ->
         Ok(pairs) => pairs,
         Err(refusal) => return Err(failed(refusal.text(), String::new())),
     };
-    run_helper(handle, &pairs).await
+    // before the password, and once more for one that the hook found out
+    let held = || suspended(names, |name| have.contains_key(name));
+    if let Some(end) = held() {
+        return Err(end);
+    }
+    match run_helper(handle, &pairs).await {
+        Err(End::Failed { what, todo }) => Err(held().unwrap_or(End::Failed { what, todo })),
+        end => end,
+    }
 }
 
 /// What runs as root: `pkexec` with the helper (`koema-aur-instalar`), or the program a test names.

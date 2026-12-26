@@ -27,7 +27,7 @@ use glib::{Variant, variant::ToVariant};
 use crate::{
     notifications::{
         cut,
-        dbus::{NAME, PATH},
+        dbus::{InTurn, NAME, PATH},
     },
     system_objects::{Objects, Properties, Tree},
 };
@@ -235,6 +235,7 @@ struct Inner {
     told: RefCell<HashSet<String>>,
     /// The id the server gave the Notificação of each drive.
     shown: RefCell<HashMap<String, u32>>,
+    posting: InTurn,
     heard: RefCell<Option<gio::SignalSubscription>>,
 }
 
@@ -263,6 +264,7 @@ impl Notice {
                 ready: Default::default(),
                 told: RefCell::default(),
                 shown: RefCell::default(),
+                posting: InTurn::default(),
                 heard: RefCell::default(),
             }
         });
@@ -467,27 +469,31 @@ impl Inner {
         } else {
             Vec::new()
         };
-        // one with no buttons is nobody's to close when the drive goes (the drive often goes right
-        // as it is said): not kept, and at once, as the drive's going can come before the reply
-        let replaces = if buttons {
-            self.shown.borrow().get(drive).copied()
-        } else {
-            self.shown.borrow_mut().remove(drive)
-        }
-        .unwrap_or(0);
-        let args = (
-            "Koema Shell",
-            replaces,
-            ICON,
-            summary,
-            body,
-            actions,
-            hints,
-            -1i32,
-        )
-            .to_variant();
         let (this, drive) = (self.clone(), drive.to_owned());
-        glib::spawn_future_local(async move {
+        self.posting.then(async move {
+            // the drive went while this one waited: its buttons would do nothing
+            if buttons && !this.told.borrow().contains(&drive) {
+                return;
+            }
+            // one with no buttons is nobody's to close when the drive goes (the drive often goes
+            // right as it is said): not kept, as the drive's going can come before the reply
+            let replaces = if buttons {
+                this.shown.borrow().get(&drive).copied()
+            } else {
+                this.shown.borrow_mut().remove(&drive)
+            }
+            .unwrap_or(0);
+            let args = (
+                "Koema Shell",
+                replaces,
+                ICON,
+                summary,
+                body,
+                actions,
+                hints,
+                -1i32,
+            )
+                .to_variant();
             let told = this
                 .session
                 .call_future(

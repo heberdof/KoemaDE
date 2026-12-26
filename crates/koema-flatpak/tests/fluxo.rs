@@ -201,7 +201,6 @@ fn a_repository_signed_with_another_key_installs_nothing() {
     let flatpak = env.flatpak();
     let request = Request::Install { remote: "bad".into(), id: "org.test.App".into(), branch: "stable".into() };
     let result = flatpak.plan(&request, &cancel());
-    stop_key_daemon(&other_home);
     assert!(matches!(result, Err(Error::Untrusted)), "{result:?}");
     assert!(flatpak.state(&cancel()).unwrap().installed.is_empty());
 }

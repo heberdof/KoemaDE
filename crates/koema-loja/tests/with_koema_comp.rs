@@ -39,6 +39,8 @@ mod parental;
 mod pictures;
 mod reviews;
 #[allow(dead_code)]
+#[path = "../../koema-shell/tests/suspension_state/mod.rs"]
+mod suspension_state;
 mod server;
 
 
@@ -54,6 +56,9 @@ mod private_accounts;
 #[allow(dead_code)]
 #[path = "../../koema-shell/tests/private_packagekit/mod.rs"]
 mod private_packagekit;
+#[allow(dead_code)]
+#[path = "../../koema-shell/tests/private_pkexec/mod.rs"]
+mod private_pkexec;
 #[allow(dead_code)]
 #[path = "../../koema-shell/tests/camera/mod.rs"]
 mod camera;
@@ -80,7 +85,6 @@ const ENTER: u32 = 28;
 const SPACE: u32 = 57;
 const UP: u32 = 103;
 const LEFT: u32 = 105;
-const RIGHT: u32 = 106;
 const DOWN: u32 = 108;
 const HOME: u32 = 102;
 const F4: u32 = 62;
@@ -451,8 +455,7 @@ pub struct World {
 }
 
 fn runtime_dir(name: &str) -> PathBuf {
-    let dir = short_dir::folder(&format!("runtime-loja-{name}"));
-    dir
+    short_dir::folder(&format!("runtime-loja-{name}"))
 }
 
 /// The stub of the root helper: notes its call in `calls`, waits while `hold-password` is there
@@ -526,6 +529,8 @@ pub fn open(name: &str, setup: &Setup) -> (KoemaComp, Loja, World) {
     // `koema-painel` is a stub that notes how it was started; the menu entries start a stub too
     let (painel_args, opened) = (runtime_dir.join("painel.args"), runtime_dir.join("opened"));
     std::fs::create_dir_all(runtime_dir.join("bin")).unwrap();
+    // never the machine's
+    private_pkexec::install(&runtime_dir.join("bin"));
     executable_file::write_executable(
         runtime_dir.join("bin/koema-painel"),
         format!("#!/bin/sh\necho \"$@\" >> '{}'\n", painel_args.display()),
@@ -617,6 +622,7 @@ fn start_loja(koema_comp: &mut KoemaComp, runtime_dir: &Path, catalog: &Path, ca
         args.push(format!("GSK_RENDERER={renderer}"));
     }
     let home = runtime_dir.join("home");
+    std::fs::create_dir_all(runtime_dir.join("suspensao")).unwrap();
     for (name, value) in [
         ("WAYLAND_SOCKET", "0".to_owned()),
         ("XDG_RUNTIME_DIR", runtime_dir.display().to_string()),
@@ -644,6 +650,8 @@ fn start_loja(koema_comp: &mut KoemaComp, runtime_dir: &Path, catalog: &Path, ca
         ("KOEMA_LOJA_FLATPAK_DADOS", runtime_dir.join("flat/var-app").display().to_string()),
         ("XDG_DATA_DIRS", format!("{}:/usr/local/share:/usr/share", runtime_dir.join("flat/exports/share").display())),
         ("KOEMA_LIVE_SESSION", runtime_dir.join(if setup.live { "live" } else { "not-live" }).display().to_string()),
+        // the state of the Suspensão das atualizações is this folder's, never the machine's
+        ("KOEMA_SUSPENSAO_ESTADO", runtime_dir.join("suspensao/estado").display().to_string()),
         ("KOEMA_LOJA_REDE_LOCAL", setup.door.clone().unwrap_or_else(|| "1".to_owned())),
         // the browsers are looked for here only: never in this machine's menu
         ("KOEMA_LOJA_APLICATIVOS", runtime_dir.join("data").display().to_string()),
@@ -749,6 +757,57 @@ fn wakes(loja: &Loja) -> u64 {
     line.unwrap().trim().parse().unwrap()
 }
 
+/// With a screen reader running, the Loja that has just opened tells the accessibility bus of
+/// itself again once the bus knows it: that is when a reader can say its title.
+#[test]
+fn with_a_screen_reader_the_loja_that_opens_is_activated_again_on_the_accessibility_bus() {
+    use glib::variant::ToVariant;
+    use koema_comp::screen_reader::ScreenReader;
+    let (mut koema_comp, mut loja, world) = open("leitor", &Setup::default());
+    koema_comp.until(&mut loja, &world.seen, "the bus knows the Loja", |s| s.find("search box", "Buscar aplicativos").is_some());
+
+    // GTK says only what a reader on the bus has asked for
+    let context = glib::MainContext::new();
+    let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (bus, _subscription) = context
+        .with_thread_default(|| {
+            let bus = gio::DBusConnection::for_address_sync(
+                world.seen.address(),
+                gio::DBusConnectionFlags::AUTHENTICATION_CLIENT | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+                None,
+                None::<&gio::Cancellable>,
+            )
+            .unwrap();
+            let into = heard.clone();
+            let subscription = bus.subscribe_to_signal(None, Some("org.a11y.atspi.Event.Window"), None, None, None, gio::DBusSignalFlags::NONE, move |signal| {
+                into.borrow_mut().push(signal.signal_name.to_owned());
+            });
+            (bus.clone(), subscription)
+        })
+        .unwrap();
+    for event in ["window:activate", "window:deactivate"] {
+        let args = (event, Vec::<String>::new(), "").to_variant();
+        let registry = "org.a11y.atspi.Registry";
+        bus.call_sync(Some(registry), "/org/a11y/atspi/registry", registry, "RegisterEvent", Some(&args), None, gio::DBusCallFlags::NONE, 5000, None::<&gio::Cancellable>)
+            .unwrap();
+    }
+    koema_comp.wait(&mut loja, Duration::from_millis(300));
+
+    // a reader that runs (any program that stays: it is never spoken to)
+    let mut reader = ScreenReader::new("sleep".into(), vec!["60".into()], Vec::new(), koema_comp::shell::RestartPolicy::default());
+    reader.set_wanted(true, Instant::now(), false);
+    koema_comp.state.screen_reader = Some(reader);
+    koema_comp.state.poll_screen_reader(Instant::now());
+    let window = koema_comp.state.focused_window().unwrap();
+    koema_comp.state.nudge_screen_reader_for_window(&window);
+    for seconds in [2, 3, 10] {
+        koema_comp.state.poll_screen_reader(Instant::now() + Duration::from_secs(seconds));
+        koema_comp.wait(&mut loja, Duration::from_millis(300));
+    }
+    while context.iteration(false) {}
+    assert_eq!(*heard.borrow(), ["Deactivate", "Activate"]);
+}
+
 #[test]
 fn a_still_inicio_sleeps() {
     let (mut koema_comp, mut loja, world) = open("parada", &Setup::default());
@@ -798,7 +857,7 @@ fn the_keyboard_goes_from_the_search_to_a_result_to_the_page_and_back() {
         assert!(page.says(text), "{text}: {}", page.dump());
     }
     // what PackageKit says of the installed package; the button works
-    let page = koema_comp.until(&mut loja, &world.seen, "the version", |s| s.says("1.4.2-1") && s.says("144,0\u{a0}MB"));
+    koema_comp.until(&mut loja, &world.seen, "the version", |s| s.says("1.4.2-1") && s.says("144,0\u{a0}MB"));
     let page = koema_comp.until(&mut loja, &world.seen, "Remover", |s| s.find("button", "Remover").is_some());
     assert!(page.find("button", "Remover").is_some_and(|button| button.sensitive), "{}", page.dump());
     assert!(!page.says("ainda não estão ligados"));
@@ -947,7 +1006,7 @@ fn the_switches_of_configuracoes_only_write_store_toml_one_key_at_a_time() {
     assert_eq!(std::fs::read_to_string(&store).unwrap(), file);
     // AppImage on: its file key, the Painel's switch within reach
     seen_click(&world, &page, "switch", "AppImage");
-    let page = koema_comp.until(&mut loja, &world.seen, "AppImage on", |s| {
+    koema_comp.until(&mut loja, &world.seen, "AppImage on", |s| {
         s.find("switch", "AppImage").is_some_and(|s| s.chosen)
             && s.find("switch", "Atualizar os AppImages pelo Painel de Configurações").is_some_and(|s| s.sensitive)
     });
@@ -1128,11 +1187,10 @@ fn allocator(pid: u32, dump: &Path) -> Option<String> {
     let _ = Command::new("kill").args(["-USR2", &pid.to_string()]).status();
     for _ in 0..20 {
         thread::sleep(Duration::from_millis(100));
-        if let Ok(text) = std::fs::read_to_string(dump) {
-            if text.ends_with('\n') {
+        if let Ok(text) = std::fs::read_to_string(dump)
+            && text.ends_with('\n') {
                 return Some(text.trim().to_owned());
             }
-        }
     }
     None
 }

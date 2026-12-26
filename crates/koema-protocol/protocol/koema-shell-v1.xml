@@ -17,7 +17,7 @@
     client bound at an older version is not affected.
   </description>
 
-  <interface name="koema_shell_v1" version="21">
+  <interface name="koema_shell_v1" version="22">
     <description summary="the desktop shell's link to the compositor">
       Windows and Áreas de Trabalho are referred to by the objects the client
       already has for them from the standard protocols: a
@@ -649,6 +649,8 @@
       <entry name="saved" value="0" summary="stopped by the user or by the lock, and saved"/>
       <entry name="failed" value="1" summary="it could not be made or saved"/>
       <entry name="disk_full" value="2" summary="stopped for lack of disk space, and saved"/>
+      <entry name="cancelled" value="3" since="22"
+             summary="stopped before it began, by the person or the lock: nothing to save"/>
     </enum>
 
     <event name="capture_bar_show" since="21">
@@ -741,14 +743,27 @@
     <event name="recording_stopped" since="21">
       <description summary="the recording of the screen ended">
         The recording ended: the user stopped it, the session was locked,
-        the monitor went away, the disk got nearly full, or it failed. path
+        the monitor went away, the disk got nearly full, or it failed. It is
+        sent with no recording_started before it when none ever began: the
+        disk already nearly full, a start that failed or was given up, or a
+        stop before the first frame. path
         is the video file, whole and ready to play, or empty when none was
-        saved. Sent once the file is finished, which may be a moment after
+        saved; with the reason failed and a path, the recording was cut short
+        and what there was is saved. Also sent, with nothing being recorded,
+        for a video an earlier session left unfinished. Sent once the file is finished, which may be a moment after
         the recording itself stopped. The client takes the sign down and
         tells the user. Nothing is recorded while the session is locked.
       </description>
       <arg name="path" type="string" summary="the saved file, or empty"/>
       <arg name="reason" type="uint" enum="recording_end"/>
+    </event>
+
+    <event name="recording_sound_missing" since="22">
+      <description summary="the saved video lacks sound that was asked for">
+        Sent just before the recording_stopped of a recording that was asked
+        for with a sound that did not go into it: no audio server, a source
+        that refused or took too long to answer. All of it or one of the two.
+      </description>
     </event>
 
     <request name="stop_recording" since="21">

@@ -21,8 +21,8 @@ use smithay::{
 };
 
 use crate::{
-    ClientState, focus::KeyboardFocusTarget, grabs::ResizeEdge, state::State, window::WindowElement,
-    workspaces::WindowMode,
+    ClientState, focus::{By, KeyboardFocusTarget}, grabs::ResizeEdge, reader_keys::Fate, state::State,
+    window::WindowElement, workspaces::WindowMode,
 };
 
 /// Linux evdev button codes (linux/input-event-codes.h).
@@ -109,10 +109,21 @@ impl State {
     /// A key went down or up: a shortcut's key runs it, any other is delivered to the window
     /// with keyboard focus only.
     pub fn key(&mut self, keycode: Keycode, state: KeyState, time: InputTime) {
+        if state == KeyState::Pressed {
+            self.typed_while_waiting();
+            self.turns.used();
+        }
         // the screen reader's nudge has the keyboard away for a moment: the key waits for it
         if self.hold_key_of_the_nudge(keycode, state, time) {
             return;
         }
+        let fate = self.key_of_the_reader(keycode, state, time);
+        if fate == Fate::Hide {
+            // Super held with the reader's key is not a tap of Super
+            self.super_tap = None;
+            return;
+        }
+        self.reader_keys.withheld = fate == Fate::Withhold;
         let serial = SERIAL_COUNTER.next_serial();
         let keyboard = self.keyboard();
         let mut modifier_only = false;
@@ -121,6 +132,11 @@ impl State {
                 || keysym.modified_sym().is_modifier_key();
             this.filter_shortcut(keycode, state, mods, keysym)
         });
+        // of a modifier kept for the screen reader the app is told no key, but the keys it gets next
+        // are read with the modifiers as they are
+        if action.is_some() && modifier_only && self.reader_keys.keeps_modifier(keycode, state) {
+            keyboard.advertise_modifier_state(self);
+        }
         match action {
             Some(Some(shortcut)) => self.run_shortcut(shortcut, time),
             // intercepted, no shortcut to run
@@ -274,7 +290,7 @@ impl State {
         else {
             return;
         };
-        let focus = self.keyboard().current_focus();
+        let focus = self.keyboard_focus();
         let menu_open = |window: &WindowElement| {
             (window.wl_surface())
                 .is_some_and(|surface| PopupManager::popups_for_surface(&surface).next().is_some())
@@ -298,7 +314,7 @@ impl State {
         if stays {
             return;
         }
-        self.give_focus(Some(window), SERIAL_COUNTER.next_serial(), false);
+        self.give_focus(Some(window), SERIAL_COUNTER.next_serial(), false, By::User);
     }
 
     /// Does `asked`, what the user asked for by a shortcut or a command of the socket, and, with
@@ -402,6 +418,7 @@ impl State {
         self.buttons_down.retain(|&down| down != button);
         if state == ButtonState::Pressed {
             self.buttons_down.push(button);
+            self.turns.used();
         }
         let pointer = self.seat.get_pointer().unwrap();
         let serial = SERIAL_COUNTER.next_serial();
@@ -423,7 +440,7 @@ impl State {
                 // an X11 menu: the press only reaches the app
                 Some((window, _)) if window.is_override_redirect() => {}
                 Some((window, window_location)) => {
-                    self.focus_window(Some(window.clone()), serial);
+                    self.focus_window(Some(window.clone()), serial, By::Click);
                     self.window_used();
                     let start_data = GrabStartData {
                         focus: None,
@@ -477,7 +494,7 @@ impl State {
                         };
                         self.start_divide(window, Some(side), start_data, serial);
                     }
-                    None => self.focus_window(None, serial),
+                    None => self.focus_window(None, serial, By::User),
                 },
             }
         }

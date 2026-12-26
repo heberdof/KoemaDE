@@ -16,6 +16,7 @@ use gio::prelude::*;
 use koema_aur::{deps::satisfies, rpc::valid_name};
 
 /// Where the sync databases are.
+#[cfg(not(feature = "test-server"))]
 const SYNC: &str = "/var/lib/pacman/sync";
 
 /// Runs `pacman` or `pacman-conf` with `args`; the exit code and what it printed, or `None` when it

@@ -101,27 +101,254 @@ fn it_minimises_every_window_in_sight_and_asked_again_brings_them_back_as_they_w
     assert_eq!(koema_comp.stacking(), before);
 }
 
+/// Closes the window of `app`.
+fn close(koema_comp: &mut Headless, app: App) {
+    app.toplevel.destroy();
+    app.surface.destroy();
+    let mut client = app.client;
+    koema_comp.roundtrip(&mut client);
+}
+
 #[test]
-fn a_window_closed_meanwhile_undoes_the_memory() {
+fn a_window_closed_meanwhile_does_not_keep_the_others_from_coming_back() {
+    let mut koema_comp = Headless::new();
+    let output = koema_comp.output.clone();
+    let [a, mut b, mut c] = three(&mut koema_comp);
+    let (wb, wc) = (koema_comp.window(&b), koema_comp.window(&c));
+    show_desktop(&mut koema_comp, &mut [&mut b, &mut c]);
+
+    close(&mut koema_comp, a);
+    assert!(koema_comp.state.desktop_is_shown(&output));
+    show_desktop(&mut koema_comp, &mut [&mut b, &mut c]);
+    assert_eq!(koema_comp.stacking(), [wb, wc.clone()]);
+    assert_eq!(
+        koema_comp.state.focused_window(),
+        Some(wc),
+        "the keyboard where it was"
+    );
+}
+
+#[test]
+fn with_the_one_that_had_the_keyboard_closed_the_front_one_gets_it() {
+    let mut koema_comp = Headless::new();
+    let [mut a, mut b, c] = three(&mut koema_comp);
+    let (wa, wb) = (koema_comp.window(&a), koema_comp.window(&b));
+    show_desktop(&mut koema_comp, &mut [&mut a, &mut b]);
+
+    close(&mut koema_comp, c);
+    show_desktop(&mut koema_comp, &mut [&mut a, &mut b]);
+    assert_eq!(koema_comp.stacking(), [wa, wb.clone()]);
+    assert_eq!(koema_comp.state.focused_window(), Some(wb));
+}
+
+#[test]
+fn the_only_one_closed_leaves_nothing_to_bring_back() {
+    let mut koema_comp = Headless::new();
+    let output = koema_comp.output.clone();
+    let [mut a, b, c] = three(&mut koema_comp);
+    let wa = koema_comp.window(&a);
+    // one the user had minimised is not of the memory
+    koema_comp.state.minimize_window(&wa);
+    close(&mut koema_comp, b);
+    show_desktop(&mut koema_comp, &mut [&mut a]);
+    assert!(koema_comp.state.desktop_is_shown(&output));
+
+    close(&mut koema_comp, c);
+    assert!(!koema_comp.state.desktop_is_shown(&output));
+    show_desktop(&mut koema_comp, &mut [&mut a]);
+    assert_eq!(minimized(&koema_comp, &[&wa]), [true]);
+}
+
+/// In Tiling the keyboard goes where it goes when one in sight closes: to the next of the layout, and to
+/// the one before from the last, not to the one in front.
+#[test]
+fn in_tiling_the_next_of_the_layout_gets_the_keyboard_of_the_one_closed() {
+    for at in 0..3 {
+        let given = [false, true].map(|desktop| {
+            let mut koema_comp = Headless::new();
+            koema_comp.without_tiling_room();
+            let mut apps = Vec::from(three(&mut koema_comp));
+            let all = |koema_comp: &mut Headless, apps: &mut Vec<App>, name: &str| {
+                command(koema_comp, &mut apps.iter_mut().collect::<Vec<_>>(), name);
+                settle(koema_comp, &mut apps.iter_mut().collect::<Vec<_>>());
+            };
+            all(&mut koema_comp, &mut apps, "toggle-tiling");
+            let places = workspace(&mut koema_comp)["places"].take();
+            let order: Vec<u64> = (places.as_array().unwrap().iter())
+                .map(|place| place[0].as_u64().unwrap())
+                .collect();
+            // the farthest from the one closed in front of the others
+            let farthest = if at == 0 { 2 } else { 0 };
+            for number in [order[farthest], order[at]] {
+                let request = format!(r#"{{"command":"focus-window","window":{number}}}"#);
+                assert!(answer(&mut koema_comp, &request).get("error").is_none());
+            }
+            let closed = (apps.iter())
+                .position(|app| koema_comp.window(app).number() == order[at])
+                .unwrap();
+            if desktop {
+                all(&mut koema_comp, &mut apps, "show-desktop");
+            }
+            close(&mut koema_comp, apps.remove(closed));
+            if desktop {
+                all(&mut koema_comp, &mut apps, "show-desktop");
+            }
+            let focused = koema_comp.state.focused_window().unwrap().number();
+            order.iter().position(|number| *number == focused)
+        });
+        assert_eq!(given[0], Some(if at == 2 { 1 } else { at + 1 }), "in sight, {at}");
+        assert_eq!(given[1], given[0], "the desktop shown, {at}");
+    }
+}
+
+#[test]
+fn one_closed_with_its_area_not_shown_does_not_keep_the_others_from_coming_back() {
     let mut koema_comp = Headless::new();
     let output = koema_comp.output.clone();
     let [mut a, mut b, c] = three(&mut koema_comp);
     let (wa, wb) = (koema_comp.window(&a), koema_comp.window(&b));
     show_desktop(&mut koema_comp, &mut [&mut a, &mut b]);
+    command(&mut koema_comp, &mut [&mut a, &mut b], "new-workspace");
+    close(&mut koema_comp, c);
+    command(&mut koema_comp, &mut [&mut a, &mut b], "previous-workspace");
 
-    c.toplevel.destroy();
-    c.surface.destroy();
-    let mut c = c.client;
-    koema_comp.roundtrip(&mut c);
-    assert!(!koema_comp.state.desktop_is_shown(&output));
-
+    assert!(koema_comp.state.desktop_is_shown(&output));
     show_desktop(&mut koema_comp, &mut [&mut a, &mut b]);
-    assert_eq!(
-        minimized(&koema_comp, &[&wa, &wb]),
-        [true, true],
-        "the others stay minimised"
+    assert_eq!(koema_comp.stacking(), [wa, wb]);
+}
+
+#[test]
+fn the_one_in_monoculo_closed_brings_the_others_back_out_of_it() {
+    let mut koema_comp = Headless::new();
+    koema_comp.without_tiling_room();
+    let [mut a, mut b, c] = three(&mut koema_comp);
+    let (wa, wb, wc) = (
+        koema_comp.window(&a),
+        koema_comp.window(&b),
+        koema_comp.window(&c),
     );
-    assert!(koema_comp.stacking().is_empty());
+    command(&mut koema_comp, &mut [&mut a, &mut b], "toggle-tiling");
+    command(&mut koema_comp, &mut [&mut a, &mut b], "toggle-monocle");
+    assert_eq!(workspace(&mut koema_comp)["monocle"], wc.number());
+    show_desktop(&mut koema_comp, &mut [&mut a, &mut b]);
+    close(&mut koema_comp, c);
+    show_desktop(&mut koema_comp, &mut [&mut a, &mut b]);
+    settle(&mut koema_comp, &mut [&mut a, &mut b]);
+    assert!(workspace(&mut koema_comp)["monocle"].is_null());
+    assert_eq!(koema_comp.stacking().len(), 2);
+    assert!(!wa.behind_monocle() && !wb.behind_monocle());
+}
+
+/// The one a Pilha showed, with the keyboard: the one before it there takes its place and the keyboard,
+/// or the one after it when the user had minimised or maximised that one; with none left to take it, the
+/// maximised one gets the keyboard, and the Pilha keeps its place even when a floating one has it. The
+/// same when a floating one had the keyboard and closed after it: the keyboard does not go to the one
+/// the Pilha hides. All as when they close in sight.
+#[test]
+fn one_of_a_pilha_closed_leaves_its_place_to_another_of_it() {
+    for first in [
+        "",
+        "minimised",
+        "maximised",
+        "under a floating one",
+        "none left",
+        "none left, a floating one stays",
+    ] {
+        let none_left = first.starts_with("none left");
+        let by_hand = first == "minimised" || none_left;
+        let given = [false, true].map(|desktop| {
+            let mut koema_comp = Headless::new();
+            koema_comp.without_tiling_room();
+            let mut apps = Vec::from(three(&mut koema_comp));
+            if first != "none left" {
+                apps.push(koema_comp.open_app(300, 300));
+            }
+            fn all(apps: &mut [App]) -> Vec<&mut App> {
+                apps.iter_mut().collect()
+            }
+            // the one shown first
+            let pilha = |koema_comp: &mut Headless| {
+                let places = workspace(koema_comp)["places"].take();
+                let mut places = places.as_array().unwrap().iter().map(|place| {
+                    let ids = place.as_array().unwrap().iter();
+                    ids.map(|id| id.as_u64().unwrap()).collect::<Vec<_>>()
+                });
+                places.find(|place| place.len() > 1).unwrap_or_default()
+            };
+            command(&mut koema_comp, &mut all(&mut apps), "toggle-tiling");
+            settle(&mut koema_comp, &mut all(&mut apps));
+            for direction in ["stack-left", "stack-up", "stack-right", "stack-down"].repeat(2) {
+                if pilha(&mut koema_comp).len() < 3 {
+                    command(&mut koema_comp, &mut all(&mut apps), direction);
+                    settle(&mut koema_comp, &mut all(&mut apps));
+                }
+            }
+            let ids = pilha(&mut koema_comp);
+            assert_eq!(ids.len(), 3);
+            let windows: Vec<_> = apps.iter().map(|app| koema_comp.window(app)).collect();
+            let of_pilha = |at: usize| windows.iter().find(|w| w.number() == ids[at]).unwrap().clone();
+            // in the order of the Pilha, where the one shown was the last to join
+            let [before, closed, after] = [1, 2, 0].map(of_pilha);
+            for window in [&before, &after, &closed] {
+                let request = format!(r#"{{"command":"focus-window","window":{}}}"#, window.number());
+                assert!(answer(&mut koema_comp, &request).get("error").is_none());
+                settle(&mut koema_comp, &mut all(&mut apps));
+                if first == "maximised" && *window == before || none_left && *window == after {
+                    command(&mut koema_comp, &mut all(&mut apps), "maximize-window");
+                }
+            }
+            if by_hand {
+                koema_comp.state.minimize_window(&before);
+            }
+            settle(&mut koema_comp, &mut all(&mut apps));
+            assert_eq!(koema_comp.state.focused_window().as_ref(), Some(&closed));
+            let mut closing = vec![&closed];
+            if first.contains("a floating one") {
+                let mut windows = windows.iter();
+                let floating = windows.find(|w| ![&before, &closed, &after].contains(w)).unwrap();
+                let request = format!(r#"{{"command":"focus-window","window":{}}}"#, floating.number());
+                assert!(answer(&mut koema_comp, &request).get("error").is_none());
+                command(&mut koema_comp, &mut all(&mut apps), "toggle-floating");
+                settle(&mut koema_comp, &mut all(&mut apps));
+                if !none_left {
+                    closing.push(floating);
+                }
+            }
+            let mut of: Vec<_> = windows.clone();
+            assert_eq!(before.is_maximized(), first == "maximised");
+            assert_eq!(after.is_maximized(), none_left);
+            if desktop {
+                show_desktop(&mut koema_comp, &mut all(&mut apps));
+            }
+            for window in closing {
+                let at = of.iter().position(|w| w == window).unwrap();
+                of.remove(at);
+                close(&mut koema_comp, apps.remove(at));
+            }
+            if desktop {
+                show_desktop(&mut koema_comp, &mut all(&mut apps));
+            }
+            settle(&mut koema_comp, &mut all(&mut apps));
+            assert_eq!(koema_comp.state.is_minimized(&before), by_hand);
+            let name = |number: u64| match number {
+                n if n == before.number() => "before",
+                n if n == after.number() => "after",
+                _ => "other",
+            };
+            let focused = koema_comp.state.focused_window().map(|w| name(w.number()));
+            (
+                pilha(&mut koema_comp).into_iter().map(name).collect::<Vec<_>>(),
+                focused,
+            )
+        });
+        let expected = match first {
+            "minimised" | "maximised" | "none left" => (vec!["after", "before"], Some("after")),
+            "none left, a floating one stays" => (vec!["before", "after"], Some("other")),
+            _ => (vec!["before", "after"], Some("before")),
+        };
+        assert_eq!(given[0], expected, "in sight, {first:?}");
+        assert_eq!(given[1], given[0], "the desktop shown, {first:?}");
+    }
 }
 
 #[test]

@@ -12,6 +12,7 @@ use koema_loja::{
     repo::{Request, run},
 };
 use koema_painel::layout;
+use koema_shell::updates::suspension;
 
 use crate::{
     icons::icon_of,
@@ -67,6 +68,13 @@ pub fn notice_of(task: &Task) -> Option<(String, String)> {
 }
 
 fn waiting_text(count: usize) -> String {
+    // the page of the Painel could do nothing about them now
+    if suspension::in_force().is_some() {
+        return gettext(
+            "As atualizações do sistema estão suspensas por enquanto, e este aplicativo precisa delas. O pedido fica guardado e \
+             continua sozinho depois que elas forem liberadas e instaladas.",
+        );
+    }
     ngettext(
         "Há {} atualização do sistema esperando. A Loja não atualiza o sistema: abra Atualizações e termine por lá. \
          Este pedido continua sozinho depois.",
@@ -347,7 +355,7 @@ impl TaskView {
         self.folded.set_visible(!log.is_empty());
         let shape = match &state {
             State::Waiting => "waiting".to_owned(),
-            State::WaitingForUpdates(count) => format!("updates{count}"),
+            State::WaitingForUpdates(count) => format!("updates{count}{}", suspension::in_force().is_some()),
             State::Asking(ask) => format!("asking{ask:?}{:?}", self.task.tick_label()),
             State::Running { can_cancel, .. } => format!("running{can_cancel}"),
             State::Done(text) => format!("done{text}"),
@@ -456,7 +464,9 @@ impl TaskView {
             }
             State::WaitingForUpdates(count) => {
                 self.sentence(&waiting_text(*count));
-                self.end.append(&self.button(&gettext("Abrir Atualizações"), open_updates));
+                if suspension::in_force().is_none() {
+                    self.end.append(&self.button(&gettext("Abrir Atualizações"), open_updates));
+                }
                 self.end.append(&self.cancel_button());
             }
             State::Asking(ask) => {

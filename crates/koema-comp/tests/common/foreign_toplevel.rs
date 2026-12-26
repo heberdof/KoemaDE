@@ -21,6 +21,8 @@ pub struct ForeignToplevel {
     pub states: Vec<u32>,
     /// the monitors it is on, as this client's `wl_output`s
     pub outputs: Vec<wl_output::WlOutput>,
+    /// the window it is a child of, of the latest `parent` event
+    pub parent: Option<ZwlrForeignToplevelHandleV1>,
     /// `done` events received: one per batch of changes
     pub dones: usize,
     pub closed: bool,
@@ -75,6 +77,7 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for Events {
                 app_id: String::new(),
                 states: Vec::new(),
                 outputs: Vec::new(),
+                parent: None,
                 dones: 0,
                 closed: false,
             });
@@ -117,6 +120,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Events {
                     .outputs
                     .remove(at.expect("output_leave for a monitor never entered"));
             }
+            handle::Event::Parent { parent } => toplevel.parent = parent,
             handle::Event::Done => toplevel.dones += 1,
             handle::Event::Closed => toplevel.closed = true,
             _ => {}

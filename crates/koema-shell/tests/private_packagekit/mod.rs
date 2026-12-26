@@ -681,6 +681,20 @@ impl Packagekit {
         self.service.signal(ROOT, NAME, "TransactionListChanged", Some(Variant::tuple_from_iter([Vec::<String>::new().to_variant()])));
     }
 
+    /// The held `GetUpdates` fails with `code`; later ones are not held.
+    pub fn fail_list(&self, code: u32) {
+        let path = self.listing.lock().unwrap().take().expect("a held GetUpdates");
+        self.script.lock().unwrap().hold_list = false;
+        self.failed(&path, code, "");
+    }
+
+    fn failed(&self, path: &str, code: u32, details: &str) {
+        let body = Variant::tuple_from_iter([code.to_variant(), details.to_variant()]);
+        self.service.signal(path, TRANSACTION, "ErrorCode", Some(body));
+        let body = Variant::tuple_from_iter([2u32.to_variant(), 1u32.to_variant()]);
+        self.service.signal(path, TRANSACTION, "Finished", Some(body));
+    }
+
     /// The update fails with `code` (`PkErrorEnum`) and `details`.
     pub fn fail(&self, code: u32, details: &str) {
         let path = self
@@ -689,10 +703,7 @@ impl Packagekit {
             .unwrap()
             .take()
             .expect("an UpdatePackages in flight");
-        let body = Variant::tuple_from_iter([code.to_variant(), details.to_variant()]);
-        self.service.signal(&path, TRANSACTION, "ErrorCode", Some(body));
-        let body = Variant::tuple_from_iter([2u32.to_variant(), 1u32.to_variant()]);
-        self.service.signal(&path, TRANSACTION, "Finished", Some(body));
+        self.failed(&path, code, details);
     }
 
     /// The running transaction says it does something to a package: `Package`, as the alpm backend does

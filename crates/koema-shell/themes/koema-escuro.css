@@ -536,6 +536,8 @@
  *                             dropdown se são vários), o campo da senha, os botões e,
  *                             em .password-notice (label), o que o PAM disse, e em .password-error (label),
  *                             o que a última tentativa disse
+ *       .session-password     o mesmo cartão, quando quem pede é o chaveiro ou o gpg; em
+ *                             .session-password-key, a chave no alto
  *
  * O Desfoque atrás da barra, da Ilha, de cada Painel e da faixa de erros é declarado na regra
  * dele, pela classe sozinha (.taskbar, .island, .calendar-panel, .quick-settings, .widget-panel, .start-menu, .config-errors,
@@ -3682,6 +3684,20 @@ overlay:hover > .taskbar-preview-close,
 .password-window button.suggested-action {
   background: rgb(106, 174, 240);
   color: rgb(11, 30, 54);
+}
+
+/* A senha pedida pelo chaveiro ou pelo gpg: qualquer programa pode pedir, com o texto que quiser,
+ * e por isso o cartão não se parece com o do administrador. */
+.session-password {
+  min-width: 320px;
+  padding: 28px 24px 24px;
+}
+
+.session-password-key {
+  padding: 16px;
+  border-radius: 999px;
+  background: rgba(134, 190, 243, 0.16);
+  color: rgb(134, 190, 243);
 }
 
 .password-error {

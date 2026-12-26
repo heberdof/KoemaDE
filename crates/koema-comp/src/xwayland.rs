@@ -38,7 +38,7 @@ use smithay::{
     },
 };
 
-use crate::{State, grabs::ResizeEdge, shell::RestartPolicy, window::WindowElement};
+use crate::{State, focus::By, grabs::ResizeEdge, shell::RestartPolicy, window::WindowElement};
 
 /// Koema Comp's XWayland process and what restarting it needs.
 #[derive(Default)]
@@ -246,10 +246,11 @@ impl XwmHandler for State {
         self.space.map_element(window.clone(), location, false);
         window.configure_x11(location, surface.last_configure().size);
         self.window_opens(&window);
+        self.takes_a_number(&window);
         self.tile_new_window(&window);
         // unless a rule sent it to an Área de Trabalho not shown
         if self.space.elements().any(|w| *w == window) {
-            self.focus_window(Some(window), SERIAL_COUNTER.next_serial());
+            self.focus_window(Some(window), SERIAL_COUNTER.next_serial(), By::Turn);
         }
     }
 
@@ -370,7 +371,7 @@ impl XwmHandler for State {
 
     fn minimize_request(&mut self, _xwm: XwmId, surface: X11Surface) {
         if let Some(window) = self.x11_window(&surface) {
-            self.minimize_window(&window);
+            self.minimize_window_by(&window, By::Itself);
         }
     }
 
@@ -386,10 +387,12 @@ impl XwmHandler for State {
         _currently_active_window: Option<X11Surface>,
     ) {
         if let Some(window) = self.x11_window(&surface) {
+            self.takes_a_number(&window);
             self.activate_on_request(&window, true);
         } else if let Some(window) = self.minimized_window(|w| w.x11_surface() == Some(&surface)) {
+            self.takes_a_number(&window);
             // with the focus, as the X11 app could take it right after anyway (see above)
-            self.unminimize_window(&window);
+            self.restore_minimized(&window, Some(By::Turn));
         }
     }
 
@@ -500,7 +503,15 @@ impl XwmHandler for State {
     /// a while, unless it keeps crashing.
     fn disconnected(&mut self, _xwm: XwmId) {
         self.stop_xwayland();
-        let dead: Vec<_> = self.space.elements().filter(|w| !w.alive()).cloned().collect();
+        // the minimised ones too, which are not in the space: each leaves as one that closes
+        let kept = self.all_workspaces().flat_map(|w| &w.minimized).map(|(w, _)| w);
+        let dead: Vec<_> = self
+            .space
+            .elements()
+            .chain(kept)
+            .filter(|w| !w.alive())
+            .cloned()
+            .collect();
         for window in dead {
             self.unmap_window(&window);
         }

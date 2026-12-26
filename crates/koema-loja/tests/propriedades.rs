@@ -29,8 +29,10 @@ use serde_json::json;
 // ---------------------------------------------------------------------------------------- harness
 
 fn config(default: u32) -> ProptestConfig {
-    let mut config = ProptestConfig::default();
-    config.failure_persistence = None;
+    let mut config = ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    };
     if std::env::var_os("PROPTEST_CASES").is_none() {
         config.cases = default;
     }
@@ -261,7 +263,7 @@ fn write_catalog(dir: &std::path::Path, file: &str, bytes: &[u8]) {
     let path = dir.join(file);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     // the file is gzipped as the catalogues are; some cases are not gzip at all
-    if bytes.len() % 11 == 0 {
+    if bytes.len().is_multiple_of(11) {
         std::fs::write(&path, bytes).unwrap();
     } else {
         fixture::write_gz(&path, &String::from_utf8_lossy(bytes));
@@ -463,7 +465,9 @@ proptest! {
     fn the_ratings_file_is_an_error_or_stars_between_one_and_five(value in rating_json(), raw in proptest::option::weighted(0.1, proptest::collection::vec(any::<u8>(), 0..100)), id in odrs_id()) {
         let bytes = raw.unwrap_or_else(|| serde_json::to_vec(&value).unwrap());
         if let Ok(ratings) = odrs::Ratings::parse(&bytes) {
-            prop_assert_eq!(ratings.is_empty(), ratings.len() == 0);
+            #[allow(clippy::len_zero)] // `is_empty` against the count is what is checked
+            let none = ratings.len() == 0;
+            prop_assert_eq!(ratings.is_empty(), none);
             if let Some(r) = ratings.of(&id) {
                 prop_assert!(r.count > 0 && r.average >= 1.0 && r.average <= 5.0 && r.average.is_finite(), "{r:?}");
             }
@@ -671,11 +675,8 @@ proptest! {
 
     #[test]
     fn the_aur_is_asked_only_for_a_reasonable_text(typed in odd_text(), on in any::<bool>()) {
-        match search::aur_query(&typed, on) {
-            Some(text) => {
-                prop_assert!(on && (3..=100).contains(&text.chars().count()) && !text.contains("  ") && text == text.trim());
-            }
-            None => {}
+        if let Some(text) = search::aur_query(&typed, on) {
+            prop_assert!(on && (3..=100).contains(&text.chars().count()) && !text.contains("  ") && text == text.trim());
         }
     }
 

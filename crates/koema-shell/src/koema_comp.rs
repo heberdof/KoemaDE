@@ -103,7 +103,7 @@ impl KoemaComp {
             .is_some()
             .then(|| {
                 globals
-                    .bind::<workspaces::KoemaShellV1, _, _>(&qh, 1..=21, ())
+                    .bind::<workspaces::KoemaShellV1, _, _>(&qh, 1..=22, ())
                     .ok()
             })
             .flatten();
@@ -582,7 +582,9 @@ pub struct Received {
     pub recording: Option<Recording>,
     /// The recordings Koema Comp told ended, not yet told to the user: the file ("" for none) and
     /// why it ended.
-    pub recordings_stopped: Vec<(String, RecordingEnd)>,
+    /// The recordings that ended: the file, why, whether it had begun and whether sound is missing.
+    pub recordings_stopped: Vec<(String, RecordingEnd, bool, bool)>,
+    pub recording_sound_missing: bool,
     /// The windows of the window switcher Koema Comp is telling, until it is whole.
     switcher_entries: Vec<Handle>,
     /// The window switcher Koema Comp says is open, as it last told; none when it is not.
@@ -693,8 +695,13 @@ impl Received {
 
     /// Those on a visible Área de Trabalho: what every bar and click works on.
     pub fn windows(&self) -> Vec<ListedWindow> {
-        let windows = self
-            .windows
+        let workspaces = &self.workspaces;
+        on_visible_areas(self.of_every_area(), &workspaces.of_windows, &workspaces.visible)
+    }
+
+    /// Those on a hidden Área de Trabalho too.
+    pub fn of_every_area(&self) -> Vec<ListedWindow> {
+        self.windows
             .iter()
             .filter_map(|l| {
                 l.done.clone().map(|window| Window {
@@ -702,9 +709,7 @@ impl Received {
                     ..window
                 })
             })
-            .collect();
-        let workspaces = &self.workspaces;
-        on_visible_areas(windows, &workspaces.of_windows, &workspaces.visible)
+            .collect()
     }
 }
 
@@ -787,6 +792,7 @@ impl Dispatch<Manager, ()> for Received {
                     active: false,
                     minimized: false,
                     attention: false,
+                    parent: None,
                 },
                 done: None,
                 fullscreen_pending: false,
@@ -829,6 +835,7 @@ impl Dispatch<Handle, ()> for Received {
             }
             handle::Event::OutputEnter { output } => window.monitors.push(output),
             handle::Event::OutputLeave { output } => window.monitors.retain(|o| o != &output),
+            handle::Event::Parent { parent } => window.parent = parent,
             handle::Event::Done => {
                 listing.done = Some(window.clone());
                 listing.fullscreen = listing.fullscreen_pending;

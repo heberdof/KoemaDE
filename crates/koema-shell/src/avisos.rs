@@ -4,7 +4,7 @@
 //! there), born from it and going back into it, stacked downwards. Without the Ilha it is in the
 //! bottom right corner, right above the Barra de Tarefas (and the faixa de erros), stacked
 //! upwards. While a Painel of the Ilha is open its monitor's Avisos give way to it, their time
-//! held. An Aviso never takes the keyboard and reserves no room: the windows stay where they are.
+//! held; so do the common ones to the calendar Painel and the Menu Iniciar. An Aviso never takes the keyboard and reserves no room: the windows stay where they are.
 //! Each is its own surface so that each has its own Desfoque.
 
 use std::{
@@ -20,7 +20,7 @@ use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use koema_shell::{
     accessibility::icon_follows_text,
-    notifications::{Image, MAX_PIXELS, Notification, REMINDER, Urgency, dbus::Service},
+    notifications::{Image, MAX_PIXELS, Notification, REMINDER, SUSPENSION, Urgency, dbus::Service},
     panel as model,
     usage::view::{Icon, sized_glyph},
 };
@@ -54,6 +54,8 @@ const PICTURE: i32 = 48;
 /// The side of the icon a Lembrete's Aviso draws, in the middle of [`PICTURE`]'s room: 2 px
 /// strokes, where the icon theme's block fills the 48.
 const REMINDER_PICTURE: i32 = 32;
+/// The lines of what is told of a Suspensão das atualizações: room for the longest Motivo.
+const SUSPENSION_LINES: i32 = 30;
 /// The biggest picture file read: any program on the bus names the file, and it is decoded on
 /// the main loop. Its pixels are held to [`MAX_PIXELS`] too, as a small file may declare many.
 const MAX_FILE: u64 = 4 * 1024 * 1024;
@@ -95,7 +97,7 @@ struct Avisos {
     /// bottom of the corner.
     shown: Vec<Aviso>,
     /// The Avisos the service has on screen that have no surface, because a Painel of the Ilha is
-    /// open: their time is held for as long.
+    /// open, or a calendar or a Menu Iniciar covers them: their time is held for as long.
     held: HashSet<u32>,
     /// What each Aviso on screen was said as (its title and its text): a Notificação is said once,
     /// as it comes, and not again each time its surface is made anew or comes out of the Ilha.
@@ -188,8 +190,12 @@ fn show() {
             false => Hang::Ilha,
         }
     };
-    // a Painel of the Ilha has the room of the Avisos that hang from it
-    let gives_way = |monitor: &gdk::Monitor, hang: Hang| hang == Hang::Ilha && panel::island_open_on(monitor);
+    // a Painel of the Ilha has the room of the Avisos that hang from it; the calendar and the Menu
+    // Iniciar, from whichever bar, that of the common ones
+    let gives_way = |monitor: &gdk::Monitor, notification: &Notification, hang: Hang| {
+        let covered = notification.urgency != Urgency::Critical && panel::covering_open_on(monitor);
+        hang == Hang::Ilha && panel::island_open_on(monitor) || covered
+    };
     // those that ended, those whose monitor went, and those that are not where they would be now
     // (the Ilha came or went, a Painel opened): the latter are shown again, where the user is, if
     // the Painel lets them
@@ -199,7 +205,7 @@ fn show() {
                 return false;
             };
             let hang = hang_of(&aviso.monitor, notification);
-            aviso.monitor.is_valid() && hang == aviso.hang && !gives_way(&aviso.monitor, hang)
+            aviso.monitor.is_valid() && hang == aviso.hang && !gives_way(&aviso.monitor, notification, hang)
         };
         let (kept, gone) = std::mem::take(&mut avisos.shown).into_iter().partition(stays);
         avisos.shown = kept;
@@ -228,7 +234,7 @@ fn show() {
                 None => {
                     let Some(monitor) = &monitor else { continue };
                     let hang = hang_of(monitor, &notification);
-                    if gives_way(monitor, hang) {
+                    if gives_way(monitor, &notification, hang) {
                         continue;
                     }
                     let place = (hang == Hang::Ilha).then(|| spot(monitor)).flatten();
@@ -259,6 +265,9 @@ fn show() {
         // said once, as it comes, with a surface or not: a Painel of the Ilha open takes the
         // surface, not the Notificação, and not again for buttons that went with their app
         let said_before = std::mem::take(&mut avisos.said);
+        // one that gave its place to an urgent one and waits again keeps what it was said as
+        let waits = said_before.iter().filter(|(id, _)| service.has_aviso(**id));
+        avisos.said = waits.map(|(id, text)| (*id, text.clone())).collect();
         for notification in &wanted {
             let text = (notification.summary.clone(), notification.body.clone());
             if said_before.get(&notification.id) != Some(&text) {
@@ -286,9 +295,9 @@ fn show() {
                 }
             }
             // an urgent one over a window in tela cheia, which is in front of the layer of the
-            // others
+            // others, and over a calendar or a Menu Iniciar, which would cut it
             let urgent = aviso.notification.urgency == Urgency::Critical;
-            let layer = if urgent && fullscreen {
+            let layer = if urgent && (fullscreen || panel::covering_open_on(&aviso.monitor)) {
                 Layer::Overlay
             } else {
                 Layer::Top
@@ -310,16 +319,22 @@ fn show() {
             .map(|n| n.id)
             .filter(|id| !on_screen.contains(id))
             .collect();
-        let hold: Vec<_> = waiting.difference(&avisos.held).copied().collect();
-        let release: Vec<_> = avisos.held.difference(&waiting).copied().collect();
+        // the newest first: it is the one that gives its place to an urgent one
+        let new = wanted.iter().rev().map(|n| n.id);
+        let hold: Vec<_> = new
+            .filter(|id| waiting.contains(id) && !avisos.held.contains(id))
+            .collect();
+        // the oldest first: it is the one that gives way if another still waits
+        let mut release: Vec<_> = avisos.held.difference(&waiting).copied().collect();
+        release.sort_by_key(|id| wanted.iter().position(|n| n.id == *id));
         avisos.held = waiting;
         (hold, release)
     });
     for id in hold {
-        service.hover(id, true);
+        service.set_aside(id, true);
     }
     for id in release {
-        service.hover(id, false);
+        service.set_aside(id, false);
     }
 }
 
@@ -586,7 +601,8 @@ pub fn card(notification: &Notification, service: &Service, entry: bool) -> gtk:
         // filtered by the model: only what a label takes
         body.set_markup(&notification.body);
         body.add_css_class("notification-body");
-        lines(&body, 4);
+        let whole = notification.category.as_deref() == Some(SUSPENSION);
+        lines(&body, if whole { SUSPENSION_LINES } else { 4 });
         text.append(&body);
     }
     // what the app offers besides the click on the Aviso itself; none once the app is gone
@@ -675,7 +691,11 @@ fn invoke(service: &Service, id: u32, key: &str) {
     let token = context.and_then(|context| context.startup_notify_id(None::<&gio::AppInfo>, &[]));
     let (service, key) = (service.clone(), key.to_owned());
     // out of the click: it may close the surface clicked
-    glib::idle_add_local_once(move || service.invoke(id, &key, token.as_deref()));
+    glib::idle_add_local_once(move || {
+        if let Some(program) = service.invoke(id, &key, token.as_deref()) {
+            crate::bar::open(&program);
+        }
+    });
 }
 
 /// A label of an Aviso: from the left, wrapped, cut after `count` lines.

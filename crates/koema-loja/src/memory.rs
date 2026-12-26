@@ -29,10 +29,10 @@ thread_local! {
 /// Gives back what is free, on a thread of its own so the window never waits for it.
 fn give_back() {
     GIVEN_BACK.fetch_add(1, Ordering::Relaxed);
-    let _ = gio::spawn_blocking(|| {
+    drop(gio::spawn_blocking(|| {
         // SAFETY: `malloc_trim` only returns free memory to the system; it takes no pointer
         unsafe { malloc_trim(0) };
-    });
+    }));
 }
 
 /// A page was left: asks for the memory it freed back, once `AFTER` has passed without another.

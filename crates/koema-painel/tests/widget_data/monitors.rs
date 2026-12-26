@@ -8,7 +8,9 @@ use std::{
 };
 
 use koema_config::koema_comp::{KoemaComp, MonitorId};
-use koema_painel::monitors::{Change, Monitors, Place, refresh_label, rotation_label, scale_label, scales};
+use koema_painel::monitors::{
+    Change, Monitors, Place, lay_out, refresh_label, rotation_label, scale_label, scales,
+};
 use koema_painel::query;
 use serde_json::Value;
 
@@ -397,6 +399,29 @@ fn a_larger_scale_brings_the_neighbour_against_the_smaller_monitor() {
     );
     let loaded = koema_config::load(&dir, &KoemaComp::default());
     assert_eq!(loaded.config.arrangement[0].monitors[0].scale, Some(2.0));
+}
+
+/// A save the disk refused takes the question away only when the arrangement asked about is not the
+/// file's: one that did take effect still goes back by itself.
+#[test]
+fn a_refused_save_keeps_the_countdown_of_an_arrangement_that_is_in_the_file() {
+    let dir = config_dir("monitors-refused");
+    let file = dir.join("koema-comp.toml");
+    let mut monitors = real(&dir);
+    let turn = Change::Rotation {
+        monitor: 0,
+        rotation: 90,
+    };
+    monitors.change(turn, Instant::now()).unwrap();
+    monitors.refused();
+    assert!(
+        monitors.seconds_left(Instant::now()).is_some(),
+        "it is in the file"
+    );
+    // as the disk left it: without the change
+    std::fs::write(&file, "").unwrap();
+    monitors.refused();
+    assert_eq!(monitors.seconds_left(Instant::now()), None);
 }
 
 #[test]
@@ -901,6 +926,140 @@ fn the_mirror_leaves_the_text_of_its_source_readable() {
     }
 }
 
+/// Each monitor says its connector over its name, unless that is its name already; the titles say it
+/// only for two monitors of one make and model.
+#[test]
+fn two_monitors_of_one_model_are_told_apart_in_the_drawing() {
+    let connectors = |monitors: &Monitors| -> Vec<Option<String>> {
+        let drawn = monitors.drawn(&monitors.fit(480.0, 400.0));
+        drawn.into_iter().map(|drawn| drawn.connector).collect()
+    };
+    let dir = config_dir("monitors-same-model");
+    let mut twins = Monitors::read(&dir, answer(REAL_SESSION), answer(WINDOW_OUTPUTS));
+    assert_eq!(
+        connectors(&twins),
+        [Some("winit-0".into()), Some("winit-1".into())]
+    );
+    assert_eq!(twins.title(0), "Smithay Winit (winit-0)");
+    assert_eq!(twins.title(1), "Smithay Winit (winit-1)");
+
+    let mirror = Change::Mirror {
+        monitor: 1,
+        of: Some(0),
+    };
+    twins.change(mirror, Instant::now()).unwrap();
+    let drawn = twins.drawn(&twins.fit(480.0, 400.0));
+    assert_eq!(drawn[1].resolution, "espelho de winit-0");
+
+    let others = real(&config_dir("monitors-other-models"));
+    assert_eq!(
+        connectors(&others),
+        [Some("DP-1".into()), None],
+        "eDP-1 is its name"
+    );
+    assert_eq!(others.title(0), "Dell Inc. DELL U2720Q");
+}
+
+/// A connector too long for its monitor loses its beginning and keeps its end, against the `…`: two
+/// that differ in the last letter are still told apart.
+#[test]
+fn a_connector_too_long_keeps_its_end() {
+    let context = gtk4::prelude::FontMapExt::create_context(&pangocairo::FontMap::default());
+    for connector in ["Virtual-1", "Virtual-2", "HDMI-A-1", "HDMI-A-2"] {
+        let laid_out = |width: f64| {
+            let line = gtk4::pango::Layout::new(&context);
+            line.set_font_description(Some(&gtk4::pango::FontDescription::from_string("Sans 13px")));
+            line.set_text(connector);
+            lay_out(&line, width, true);
+            line
+        };
+        assert_eq!(laid_out(500.0).text(), connector);
+        for width in [30.0, 40.0, 50.0] {
+            let line = laid_out(width);
+            let text = line.text().to_string();
+            let end = text
+                .strip_prefix('…')
+                .unwrap_or_else(|| panic!("{text:?} at {width}"));
+            assert!(end.len() >= 2 && connector.ends_with(end), "{text:?} at {width}");
+            // Pango's own `…` leaves a gap after it, as wide as what is left of the width
+            assert!(!line.is_ellipsized() && f64::from(line.pixel_size().0) <= width);
+        }
+    }
+}
+
+/// A monitor without make and model is named by its connector, which is laid out as one: two such
+/// monitors differ at the end of it.
+#[test]
+fn a_name_that_is_a_connector_is_laid_out_as_one() {
+    let monitors = real(&config_dir("monitors-connector-name"));
+    let drawn = monitors.drawn(&monitors.fit(480.0, 400.0));
+    assert_eq!(
+        drawn[0].lines(),
+        [
+            ("DP-1", true),
+            ("Dell Inc. DELL U2720Q", false),
+            ("3840 × 2160", false)
+        ]
+    );
+    assert_eq!(drawn[1].lines(), [("eDP-1", true), ("1920 × 1080", false)]);
+}
+
+/// What a monitor says of itself is one line, whatever is in it, in a drawing of any size.
+#[test]
+fn a_line_break_in_a_name_and_no_width_are_still_one_line() {
+    let context = gtk4::prelude::FontMapExt::create_context(&pangocairo::FontMap::default());
+    for width in [200.0, 0.0, -12.0] {
+        for connector in [true, false] {
+            let line = gtk4::pango::Layout::new(&context);
+            line.set_text("A\nB\u{2029}C");
+            lay_out(&line, width, connector);
+            assert_eq!(line.line_count(), 1, "{width}, connector {connector}");
+            // below zero is no limit for Pango
+            assert!(line.width() >= 0, "{width}");
+        }
+    }
+}
+
+/// The text of a mirrored monitor has the room above its mirror, whatever height it asks for.
+#[test]
+fn the_text_of_a_mirrored_monitor_ends_where_the_mirror_begins() {
+    let mut monitors = real(&config_dir("monitors-mirror-room"));
+    let mirror = Change::Mirror {
+        monitor: 1,
+        of: Some(0),
+    };
+    monitors.change(mirror, Instant::now()).unwrap();
+    for label in [30.0, 70.0, 500.0] {
+        let mut fit = monitors.fit(300.0, 220.0);
+        fit.label = label;
+        let drawn = monitors.drawn(&fit);
+        let (source, mirror) = (&drawn[0], &drawn[1]);
+        assert!((source.y + source.text - mirror.y).abs() < 1e-9, "{drawn:?}");
+        assert_eq!(mirror.text, mirror.height);
+    }
+}
+
+/// While a monitor is dragged the drawing keeps its scale, and gets smaller only for a place that
+/// would not be whole in it.
+#[test]
+fn a_monitor_dragged_out_of_the_drawing_makes_it_smaller() {
+    let mut monitors = real(&config_dir("monitors-dragged"));
+    let (width, height) = (480.0, 200.0);
+    let began = monitors.fit(width, height);
+    monitors.layout[1].monitor.y = 0;
+    assert_eq!(monitors.fit_dragging(began, width, height), began);
+
+    // under the other
+    (monitors.layout[1].monitor.x, monitors.layout[1].monitor.y) = (0, 1440);
+    let fit = monitors.fit_dragging(began, width, height);
+    for d in monitors.drawn(&fit) {
+        assert!(
+            d.x >= 0.0 && d.y >= 0.0 && d.x + d.width <= width && d.y + d.height <= height,
+            "{d:?} in {width} x {height}"
+        );
+    }
+}
+
 #[test]
 fn a_mirror_is_written_drawn_over_its_source_without_place_or_scale_and_goes_back() {
     let dir = config_dir("monitors-mirror");
@@ -1083,4 +1242,256 @@ fn in_the_window_mode_a_mirror_is_not_chosen() {
         .unwrap();
     assert_eq!(monitors.mirrored(1), None);
     assert!(!dir.join("koema-comp.toml").exists());
+}
+
+/// The monitors, each as x, y, width, height at scale 1, named A, B and so on, with no file yet.
+fn plugged(name: &str, monitors: &[[i32; 4]]) -> Monitors {
+    let outputs: Vec<String> = monitors
+        .iter()
+        .zip('A'..)
+        .map(|(&[x, y, width, height], model)| {
+            format!(
+                r#"{{"connector":"DP-{model}","make":"Koema","model":"{model}","serial":"{model}",
+                "id":{{"make":"Koema","model":"{model}","serial":"{model}"}},"enabled":true,
+                "modes":[{{"width":{width},"height":{height},"refresh_mhz":60000,"preferred":true}}],
+                "current_mode":0,"logical":{{"x":{x},"y":{y},"width":{width},"height":{height}}},"scale":1.0}}"#
+            )
+        })
+        .collect();
+    let outputs = format!(r#"{{"version":1,"ok":[{}]}}"#, outputs.join(",")).replace('\n', "");
+    Monitors::read(&config_dir(name), answer(REAL_SESSION), answer(&outputs))
+}
+
+/// One arrow on the page, as `key` does it: where the monitors end, and what is said of the one
+/// chosen, with every monitor called by its letter.
+fn arrow(monitors: &mut Monitors, chosen: usize, (dx, dy): (i32, i32)) -> (bool, String) {
+    let before = rects(monitors);
+    if let Some((x, y)) = monitors.arrow(chosen, dx, dy) {
+        let change = Change::Place {
+            monitor: chosen,
+            x,
+            y,
+        };
+        monitors.change(change, Instant::now()).unwrap();
+    }
+    let moved = before != rects(monitors);
+    let said = monitors.moved_to(chosen).filter(|_| moved).map(|mut said| {
+        for (index, letter) in ('A'..).take(before.len()).enumerate() {
+            said = said.replace(&monitors.title(index), &letter.to_string());
+        }
+        format!("«{said}»")
+    });
+    (moved, said.unwrap_or_else(|| "nada".into()))
+}
+
+const ARROWS: [(&str, (i32, i32)); 4] = [
+    ("cima", (0, -1)),
+    ("baixo", (0, 1)),
+    ("esquerda", (-1, 0)),
+    ("direita", (1, 0)),
+];
+
+/// Of two monitors, where each arrow takes the chosen one, pressed once and again, the edge they
+/// share then, and what is said.
+#[test]
+fn where_each_arrow_takes_the_chosen_monitor() {
+    let small = |x, y| [x, y, 1280, 800];
+    let large = |x, y| [x, y, 1920, 1080];
+    let starts = [
+        // side by side, stacked, and of different sizes, choosing each of the two
+        (small(0, 0), small(1280, 0), 0),
+        (small(0, 0), small(1280, 0), 1),
+        (small(0, 0), small(0, 800), 0),
+        (small(0, 0), small(0, 800), 1),
+        (large(0, 0), small(1920, 0), 0),
+        (large(0, 0), small(1920, 0), 1),
+    ];
+    let mut table = Vec::new();
+    for (number, (a, b, chosen)) in starts.into_iter().enumerate() {
+        for (name, by) in ARROWS {
+            let mut monitors = plugged(&format!("monitors-arrows-{number}-{name}"), &[a, b]);
+            for _ in 0..2 {
+                let (_, said) = arrow(&mut monitors, chosen, by);
+                let after = rects(&monitors);
+                let (_, x, y, w, h) = after[chosen].clone();
+                let (_, ox, oy, ow, oh) = after[1 - chosen].clone();
+                let tall = (y + h).min(oy + oh) - y.max(oy);
+                let wide = (x + w).min(ox + ow) - x.max(ox);
+                // one of the two is the edge they touch by
+                let shared = if x + w == ox || ox + ow == x { tall } else { wide };
+                table.push(format!("({x}, {y}) e ({ox}, {oy}), {shared} px, {said}"));
+                assert!(x >= 0 && y >= 0 && ox >= 0 && oy >= 0, "{table:?}");
+                assert!(
+                    x >= ox + ow || ox >= x + w || y >= oy + oh || oy >= y + h,
+                    "overlap: {table:?}"
+                );
+                assert!(shared > 0, "loose: {table:?}");
+            }
+        }
+    }
+    println!("{}", table.join("\n"));
+    assert_eq!(table, TWO_ARROWS);
+}
+
+/// The table above: six starts, each arrow up, down, left and right, pressed twice.
+#[rustfmt::skip]
+const TWO_ARROWS: [&str; 48] = [
+    "(0, 0) e (0, 800), 1280 px, «A: agora acima de B»",
+    "(0, 0) e (0, 800), 1280 px, nada",
+    "(0, 800) e (0, 0), 1280 px, «A: agora abaixo de B»",
+    "(0, 800) e (0, 0), 1280 px, nada",
+    "(0, 0) e (1280, 0), 800 px, nada",
+    "(0, 0) e (1280, 0), 800 px, nada",
+    "(1280, 0) e (0, 0), 800 px, «A: agora à direita de B»",
+    "(1280, 0) e (0, 0), 800 px, nada",
+    "(0, 0) e (0, 800), 1280 px, «B: agora acima de A»",
+    "(0, 0) e (0, 800), 1280 px, nada",
+    "(0, 800) e (0, 0), 1280 px, «B: agora abaixo de A»",
+    "(0, 800) e (0, 0), 1280 px, nada",
+    "(0, 0) e (1280, 0), 800 px, «B: agora à esquerda de A»",
+    "(0, 0) e (1280, 0), 800 px, nada",
+    "(1280, 0) e (0, 0), 800 px, nada",
+    "(1280, 0) e (0, 0), 800 px, nada",
+    "(0, 0) e (0, 800), 1280 px, nada",
+    "(0, 0) e (0, 800), 1280 px, nada",
+    "(0, 800) e (0, 0), 1280 px, «A: agora abaixo de B»",
+    "(0, 800) e (0, 0), 1280 px, nada",
+    "(0, 0) e (1280, 0), 800 px, «A: agora à esquerda de B»",
+    "(0, 0) e (1280, 0), 800 px, nada",
+    "(1280, 0) e (0, 0), 800 px, «A: agora à direita de B»",
+    "(1280, 0) e (0, 0), 800 px, nada",
+    "(0, 0) e (0, 800), 1280 px, «B: agora acima de A»",
+    "(0, 0) e (0, 800), 1280 px, nada",
+    "(0, 800) e (0, 0), 1280 px, nada",
+    "(0, 800) e (0, 0), 1280 px, nada",
+    "(0, 0) e (1280, 0), 800 px, «B: agora à esquerda de A»",
+    "(0, 0) e (1280, 0), 800 px, nada",
+    "(1280, 0) e (0, 0), 800 px, «B: agora à direita de A»",
+    "(1280, 0) e (0, 0), 800 px, nada",
+    "(0, 0) e (0, 1080), 1280 px, «A: agora acima de B»",
+    "(0, 0) e (0, 1080), 1280 px, nada",
+    "(0, 800) e (0, 0), 1280 px, «A: agora abaixo de B»",
+    "(0, 800) e (0, 0), 1280 px, nada",
+    "(0, 0) e (1920, 0), 800 px, nada",
+    "(0, 0) e (1920, 0), 800 px, nada",
+    "(1280, 0) e (0, 0), 800 px, «A: agora à direita de B»",
+    "(1280, 0) e (0, 0), 800 px, nada",
+    "(0, 0) e (0, 800), 1280 px, «B: agora acima de A»",
+    "(0, 0) e (0, 800), 1280 px, nada",
+    "(0, 1080) e (0, 0), 1280 px, «B: agora abaixo de A»",
+    "(0, 1080) e (0, 0), 1280 px, nada",
+    "(0, 0) e (1280, 0), 800 px, «B: agora à esquerda de A»",
+    "(0, 0) e (1280, 0), 800 px, nada",
+    "(1920, 0) e (0, 0), 800 px, nada",
+    "(1920, 0) e (0, 0), 800 px, nada",
+];
+
+/// With three the arrows do what they did: the monitor's own size that way, and the snap.
+#[test]
+fn with_three_monitors_the_arrows_move_by_the_monitor_s_size() {
+    let at = |x| [x, 0, 1280, 800];
+    let mut table = Vec::new();
+    for (chosen, letter) in [(0, 'A'), (1, 'B'), (2, 'C')] {
+        for (name, by) in ARROWS {
+            let dir = format!("monitors-three-{letter}-{name}");
+            let mut monitors = plugged(&dir, &[at(0), at(1280), at(2560)]);
+            let (_, said) = arrow(&mut monitors, chosen, by);
+            let places: Vec<String> = rects(&monitors)
+                .iter()
+                .map(|(_, x, y, ..)| format!("({x}, {y})"))
+                .collect();
+            table.push(format!("{letter} {name}: {}, {said}", places.join(" ")));
+        }
+    }
+    println!("{}", table.join("\n"));
+    assert_eq!(table, THREE_ARROWS);
+}
+
+#[rustfmt::skip]
+const THREE_ARROWS: [&str; 12] = [
+    "A cima: (0, 0) (1280, 799) (2560, 799), «A: agora à esquerda de B»",
+    "A baixo: (0, 799) (1280, 0) (2560, 0), «A: agora à esquerda de B»",
+    "A esquerda: (0, 0) (1280, 0) (2560, 0), nada",
+    "A direita: (0, 800) (0, 0) (1280, 0), «A: agora abaixo de B»",
+    "B cima: (0, 799) (1280, 0) (2560, 799), «B: agora à direita de A»",
+    "B baixo: (0, 0) (1280, 799) (2560, 0), «B: agora à direita de A»",
+    "B esquerda: (0, 0) (1280, 0) (2560, 0), nada",
+    "B direita: (0, 0) (1280, 0) (2560, 0), nada",
+    "C cima: (0, 799) (1280, 799) (2560, 0), «C: agora à direita de B»",
+    "C baixo: (0, 0) (1280, 0) (2560, 799), «C: agora à direita de B»",
+    "C esquerda: (0, 0) (1280, 0) (1280, 800), «C: agora abaixo de B»",
+    "C direita: (0, 0) (1280, 0) (2560, 0), nada",
+];
+
+/// Off the alignment, touching by a corner or apart: one arrow puts the chosen monitor on that
+/// side of the other, aligned, and on the side it is already on it aligns and says so.
+#[test]
+fn from_any_start_an_arrow_puts_the_chosen_monitor_on_that_side_aligned() {
+    let a = [0, 0, 1920, 1080];
+    // offset as the mouse leaves it, a corner touch, a gap
+    let starts = [("offset", 1920, 200), ("corner", 1920, 1080), ("gap", 2200, 300)];
+    for (start, x, y) in starts {
+        for (name, by) in ARROWS {
+            let dir = format!("monitors-arrows-{start}-{name}");
+            let mut monitors = match start {
+                "offset" => {
+                    let mut monitors = plugged(&dir, &[a, [1920, 0, 1280, 800]]);
+                    let drop = Change::Place { monitor: 1, x, y };
+                    monitors.change(drop, Instant::now()).unwrap();
+                    monitors.keep();
+                    monitors
+                }
+                _ => plugged(&dir, &[a, [x, y, 1280, 800]]),
+            };
+            let at = rects(&monitors)[1].clone();
+            assert_eq!((at.1, at.2), (x, y), "{start}: the start");
+
+            let (_, said) = arrow(&mut monitors, 1, by);
+            let after = rects(&monitors);
+            let (_, x, y, w, h) = after[1].clone();
+            let (_, ox, oy, ow, oh) = after[0].clone();
+            let (found, wanted, side) = match name {
+                "cima" => ((x, y + h), (ox, oy), "acima de"),
+                "baixo" => ((x, y), (ox, oy + oh), "abaixo de"),
+                "esquerda" => ((x + w, y), (ox, oy), "à esquerda de"),
+                _ => ((x, y), (ox + ow, oy), "à direita de"),
+            };
+            assert_eq!(found, wanted, "{start} {name}");
+            assert_eq!(said, format!("«B: agora {side} A»"), "{start} {name}");
+        }
+    }
+}
+
+/// A case's name, the monitors' places and sizes, the one chosen and the arrows pressed.
+type Nowhere = (
+    &'static str,
+    &'static [[i32; 4]],
+    usize,
+    &'static [(i32, i32)],
+);
+
+/// An arrow with nowhere to take the monitor writes nothing and starts no countdown: already on
+/// that side, aligned, or with no other monitor.
+#[test]
+fn an_arrow_with_nowhere_to_go_writes_nothing() {
+    let cases: [Nowhere; 2] = [
+        ("there", &[[0, 0, 1280, 800], [1280, 0, 1280, 800]], 1, &[(1, 0)]),
+        (
+            "alone",
+            &[[0, 0, 1280, 800]],
+            0,
+            &[(0, -1), (0, 1), (-1, 0), (1, 0)],
+        ),
+    ];
+    for (name, at, chosen, arrows) in cases {
+        let dir = format!("monitors-nowhere-{name}");
+        // taken before `plugged`: `config_dir` empties the folder
+        let file = config_dir(&dir).join("koema-comp.toml");
+        let mut monitors = plugged(&dir, at);
+        for &by in arrows {
+            arrow(&mut monitors, chosen, by);
+            assert!(!file.exists(), "{name} {by:?}: written");
+            assert_eq!(monitors.seconds_left(Instant::now()), None, "{name} {by:?}");
+        }
+    }
 }

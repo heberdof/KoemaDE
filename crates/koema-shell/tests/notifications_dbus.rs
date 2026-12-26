@@ -3,7 +3,11 @@
 //! whoever runs the tests, where another program may answer for the notifications, is never
 //! touched.
 
+#[allow(dead_code)]
+mod private_accounts;
 mod private_bus;
+#[allow(dead_code)]
+mod private_objects;
 
 use std::{
     cell::RefCell,
@@ -26,9 +30,10 @@ fn in_own_context(test: impl FnOnce(&glib::MainContext)) {
     context.with_thread_default(|| test(&context)).unwrap();
 }
 
-/// Runs the main context until `done` holds; fails after a few seconds.
+/// Runs the main context until `done` holds; the deadline only bounds a hang. It is well past the
+/// 5 s an Aviso stays before it gives its place, which some callers wait through.
 fn until(context: &glib::MainContext, what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         while context.iteration(false) {}
         if done() {
@@ -209,7 +214,14 @@ fn the_koema_shell_says_what_it_is_and_exactly_what_it_does() {
         capabilities.sort();
         assert_eq!(
             capabilities,
-            ["actions", "body", "body-markup", "icon-static", "persistence"]
+            [
+                "actions",
+                "body",
+                "body-markup",
+                "icon-static",
+                "persistence",
+                "x-koema-opens-gone-apps"
+            ]
         );
         assert_eq!(capabilities, CAPABILITIES);
 
@@ -1024,4 +1036,197 @@ fn the_session_bus_going_away_does_not_end_the_koema_shell() {
         a_while(context);
         drop(service);
     });
+}
+
+/// The app folders are read from the environment once in a process: the body runs in one of its
+/// own, this same test binary told where the fake apps are.
+#[test]
+fn an_aviso_of_an_app_that_left_opens_its_program() {
+    const NAME_OF_IT: &str = "an_aviso_of_an_app_that_left_opens_its_program";
+    if std::env::var_os("KOEMA_TEST_APPS").is_some() {
+        return opens_its_program();
+    }
+    let dir = std::env::temp_dir().join(format!("koema-aviso-opens-{}", std::process::id()));
+    let apps = dir.join("system/applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    for (file, more) in [
+        ("editor", ""),
+        ("org.example.desktop", ""),
+        ("hidden", "Hidden=true\n"),
+        ("menuless", "NoDisplay=true\n"),
+        ("forbidden", ""),
+    ] {
+        // the parental control tells apps apart by their program
+        let exec = if file == "forbidden" { "false" } else { "true" };
+        let text = format!("[Desktop Entry]\nType=Application\nName={file}\nExec={exec}\n{more}");
+        std::fs::write(apps.join(format!("{file}.desktop")), text).unwrap();
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME_OF_IT, "--nocapture"])
+        .env("KOEMA_TEST_APPS", &dir)
+        .env("XDG_DATA_HOME", dir.join("home"))
+        .env("XDG_DATA_DIRS", dir.join("system"))
+        .status()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(status.success());
+}
+
+fn opens_its_program() {
+    use gio::prelude::*;
+    let found = |entry: &str| koema_shell::notifications::program(entry).and_then(|app| app.id());
+    assert_eq!(found("editor").as_deref(), Some("editor.desktop"));
+    assert_eq!(found("editor.desktop").as_deref(), Some("editor.desktop"));
+    assert_eq!(
+        found("org.example.desktop").as_deref(),
+        Some("org.example.desktop.desktop")
+    );
+    let apps = std::env::var("KOEMA_TEST_APPS").unwrap() + "/system/applications";
+    let path = format!("{apps}/editor.desktop");
+    for none in [
+        "missing",
+        "hidden",
+        "menuless",
+        "",
+        "true",
+        &path,
+        "../applications/editor",
+    ] {
+        assert_eq!(found(none), None, "{none}");
+    }
+
+    in_own_context(|context| {
+        let bus = Bus::start("notifications-left");
+        let service = started(context, &bus);
+        let actions = ["default", "Abrir", "apagar", "Apagar"];
+        let entry = |name: &str, resident: bool| -> Hints {
+            [
+                ("desktop-entry", name.to_variant()),
+                ("resident", resident.to_variant()),
+            ]
+            .into()
+        };
+        let of = |id: u32| service.history().into_iter().find(|n| n.id == id);
+        let keys = |id: u32| {
+            of(id)
+                .unwrap()
+                .actions
+                .into_iter()
+                .map(|a| a.key)
+                .collect::<Vec<_>>()
+        };
+
+        // one still there is told, and nothing is opened
+        let alive = bus.connect();
+        let (heard, _kept) = all_heard(&alive);
+        let told = notify(
+            context,
+            &alive,
+            (0, "", "viva", ""),
+            &actions,
+            entry("editor", false),
+            0,
+        );
+        assert!(service.invoke(told, "default", None).is_none());
+        until(context, "the app hears it", || heard.borrow().len() == 2);
+
+        let gone = bus.connect();
+        let send = |hints| notify(context, &gone, (0, "", "foi", ""), &actions, hints, 0);
+        let (first, resident) = (send(entry("editor", false)), send(entry("editor", true)));
+        let none = send(entry("hidden", false));
+        gone.close_sync(gio::Cancellable::NONE).unwrap();
+        until(context, "it is seen to leave", || keys(first) == ["default"]);
+        assert_eq!(keys(resident), ["default"]);
+        assert!(keys(none).is_empty() && service.invoke(none, "default", None).is_none());
+        assert!(service.invoke(first, "apagar", None).is_none() && of(first).is_some());
+
+        let opened = |id| {
+            service
+                .invoke(id, "default", Some("um-token"))
+                .and_then(|app| app.id())
+        };
+        assert_eq!(opened(first).as_deref(), Some("editor.desktop"));
+        assert!(of(first).is_none(), "it goes, as one clicked does");
+        assert_eq!(opened(first), None, "once");
+        assert_eq!(opened(resident).as_deref(), Some("editor.desktop"));
+        assert_eq!(opened(resident).as_deref(), Some("editor.desktop"));
+        assert!(of(resident).is_some(), "a resident one stays");
+        // emptied with one of an app that left in it: nobody is there to be told
+        service.dismiss_all();
+        assert!(service.history().is_empty());
+        a_while(context);
+
+        forbidden_by_the_parental_control(context, &bus, &service);
+    });
+}
+
+/// A program the account may not open: its Aviso loses the action when its app leaves, and one
+/// forbidden only after that is not opened by the click.
+fn forbidden_by_the_parental_control(context: &glib::MainContext, bus: &Bus, service: &Service) {
+    use koema_shell::accounts::parental;
+    const CHILD: u32 = 1001;
+    let system = Bus::start("notifications-left-parental");
+    let icons = PathBuf::from(std::env::var("KOEMA_TEST_APPS").unwrap()).join("icons");
+    std::fs::create_dir_all(&icons).unwrap();
+    let accounts =
+        private_accounts::Accounts::start(&system.address, 1000, "maria", "Maria Souza", true, &icons);
+    accounts.add_user(CHILD, "joao", "Joao Lima", false);
+    accounts.enable_parental(CHILD);
+    parental::start_session(Some(&system.connect()), CHILD);
+    until(context, "the account's limits", || {
+        matches!(parental::current(), parental::Control::Limits(_))
+    });
+    let forbid = |programs: &[&str]| {
+        let paths: Vec<String> = programs
+            .iter()
+            .map(|name| {
+                gio::glib::find_program_in_path(name)
+                    .unwrap()
+                    .display()
+                    .to_string()
+            })
+            .collect();
+        accounts.set_parental_elsewhere(CHILD, "AppFilter", (false, paths).to_variant());
+    };
+
+    let send = |client: &gio::DBusConnection| {
+        let hints: Hints = [("desktop-entry", "forbidden".to_variant())].into();
+        notify(
+            context,
+            client,
+            (0, "", "proibido", ""),
+            &["default", "Abrir"],
+            hints,
+            0,
+        )
+    };
+    let keys = |id: u32| {
+        let found = service.history().into_iter().find(|n| n.id == id).unwrap();
+        found.actions.len()
+    };
+    let leave = |client: gio::DBusConnection| client.close_sync(gio::Cancellable::NONE).unwrap();
+
+    // forbidden only once its app has gone: the action is there, and opens nothing
+    let client = bus.connect();
+    let later = send(&client);
+    leave(client);
+    until(context, "it is seen to leave", || {
+        service
+            .history()
+            .iter()
+            .any(|n| n.id == later && n.sender.is_empty())
+    });
+    forbid(&["false"]);
+    until(context, "forbidden", || {
+        koema_shell::notifications::program("forbidden").is_none()
+    });
+    assert!(service.invoke(later, "default", None).is_none());
+    assert_eq!(keys(later), 1, "it stays");
+
+    // forbidden when its app goes: no action left
+    let client = bus.connect();
+    let now = send(&client);
+    leave(client);
+    until(context, "its action gone", || keys(now) == 0);
+    assert!(service.invoke(now, "default", None).is_none());
 }

@@ -111,7 +111,7 @@ fn client_for(address: &str) -> Result<Client, Error> {
         }
         let api = format!("http://{door}");
         // the test's server is a plain site: none of the forges' names is this address
-        return Ok(Client::local([("github.invalid:1", api.as_str()), ("gitlab.invalid:1", api.as_str()), ("codeberg.invalid:1", api.as_str())]));
+        Ok(Client::local([("github.invalid:1", api.as_str()), ("gitlab.invalid:1", api.as_str()), ("codeberg.invalid:1", api.as_str())]))
     }
     #[cfg(not(feature = "test-server"))]
     {

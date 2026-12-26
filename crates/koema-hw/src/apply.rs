@@ -1,11 +1,12 @@
 //! Putting the plan on the system: the packages, the NVIDIA modules in the boot image, and the
 //! check that the next boot has a driver for every installed kernel.
 
+use std::cell::Cell;
 use std::{fs, path::Path};
 
 use gettextrs::gettext;
 
-use crate::{Driver, Item, nvidia::Branch, packages, packages32};
+use crate::{Driver, Item, drivers32_of_steam, nvidia::Branch, packages, packages32};
 
 /// The commands of the system. The tests have their own: nothing here may reach the real `pacman`.
 pub trait System {
@@ -18,8 +19,9 @@ pub trait System {
 /// The packages of every NVIDIA branch: the ones the plan does not want are removed first,
 /// because the branches conflict with each other. The 32-bit libraries come first: they ask for
 /// the very version of `nvidia-utils`, which cannot go while they stay.
-const NVIDIA_PACKAGES: [&str; 5] = [
+const NVIDIA_PACKAGES: [&str; 6] = [
     "lib32-nvidia-utils",
+    "lib32-nvidia-580xx-utils",
     "nvidia-open",
     "nvidia-utils",
     "nvidia-580xx-dkms",
@@ -55,7 +57,13 @@ pub fn after_transaction(root: &Path, system: &dyn System, items: &[Item]) -> Ve
     if !proprietary(items) {
         return Vec::new();
     }
-    let problems = check(root, system, items);
+    let plan = to_check(system, items);
+    if !proprietary(&plan) {
+        // no safe video for want of a driver that does not exist
+        mark(root, system, None);
+        return Vec::new();
+    }
+    let problems = check(root, system, &plan);
     mark(
         root,
         system,
@@ -119,6 +127,16 @@ pub fn without_boot_notice(root: &Path) -> Option<String> {
     })
 }
 
+/// Whether the package of this very name is installed: `pacman -Qq` answers for one that only
+/// provides it too, with that one's name (the 580 utilities answer to `nvidia-utils`).
+///
+/// The rule: the very name to remove or to compare versions; one that provides it counts when the
+/// question is whether it is served or in the way.
+fn installed(system: &dyn System, package: &str) -> bool {
+    let (found, name) = system.query("pacman", &["-Qq", package]);
+    found && name.trim() == package
+}
+
 /// What `instalar` says after the all-clear when the plan's 32-bit libraries are not on the disk
 /// (no `multilib` repository, no network, the repositories out of step, a folder of the image
 /// that has none): the driver works without them, so it is a notice and not an error. Nothing for
@@ -127,12 +145,85 @@ pub fn without_32_notice(root: &Path, system: &dyn System, items: &[Item]) -> Op
     (boots(root)
         && packages32(items)
             .iter()
-            .any(|package| !system.query("pacman", &["-Qq", package]).0))
+            // the 580 twin is not in the repositories yet: nothing to tell while it is not
+            .any(|package| {
+                !installed(system, package)
+                    && (*package != "lib32-nvidia-580xx-utils"
+                        || !system.query("pacman", &["-Sp", "--print-format", "%v", package]).1.is_empty())
+            }))
     .then(|| {
         gettext(
             "As bibliotecas de 32 bits da NVIDIA (lib32-nvidia-utils), de que o Steam e o Proton precisam, não estão instaladas. Com rede, ligue o repositório multilib em /etc/pacman.conf, atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw instalar` de novo.",
         )
     })
+}
+
+/// The plan as it can be had today. While the 580 branch is neither installed, nor in the folder,
+/// nor in the repositories, its card is served as the older ones are: by the open driver. With no
+/// list downloaded nobody knows what the repositories have, and the plan stands.
+fn served(system: &dyn System, items: &[Item], folder: Option<&Path>) -> Vec<Item> {
+    const MODULE_580: &str = "nvidia-580xx-dkms";
+    let listed = |package: &str| system.query("pacman", &["-Si", package]).0;
+    let in_folder = || {
+        folder
+            .and_then(|folder| fs::read_dir(folder).ok())
+            .is_some_and(|files| {
+                files
+                    .flatten()
+                    .any(|file| file.file_name().to_string_lossy().starts_with(MODULE_580))
+            })
+    };
+    let absent = has_580(items)
+        && !installed(system, MODULE_580)
+        && !listed(MODULE_580)
+        && listed("linux")
+        && !in_folder();
+    let mut served = items.to_vec();
+    for item in &mut served {
+        if absent && matches!(item.driver, Driver::Nvidia(Branch::Legacy580)) {
+            item.driver = Driver::Nvidia(Branch::Nouveau);
+        }
+    }
+    served
+}
+
+/// The plan the next boot is checked against: [`served`]'s, unless what keeps the open driver off
+/// is still installed, whoever provides the name.
+fn to_check(system: &dyn System, items: &[Item]) -> Vec<Item> {
+    let served = served(system, items, None);
+    if proprietary(&served) != proprietary(items) && system.query("pacman", &["-Qq", "nvidia-utils"]).0 {
+        items.to_vec()
+    } else {
+        served
+    }
+}
+
+fn has_580(items: &[Item]) -> bool {
+    items
+        .iter()
+        .any(|item| matches!(item.driver, Driver::Nvidia(Branch::Legacy580)))
+}
+
+/// What is said after the all-clear about the card of a branch KoemaOS does not have yet.
+pub fn without_580_notice(system: &dyn System, items: &[Item], folder: Option<&Path>) -> Option<String> {
+    (has_580(items) && !has_580(&served(system, items, folder))).then(|| {
+        // beside a card of the current driver, that one's blacklist keeps the open driver off
+        if has_current(items) {
+            gettext(
+                "A outra placa da NVIDIA desta máquina é do ramo 580, e o KoemaOS ainda não tem o driver dela: ligue o monitor na placa mais nova.",
+            )
+        } else {
+            gettext(
+                "Esta placa usa o driver da NVIDIA do ramo 580, e o KoemaOS ainda não tem esse driver: a placa fica com o driver aberto (nouveau).",
+            )
+        }
+    })
+}
+
+pub fn has_current(items: &[Item]) -> bool {
+    items
+        .iter()
+        .any(|item| matches!(item.driver, Driver::Nvidia(Branch::Current)))
 }
 
 /// The packages whose very version a 32-bit twin asks for (`lib32-glibc` the `glibc`,
@@ -150,8 +241,10 @@ fn available32<'a>(system: &dyn System, packages: &[&'a str]) -> Vec<&'a str> {
     };
     let current = PINNED_BY_32.iter().all(|package| {
         let (found, line) = system.query("pacman", &["-Q", package]);
-        // one that is not installed comes with the transaction, in the repositories' version
-        !found || line.split_whitespace().nth(1) == Some(repository(package).as_str())
+        let mut words = line.split_whitespace();
+        // one that is not installed comes with the transaction, in the repositories' version; a
+        // package of another name that provides it (the 580 utilities) is not it
+        !found || words.next() != Some(*package) || words.next() == Some(repository(package).as_str())
     });
     if !current {
         return Vec::new();
@@ -163,10 +256,100 @@ fn available32<'a>(system: &dyn System, packages: &[&'a str]) -> Vec<&'a str> {
         .collect()
 }
 
+/// Installs Steam with this machine's video drivers, 32 and 64-bit, on the same command line, so
+/// that `pacman` does not choose one by itself. Nothing is installed unless all of it can go in
+/// now. `Ok` holds what is to be said after it, if anything.
+pub fn steam(root: &Path, system: &dyn System, items: &[Item]) -> Result<Option<String>, String> {
+    // its memory for writing does not hold Steam
+    if !boots(root) {
+        return Err(gettext(
+            "O Steam não foi instalado: este é o sistema vivo, que roda da memória. Instale o KoemaOS no disco e rode `sudo koema-hw steam` depois.",
+        ));
+    }
+    let mut drivers = drivers32_of_steam(items);
+    let mut notice = None;
+    const BRANCH_580: &str = "lib32-nvidia-580xx-utils";
+    if drivers.contains(&BRANCH_580) && available32(system, &[BRANCH_580]).is_empty() {
+        // only a card that draws by itself beside it, or one of the current NVIDIA driver: the old
+        // NVIDIA ones lose their driver to 580's
+        const BESIDE: [&str; 3] = ["lib32-vulkan-intel", "lib32-vulkan-radeon", "lib32-nvidia-utils"];
+        if !drivers.iter().any(|driver| BESIDE.contains(driver)) {
+            // unless the current driver is in: that is for `instalar` to take out
+            if installed(system, "nvidia-utils") {
+                return Err(gettext(
+                    "O driver da NVIDIA está instalado e não serve para esta máquina. Rode `sudo koema-hw instalar` para tirá-lo antes de reiniciar.",
+                ));
+            }
+            return Err(gettext(
+                "Esta placa usa o driver da NVIDIA do ramo 580, e o KoemaOS ainda não tem a parte de 32 bits dele, de que o Steam precisa. Nada foi instalado e não há nada para consertar na sua máquina. Não instale o Steam pelo `pacman` nem pela Loja: eles trariam o driver de outra placa.",
+            ));
+        }
+        drivers.retain(|driver| *driver != BRANCH_580);
+        notice = Some(gettext(
+            "A parte de 32 bits do driver da NVIDIA do ramo 580 ainda não existe no KoemaOS: o Steam foi instalado para a outra placa de vídeo desta máquina.",
+        ));
+    }
+    // it asks for the very version of the utilities, and brings them when they are not there:
+    // without the kernel module, and with the file that turns the open driver off
+    if drivers.contains(&"lib32-nvidia-utils") && !installed(system, "nvidia-utils") {
+        return Err(gettext(
+            "O driver da NVIDIA não está instalado. Rode `sudo koema-hw instalar` e depois `sudo koema-hw steam`.",
+        ));
+    }
+    // lists newer than the system: `pacman` would upgrade alone what the 32-bit packages pin
+    let (_, waiting) = system.query("pacman", &["-Qu"]);
+    // one it was told to ignore ends in `[ignored]`, in the person's language
+    if waiting.lines().any(|line| !line.ends_with(']')) {
+        return Err(gettext(
+            "O Steam não foi instalado: o sistema não está atualizado. Atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw steam` de novo.",
+        ));
+    }
+    let repository = system
+        .query("pacman", &["-Sp", "--print-format", "%v", "glibc"])
+        .1;
+    if repository.trim().is_empty() {
+        return Err(gettext(
+            "O Steam não foi instalado: as listas de pacotes ainda não foram baixadas. Atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw steam` de novo.",
+        ));
+    }
+    let drivers64 = drivers.iter().map(|driver| driver.trim_start_matches("lib32-"));
+    let wanted: Vec<&str> = std::iter::once("steam")
+        .chain(drivers.iter().copied())
+        .chain(drivers64)
+        .collect();
+    let available = available32(system, &wanted);
+    if available != wanted {
+        let missing: Vec<&str> = wanted
+            .iter()
+            .copied()
+            .filter(|package| !available.contains(package))
+            .collect();
+        return Err(gettext(
+            "O Steam não foi instalado: os repositórios não oferecem {packages}, ou o sistema não está atualizado. Ligue o repositório multilib em /etc/pacman.conf, atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw steam` de novo.",
+        )
+        .replace("{packages}", &missing.join(" ")));
+    }
+    if !system.run("pacman", &[&["-S", "--needed"], wanted.as_slice()].concat()) {
+        return Err(gettext(
+            "O pacman não terminou: ou a resposta foi «não», ou houve um erro, explicado logo acima. Se foi um erro ao baixar, atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw steam` de novo.",
+        ));
+    }
+    // left there, they keep the open driver of this card off, those of the 580 branch too: here
+    // one that provides the name counts
+    let utilities = || system.query("pacman", &["-Qq", "nvidia-utils"]).0;
+    if !proprietary(items) && utilities() {
+        notice = Some(gettext(
+            "O driver da NVIDIA está instalado e não serve para esta máquina. Rode `sudo koema-hw instalar` para tirá-lo antes de reiniciar.",
+        ));
+    }
+    Ok(notice)
+}
+
 /// What is wrong for the next boot, one line each; nothing when the plan has no proprietary
 /// NVIDIA driver. For every installed kernel: the module is there, and it is in the boot image.
 pub fn check(root: &Path, system: &dyn System, items: &[Item]) -> Vec<String> {
     let mut problems = Vec::new();
+    let items = &to_check(system, items);
     if !proprietary(items) {
         return problems;
     }
@@ -214,7 +397,8 @@ pub fn install(
     system: &dyn System,
     items: &[Item],
     folder: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
+    let items = &served(system, items, folder);
     let wanted = packages(items);
     // The 32-bit libraries go only where the system boots from this root: the live system's memory
     // for writing barely holds the 64-bit driver.
@@ -223,31 +407,105 @@ pub fn install(
     } else {
         Vec::new()
     };
-    let installed = |package: &str| system.query("pacman", &["-Qq", package]).0;
+    let installed = |package: &str| installed(system, package);
     let list = |packages: &[&str]| packages.join(" ");
 
     let unwanted: Vec<&str> = NVIDIA_PACKAGES
         .into_iter()
         .filter(|package| !wanted.contains(package) && !wanted32.contains(package) && installed(package))
         .collect();
-    if !unwanted.is_empty() && !system.run("pacman", &[&["-R", "--noconfirm"], unwanted.as_slice()].concat())
+    // Steam asks for some 32-bit driver, and pacman does not take its last one out: where the plan
+    // wants none of NVIDIA's, the card's own goes in first
+    let instead: Vec<&str> = if wanted32.is_empty()
+        && unwanted.iter().any(|package| package.starts_with("lib32-"))
+        && installed("steam")
+        // one of them there already keeps Steam served, and the removal needs no network
+        && !drivers32_of_steam(items)
+            .iter()
+            .any(|driver| !unwanted.contains(driver) && installed(driver))
     {
-        return Err(
-            gettext("O pacman não conseguiu remover: {packages}").replace("{packages}", &list(&unwanted))
-        );
-    }
+        drivers32_of_steam(items)
+    } else {
+        Vec::new()
+    };
+    let removed = Cell::new(false);
+    let remove = || {
+        if unwanted.is_empty() {
+            return Ok(());
+        }
+        if !instead.is_empty() {
+            let sync = |operation: &str| {
+                system.run(
+                    "pacman",
+                    &[&[operation, "--needed", "--noconfirm"], instead.as_slice()].concat(),
+                )
+            };
+            // nothing tried: `pacman` said nothing to point at
+            let available = available32(system, &instead);
+            if available != instead {
+                let lacking: Vec<&str> = instead
+                    .iter()
+                    .copied()
+                    .filter(|driver| !available.contains(driver))
+                    .collect();
+                return Err(gettext(
+                    "Nada foi removido nem instalado: os repositórios não oferecem {packages}, ou o sistema não está atualizado. Ligue o repositório multilib em /etc/pacman.conf, atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw instalar` de novo.",
+                )
+                .replace("{packages}", &list(&lacking)));
+            }
+            if !sync("-Sw") {
+                return Err(gettext(
+                    "O driver não pôde ser baixado; nada foi removido nem instalado. O motivo está logo acima. Confira a rede e o espaço em disco, atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw instalar` de novo.",
+                ));
+            }
+            if !sync("-S") {
+                return Err(gettext("O pacman não conseguiu instalar: {packages}")
+                    .replace("{packages}", &list(&instead)));
+            }
+        }
+        if !system.run("pacman", &[&["-R", "--noconfirm"], unwanted.as_slice()].concat()) {
+            return Err(
+                gettext("O pacman não conseguiu remover: {packages}").replace("{packages}", &list(&unwanted))
+            );
+        }
+        removed.set(true);
+        Ok(())
+    };
 
+    // what will not be served once the unwanted ones are gone: whatever provides a name serves it
+    // (`nvidia-open-dkms` the `nvidia-open`)
     let missing: Vec<&str> = wanted
         .iter()
         .copied()
-        .filter(|package| !installed(package))
+        .filter(|package| {
+            let (found, name) = system.query("pacman", &["-Qq", package]);
+            !found || unwanted.contains(&name.trim())
+        })
         .collect();
     let missing32: Vec<&str> = wanted32
         .iter()
         .copied()
         .filter(|package| !installed(package))
         .collect();
-    if !missing.is_empty() {
+    // What only NVIDIA's own drivers have to wait for: a wrong one comes out whatever becomes of
+    // the rest (the Wi-Fi driver of the same plan).
+    let waits = missing.iter().any(|package| NVIDIA_PACKAGES.contains(package));
+    if !waits {
+        remove()?;
+    }
+    let put = || -> Result<(), String> {
+        if missing.is_empty() {
+            // the driver is on the disk already: the libraries alone, from the repositories. Their
+            // failure is not the driver's, and the notice says they are missing.
+            let libraries = available32(system, &missing32);
+            if !libraries.is_empty() {
+                system.run(
+                    "pacman",
+                    &[&["-S", "--needed", "--noconfirm"], libraries.as_slice()].concat(),
+                );
+            }
+            return Ok(());
+        }
         let mut files: Vec<String> = Vec::new();
         for entry in folder
             .and_then(|folder| fs::read_dir(folder).ok())
@@ -318,7 +576,11 @@ pub fn install(
                 .replace("{theirs}", theirs));
             }
         }
+        // the old driver goes only when nothing refuses the new one and it is on the disk
         let done = if offline {
+            if waits {
+                remove()?;
+            }
             // the 32-bit files of the folder, if it has any, are in the same transaction; if it has
             // none the libraries wait (the folder is the way to install with no network)
             let files: Vec<&str> = files.iter().map(String::as_str).collect();
@@ -328,46 +590,81 @@ pub fn install(
             )
         } else {
             let libraries = available32(system, &missing32);
-            let sync = |targets: &[&str]| {
-                system.run("pacman", &[&["-S", "--needed", "--noconfirm"], targets].concat())
+            let sync = |operation: &str, targets: &[&str]| {
+                system.run(
+                    "pacman",
+                    &[&[operation, "--needed", "--noconfirm"], targets].concat(),
+                )
             };
             // the driver needs nothing of the 32-bit libraries: a transaction they spoil (the
             // repositories out of step with each other) is made again without them
-            sync(&[missing.as_slice(), libraries.as_slice()].concat())
-                || (!libraries.is_empty() && sync(missing.as_slice()))
+            let mut targets = [missing.as_slice(), libraries.as_slice()].concat();
+            // fetched first: with no network, or a full disk, the old driver stays
+            if !sync("-Sw", &targets) {
+                if libraries.is_empty() || !sync("-Sw", &missing) {
+                    return Err(if removed.get() {
+                        gettext(
+                            "O driver não pôde ser baixado; nada foi instalado. O motivo está logo acima. Confira a rede e o espaço em disco, atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw instalar` de novo.",
+                        )
+                    } else {
+                        gettext(
+                            "O driver não pôde ser baixado; nada foi removido nem instalado. O motivo está logo acima. Confira a rede e o espaço em disco, atualize o sistema inteiro (`sudo pacman -Syu`) e rode `sudo koema-hw instalar` de novo.",
+                        )
+                    });
+                }
+                targets.truncate(missing.len());
+            }
+            if waits {
+                remove()?;
+            }
+            sync("-S", &targets) || (targets.len() > missing.len() && sync("-S", &missing))
         };
         if !done {
             return Err(
                 gettext("O pacman não conseguiu instalar: {packages}").replace("{packages}", &list(&missing))
             );
         }
-    } else if !missing32.is_empty() {
-        // the driver is on the disk already: the libraries alone, from the repositories. Their
-        // failure is not the driver's, and the notice says they are missing.
-        let libraries = available32(system, &missing32);
-        if !libraries.is_empty() {
-            system.run(
-                "pacman",
-                &[&["-S", "--needed", "--noconfirm"], libraries.as_slice()].concat(),
-            );
-        }
-    }
+        Ok(())
+    };
+    // Once a package is gone an error does not stop here: the boot image is remade, the result
+    // checked and the next boot marked, and the error is told at the end.
+    let mut failed = match put() {
+        Err(error) if !removed.get() => return Err(error),
+        done => done.err(),
+    };
 
     let drop_in = root.join(DROP_IN);
     let before = fs::read_to_string(&drop_in).ok();
-    let after = proprietary(items).then_some(DROP_IN_TEXT);
-    let write = |error: std::io::Error| format!("{}: {error}", drop_in.display());
-    match after {
+    // an NVIDIA driver that did not go in has no module to put in the image
+    let after = (proprietary(items) && !(waits && failed.is_some())).then_some(DROP_IN_TEXT);
+    let written = match after {
         Some(text) if before.as_deref() != Some(text) => {
-            fs::create_dir_all(drop_in.parent().unwrap_or(root)).map_err(write)?;
-            fs::write(&drop_in, text).map_err(write)?;
+            fs::create_dir_all(drop_in.parent().unwrap_or(root)).and_then(|()| fs::write(&drop_in, text))
         }
-        None if before.is_some() => fs::remove_file(&drop_in).map_err(write)?,
-        _ => {}
+        None if before.is_some() => fs::remove_file(&drop_in),
+        _ => Ok(()),
+    };
+    // whether the boot image on the disk may not be the one of what is installed now
+    let mut broken = false;
+    let mut breaks = |error: String| {
+        broken = true;
+        failed = Some(
+            failed
+                .take()
+                .map_or_else(|| error.clone(), |first| format!("{first}\n{error}")),
+        );
+    };
+    if let Err(error) = written {
+        breaks(format!("{}: {error}", drop_in.display()));
     }
     // pacman remakes the boot image only for some packages: do it whenever something changed
-    let changed =
-        before.as_deref() != after || !unwanted.is_empty() || (!missing.is_empty() && after.is_some());
+    // (a run before this one may have left the safe video's mark with the image not remade)
+    let marked = fs::read_to_string(root.join(GRUBENV))
+        .is_ok_and(|env| env.lines().any(|line| line == "koema_hw=seguro"));
+    let changed = marked
+        || before.as_deref() != after
+        || !unwanted.is_empty()
+        || (!missing.is_empty() && after.is_some());
     let boots = boots(root);
     if !boots {
         // nothing to remake (see `boots`), but the live system's module index must know the new modules
@@ -375,31 +672,48 @@ pub fn install(
             system.run("depmod", &["-b", &root.to_string_lossy(), &release]);
         }
     } else if changed && !system.run("mkinitcpio", &["-P"]) {
-        return Err(gettext("O mkinitcpio falhou ao refazer a imagem de boot."));
+        breaks(gettext("O mkinitcpio falhou ao refazer a imagem de boot."));
     }
 
     let mut problems = check(root, system, items);
     // asked for by hand on a system that has it all, with the boot image wrong (it is what the
     // login screen of the safe video tells the user to run): remake the image and look again
+    let mut remade = false;
     if boots && !problems.is_empty() && !changed && after.is_some() && system.run("mkinitcpio", &["-P"]) {
+        remade = true;
         problems = check(root, system, items);
     }
-    // the next boot: a trial of the driver, the safe video if the check failed, nothing to try
-    // without the driver
-    match (after.is_some(), problems.is_empty()) {
-        (true, true) => mark(root, system, Some("teste")),
-        (true, false) => {
-            mark(root, system, Some("seguro"));
-            // Arch's ready-made module comes with the kernel of the same day
+    // the next boot: the safe video if the check failed or the image was not remade, a trial of
+    // the driver, nothing to try without it
+    if proprietary(items) && !problems.is_empty() {
+        // Arch's ready-made module comes with the kernel of the same day
+        problems.push(gettext(
+            "Se falta o módulo para um kernel, atualize o sistema inteiro e rode `koema-hw instalar` de novo.",
+        ));
+        broken = true;
+    }
+    if broken {
+        mark(root, system, Some("seguro"));
+        if root.join(GRUBENV).is_file() {
             problems.push(gettext(
-                "Se falta o módulo para um kernel, atualize o sistema inteiro e rode `koema-hw instalar` de novo.",
+                "O próximo início vai entrar no vídeo seguro. Rode `koema-hw instalar` para consertar.",
             ));
         }
+    } else {
         // no proprietary driver in the plan: no mark has a reason to stay
-        (false, _) => mark(root, system, None),
+        mark(root, system, proprietary(items).then_some("teste"));
+    }
+    if let Some(mut failed) = failed {
+        if removed.get() {
+            let gone = gettext("Já foi removido: {packages}.").replace("{packages}", &list(&unwanted));
+            failed = format!("{failed}\n{gone}");
+        }
+        problems.insert(0, failed);
     }
     if problems.is_empty() {
-        Ok(())
+        // what is running is not yet what is on the disk
+        let restart = boots && (changed || remade || !missing.is_empty());
+        Ok(restart.then(|| gettext("Reinicie o computador para terminar.")))
     } else {
         Err(problems.join("\n"))
     }

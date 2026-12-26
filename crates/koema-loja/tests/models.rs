@@ -1,6 +1,7 @@
 //! The catalogue and the search as plain models: a made-up catalogue written to a folder of the
 //! test, never the machine's own.
 
+#[allow(dead_code)] // each test binary uses a part of it
 mod fixture;
 
 use std::path::PathBuf;

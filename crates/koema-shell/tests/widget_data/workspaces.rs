@@ -15,6 +15,7 @@ fn window(handle: u32, app_id: &str, monitor: &'static str) -> Window<u32, &'sta
         active: false,
         minimized: false,
         attention: false,
+        parent: None,
     }
 }
 

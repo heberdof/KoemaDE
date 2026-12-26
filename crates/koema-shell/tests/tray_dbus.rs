@@ -765,3 +765,48 @@ fn the_shell_orders_the_items_by_the_id_their_apps_give_not_by_who_registers_fir
         );
     });
 }
+
+#[test]
+fn items_with_the_same_id_or_none_all_show_and_each_click_reaches_its_own_app() {
+    in_own_context(|context| {
+        let bus = Bus::start("mesmo-id");
+        let shell = bus.connect();
+        let source = Source::start(&shell, |_| {});
+        let apps: Vec<_> = ["same", "same", "", ""]
+            .into_iter()
+            .enumerate()
+            .map(|(before, id)| {
+                let app = FakeApp::start(bus.connect(), Registration::ByName, "/StatusNotifierItem", None);
+                *app.id.borrow_mut() = id.into();
+                until(context, "the item shows", || source.shown().len() == before + 1);
+                app
+            })
+            .collect();
+        for (clicked, app) in apps.iter().enumerate() {
+            source.activate(&app.address, || panic!("the app has the action"));
+            until(context, "the app is activated", || app.activations.get() == 1);
+            let activations: Vec<_> = apps.iter().map(|app| app.activations.get()).collect();
+            let expected: Vec<_> = (0..apps.len()).map(|i| u32::from(i <= clicked)).collect();
+            assert_eq!(activations, expected, "the click on item {clicked}");
+        }
+
+        // one of each pair leaves: its twin stays, and still gets its own click
+        let mut staying = vec![0, 1, 2, 3];
+        for leaves in [0, 2] {
+            apps[leaves].connection.close_sync(None::<&gio::Cancellable>).unwrap();
+            staying.retain(|i| *i != leaves);
+            until(context, "the item goes", || source.shown().len() == staying.len());
+            let mut shown: Vec<_> = source.shown().iter().map(|item| item.address.clone()).collect();
+            let mut expected: Vec<_> = staying.iter().map(|&i| apps[i].address.clone()).collect();
+            shown.sort();
+            expected.sort();
+            assert_eq!(shown, expected, "without item {leaves}");
+        }
+        for &clicked in &staying {
+            source.activate(&apps[clicked].address, || panic!("the app has the action"));
+            until(context, "the app is activated again", || apps[clicked].activations.get() == 2);
+        }
+        let activations: Vec<_> = apps.iter().map(|app| app.activations.get()).collect();
+        assert_eq!(activations, [1, 2, 1, 2]);
+    });
+}

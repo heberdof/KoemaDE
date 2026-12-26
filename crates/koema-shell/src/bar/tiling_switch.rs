@@ -145,7 +145,7 @@ pub fn view(koema_comp: &Rc<KoemaComp>, panels: &Panels, monitor: &gdk::Monitor)
     let (weak, monitor_now) = (Rc::downgrade(koema_comp), monitor.clone());
     let (weak_button, weak_icon) = (button.downgrade(), icon.downgrade());
     let panel_parts = parts.clone();
-    koema_comp.on_dispatch(move |changed| {
+    let show = move |changed: bool| {
         let (Some(koema_comp), Some(button), Some(icon)) =
             (weak.upgrade(), weak_button.upgrade(), weak_icon.upgrade())
         else {
@@ -185,7 +185,11 @@ pub fn view(koema_comp: &Rc<KoemaComp>, panels: &Panels, monitor: &gdk::Monitor)
                 "Abre as opções do Tiling. O clique do meio liga e desliga.",
             )),
         ]);
-    });
+    };
+    // what was told before the Widget was made shows at once: a bar filled anew would keep it
+    // hidden until Koema Comp's socket stirred again
+    show(false);
+    koema_comp.on_dispatch(show);
     button
 }
 /// The Painel do Widget: the switch with what it does in a line, and under it the layouts.

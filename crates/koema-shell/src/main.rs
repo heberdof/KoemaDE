@@ -3,6 +3,10 @@
 //! behind it, and the Ilha at the top edge, drawn by the Tema in force. The models are in the library (`lib.rs`); this is the
 //! GTK interface over them.
 
+#[macro_use]
+#[path = "../../koema-comp/src/out.rs"]
+mod out;
+
 #[cfg(test)]
 #[path = "../tests/short_dir/mod.rs"]
 mod short_dir;
@@ -84,7 +88,8 @@ fn build_taskbars(app: &gtk::Application) {
         // shortcut: its services then stay absent until the shell restarts; connect again if that ever matters
         bus.set_exit_on_close(false);
     }
-    // the session's polkit agent (only in the Koema's own session), and its password window
+    // the session's polkit agent and the keyring's prompter (only in the Koema's own session), and
+    // their password window
     // the tests' helper (KOEMA_POLKIT_HELPER) in place of polkit's, which would run PAM on this
     // machine's real accounts
     #[cfg(feature = "test-server")]
@@ -94,10 +99,10 @@ fn build_taskbars(app: &gtk::Application) {
     };
     #[cfg(not(feature = "test-server"))]
     let helper = Box::new(koema_shell::polkit::Polkit);
-    let polkit = password_window::start(app, system_bus.as_ref(), helper, |text| {
+    let session_bus = app.dbus_connection();
+    password_window::start(app, system_bus.as_ref(), session_bus.as_ref(), helper, |text| {
         errors::tell(Source::Polkit, text)
     });
-    std::mem::forget(polkit);
     // the session bus: GApplication's connection has exit-on-close on, so the Shell ends (SIGTERM) when that bus closes and Koema Comp starts it again (accepted)
     let sources = bar::Sources::start(koema_comp, app.dbus_connection(), system_bus);
     if app.dbus_connection().is_none() {

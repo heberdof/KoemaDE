@@ -23,6 +23,9 @@ use crate::{
 
 type Done = Box<dyn FnOnce(Result<(), String>)>;
 
+/// Starts the update.
+type Start = Box<dyn Fn(Option<String>)>;
+
 pub struct Flatpaks {
     block: Block,
     flatpak: Flatpak,
@@ -40,7 +43,7 @@ pub struct Flatpaks {
     /// The buttons of the lines that wait for a yes.
     confirms: RefCell<Vec<gtk::Button>>,
     notify: Box<dyn Fn()>,
-    start: RefCell<Option<Box<dyn Fn(Option<String>)>>>,
+    start: RefCell<Option<Start>>,
 }
 
 impl Flatpaks {

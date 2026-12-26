@@ -249,7 +249,7 @@ pub fn parse_arg(arg: &str) -> Result<Request, Refusal> {
     }
     // a file: a path, or the `file:` address a file manager gives (only here, never inside `url=`)
     let path = match arg.strip_prefix("file://") {
-        Some(_) => glib::filename_from_uri(arg).ok().map(|(path, host)| (path, host)),
+        Some(_) => glib::filename_from_uri(arg).ok(),
         None if arg.starts_with('/') => Some((PathBuf::from(arg), None)),
         None => None,
     };

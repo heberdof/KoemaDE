@@ -124,7 +124,7 @@ impl Loja {
                      peça a quem cuida do computador para instalá-lo e abra a Loja de novo.",
                 ),
             )),
-            Catalog::Unreadable(_) => Some(status(
+            Catalog::Unreadable => Some(status(
                 "dialog-warning-symbolic",
                 &gettext("Não consegui ler a lista de aplicativos"),
                 &gettext(
@@ -142,7 +142,7 @@ impl Loja {
                 "Não consegui saber o que está instalado: o serviço de pacotes do sistema não respondeu. \
                  Feche e abra a Loja de novo e tente outra vez.",
             ),
-            Packages::Failed(_) => gettext(
+            Packages::Failed => gettext(
                 "Não consegui saber o que está instalado: o serviço de pacotes do sistema deu um erro. \
                  Tente de novo daqui a pouco.",
             ),
@@ -644,7 +644,7 @@ impl Loja {
                      Feche e abra a Loja de novo e tente outra vez.",
                 ),
             )),
-            Packages::Failed(_) => Some(status(
+            Packages::Failed => Some(status(
                 "dialog-warning-symbolic",
                 &gettext("O serviço de pacotes do sistema deu um erro"),
                 &gettext("Tente de novo daqui a pouco."),

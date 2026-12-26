@@ -310,6 +310,48 @@ fn a_window_bigger_than_the_one_in_front_does_not_cover_it_whole() {
     assert_eq!(koema_comp.geometry(&wide), rect(190, 86, 900, 500));
 }
 
+/// With no room for a step one way, as a window that asks for more than the height of a 1080
+/// monitor has none downwards, the cascade goes the other way alone, through its rounds too.
+#[test]
+fn a_window_with_no_room_for_a_step_one_way_cascades_the_other() {
+    for tall in [true, false] {
+        let mut koema_comp = Headless::new();
+        let output = koema_comp.output.clone();
+        koema_comp.state.resize_output(&output, (1920, 1080).into());
+        let mut shell = koema_comp.connect_shell();
+        reserve(&mut koema_comp, &mut shell, None, Edge::Bottom, 48);
+        let area = koema_comp.usable_area();
+        let wish = if tall { (800, 1200) } else { (2000, 500) };
+
+        let mut apps = Vec::new();
+        let mut opened: Vec<Rectangle<i32, Logical>> = Vec::new();
+        for index in 0..24 {
+            apps.push(koema_comp.open_app(wish.0, wish.1));
+            // cut to the area, as it was told
+            koema_comp.redraw_at_configured_size(apps.last_mut().unwrap());
+            let now = koema_comp.geometry(apps.last().unwrap());
+            assert!(area.contains_rect(now), "window {index}: {now:?}");
+            assert!(!opened.contains(&now), "window {index} is on another: {opened:?}");
+            opened.push(now);
+        }
+        let (first, second) = (opened[0].loc, opened[1].loc);
+        let step = if tall { (STEP, 0) } else { (0, STEP) };
+        assert_eq!((second.x - first.x, second.y - first.y), step);
+    }
+}
+
+/// With no room either way there is only the centre.
+#[test]
+fn windows_with_no_room_for_a_step_either_way_open_at_the_centre() {
+    let (mut koema_comp, _shell) = with_a_bar(48);
+    let area = koema_comp.usable_area();
+    for _ in 0..3 {
+        let mut app = koema_comp.open_app(area.size.w, area.size.h);
+        settle(&mut koema_comp, &mut app);
+        assert_eq!(koema_comp.geometry(&app).loc, area.loc);
+    }
+}
+
 /// The one in front is the one the cascade goes on from, not the first or the last opened.
 #[test]
 fn the_cascade_goes_on_from_the_window_in_front_and_not_from_one_that_was_moved_away() {
@@ -382,14 +424,26 @@ fn a_window_with_koema_comps_frame_is_cut_with_its_frame_counted() {
     assert_eq!(koema_comp.geometry(&app), rect(0, 0, 1280, 672));
 }
 
-/// What already fits is not asked anything: no configure besides the first.
+/// What already fits is not asked another size.
 #[test]
 fn a_window_that_fits_is_asked_nothing() {
     let (mut koema_comp, _shell) = with_a_bar(48);
-
-    let app = koema_comp.open_app(1280, 672);
-
+    let client = koema_comp.connect();
+    let mut app = koema_comp.open_undrawn_on(client, |_, _, _| {});
+    let first = app.client.events.toplevel_states.clone();
     assert_eq!(app.client.events.xdg_configures.len(), 1);
+
+    koema_comp.redraw(&mut app, 1280, 672);
+
+    // the second only tells it that it is active, its picture having come
+    let events = &app.client.events;
+    assert_eq!(events.xdg_configures.len(), 2);
+    assert_eq!(events.toplevel_sizes[1], events.toplevel_sizes[0], "no new size");
+    let active = wayland_protocols::xdg::shell::client::xdg_toplevel::State::Activated as u32;
+    assert!(!first.contains(&active));
+    let mut states = events.toplevel_states.clone();
+    states.retain(|state| *state != active);
+    assert_eq!((states, events.toplevel_states.len()), (first.clone(), first.len() + 1));
     assert_eq!(koema_comp.geometry(&app), rect(0, 0, 1280, 672));
 }
 
@@ -449,7 +503,8 @@ fn with_two_monitors_it_opens_on_the_one_the_pointer_is_on_in_its_own_area() {
     let mut wide = koema_comp.open_app(1500, 300);
     assert_eq!(wide.client.events.toplevel_sizes.last(), Some(&(1280, 300)));
     koema_comp.redraw_at_configured_size(&mut wide);
-    assert_eq!(koema_comp.geometry(&wide), rect(0, 186, 1280, 300));
+    // and, with no room for a step sideways, a step down from the one in front
+    assert_eq!(koema_comp.geometry(&wide), rect(0, 218, 1280, 300));
 }
 
 /// Sizes and places are logical: at scale 2 the 1280x720 monitor is 640x360 for its windows.
@@ -931,6 +986,23 @@ fn pictures_of_windows_opening_in_a_row() {
             }
         }
     }
+}
+
+/// Three windows in a row that ask for more than the height of a 1080 monitor has.
+#[test]
+#[ignore]
+fn pictures_of_windows_that_take_the_whole_height() {
+    let mut camera = Camera::new();
+    let mut koema_comp = Headless::new();
+    let output = koema_comp.output.clone();
+    koema_comp.state.resize_output(&output, (1920, 1080).into());
+    let mut shell = koema_comp.connect_shell();
+    reserve_the_bars(&mut koema_comp, &mut shell, 0, Edge::Bottom, 48);
+    let mut apps = Vec::new();
+    for index in 0..3 {
+        apps.push(open_window(&mut koema_comp, index, (800, 1200)));
+    }
+    camera.take(&mut koema_comp, &output, "tres-na-altura-toda");
 }
 
 /// An app that asks for more than there is room for, and then another one.

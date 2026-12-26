@@ -89,7 +89,7 @@ fn first_with<'a>(screen: &'a seen::Screen, role: &str, prefix: &str) -> &'a see
 #[test]
 fn installing_puts_the_progress_where_the_button_was_then_abrir_and_remover() {
     let (mut koema_comp, mut loja, world) = open("instalar", &setup());
-    let page = open_app(&mut koema_comp, &mut loja, &world, "compilador", "Compilador Fácil");
+    open_app(&mut koema_comp, &mut loja, &world, "compilador", "Compilador Fácil");
     let page = koema_comp.until(&mut loja, &world.seen, "Instalar", |s| s.find("button", "Instalar").is_some_and(|b| b.sensitive));
     assert!(page.find("button", "Remover").is_none() && page.find("button", "Abrir").is_none());
     press(&mut koema_comp, &mut loja, &world, "Instalar");
@@ -130,7 +130,7 @@ fn an_install_that_would_update_says_how_many_opens_the_painel_and_goes_on_by_it
         private_packagekit::Package::new("a", "2", None),
         private_packagekit::Package::new("b", "2", None),
     ];
-    let page = open_app(&mut koema_comp, &mut loja, &world, "compilador", "Compilador Fácil");
+    open_app(&mut koema_comp, &mut loja, &world, "compilador", "Compilador Fácil");
     let page = koema_comp.until(&mut loja, &world.seen, "Instalar", |s| s.find("button", "Instalar").is_some_and(|b| b.sensitive));
     seen_click(&world, &page, "button", "Instalar");
     let page = koema_comp.until(&mut loja, &world.seen, "the wait", |s| has(s, "Há 2 atualizações do sistema") && s.find("button", "Abrir Atualizações").is_some());
@@ -156,7 +156,7 @@ fn an_install_that_would_update_says_how_many_opens_the_painel_and_goes_on_by_it
 #[test]
 fn cancelar_stops_the_install_and_the_page_offers_instalar_again() {
     let (mut koema_comp, mut loja, world) = open("cancelar", &setup());
-    let page = open_app(&mut koema_comp, &mut loja, &world, "compilador", "Compilador Fácil");
+    open_app(&mut koema_comp, &mut loja, &world, "compilador", "Compilador Fácil");
     let page = koema_comp.until(&mut loja, &world.seen, "Instalar", |s| s.find("button", "Instalar").is_some_and(|b| b.sensitive));
     seen_click(&world, &page, "button", "Instalar");
     koema_comp.run_until(&mut loja, "the install runs", |_| fake(&world).updating());
@@ -182,7 +182,7 @@ fn removing_asks_first_names_what_goes_along_and_cancelar_is_the_default() {
     let (mut koema_comp, mut loja, world) = open("remover", &setup());
     // removing Cantiga would also remove the library nobody else uses
     fake(&world).script.lock().unwrap().plans.insert("cantiga;1.4.2-1;x86_64;installed:extra".to_owned(), vec![(13, "libcantiga;1.0-1;x86_64;installed:extra".to_owned())]);
-    let page = open_app(&mut koema_comp, &mut loja, &world, "cantiga", "Cantiga");
+    open_app(&mut koema_comp, &mut loja, &world, "cantiga", "Cantiga");
     koema_comp.until(&mut loja, &world.seen, "Remover", |s| s.find("button", "Remover").is_some());
     press(&mut koema_comp, &mut loja, &world, "Remover");
     let page = koema_comp.until(&mut loja, &world.seen, "the question", |s| has(s, "Remover Cantiga?") && s.says("• libcantiga"));
@@ -209,7 +209,7 @@ fn removing_asks_first_names_what_goes_along_and_cancelar_is_the_default() {
 #[test]
 fn what_makes_the_system_work_has_no_remover_and_says_so() {
     let (mut koema_comp, mut loja, world) = open("protegido", &Setup { protected: vec!["cofre"], ..setup() });
-    let page = open_app(&mut koema_comp, &mut loja, &world, "cofre", "Cofre");
+    open_app(&mut koema_comp, &mut loja, &world, "cofre", "Cofre");
     let page = koema_comp.until(&mut loja, &world.seen, "the answer", |s| s.says("Faz parte do sistema"));
     assert!(page.find("button", "Remover").is_none(), "{}", page.dump());
     // an app that nothing of the system needs has it
@@ -254,7 +254,7 @@ fn close_window(koema_comp: &mut KoemaComp, loja: &mut Loja) {
 #[test]
 fn the_fila_goes_on_with_the_window_closed_says_how_it_ended_and_a_window_opened_again_shows_it() {
     let (mut koema_comp, mut loja, world) = open("fila-fechada", &Setup { session: true, ..setup() });
-    let page = open_app(&mut koema_comp, &mut loja, &world, "compilador", "Compilador Fácil");
+    open_app(&mut koema_comp, &mut loja, &world, "compilador", "Compilador Fácil");
     let page = koema_comp.until(&mut loja, &world.seen, "Instalar", |s| s.find("button", "Instalar").is_some_and(|b| b.sensitive));
     seen_click(&world, &page, "button", "Instalar");
     koema_comp.run_until(&mut loja, "the install runs", |_| fake(&world).updating());
@@ -289,4 +289,88 @@ fn the_fila_goes_on_with_the_window_closed_says_how_it_ended_and_a_window_opened
         thread::sleep(Duration::from_millis(5));
     }
     assert!(notifications.shown().contains(&("Compilador Fácil".to_owned(), "Instalado.".to_owned())), "{:?}", notifications.shown());
+}
+
+const SUSPENDED: &str = "As atualizações do sistema estão suspensas por enquanto, e este aplicativo precisa delas. O pedido fica guardado e \
+                         continua sozinho depois que elas forem liberadas e instaladas.";
+
+/// The package `koema-suspensao` writes `text` as its state, in the test's folder.
+pub fn put_state(world: &World, text: &str) {
+    suspension_state::write(&world.config.parent().unwrap().parent().unwrap().join("suspensao/estado"), text);
+}
+
+/// With updates waiting and a suspension in force the request stays in the Fila, says why and offers
+/// no page that could do nothing; the sentence follows the state, and the request goes on by itself
+/// once the updates are in.
+#[test]
+fn during_a_suspension_the_request_waits_in_the_fila_and_says_why() {
+    let (mut koema_comp, mut loja, world) = open("suspensao", &setup());
+    fake(&world).script.lock().unwrap().updates = vec![
+        private_packagekit::Package::new("a", "2", None),
+        private_packagekit::Package::new("b", "2", None),
+    ];
+    put_state(&world, &suspension_state::suspended([suspension_state::REASON; 3]));
+    open_app(&mut koema_comp, &mut loja, &world, "compilador", "Compilador Fácil");
+    let page = koema_comp.until(&mut loja, &world.seen, "Instalar", |s| s.find("button", "Instalar").is_some_and(|b| b.sensitive));
+    seen_click(&world, &page, "button", "Instalar");
+    let page = koema_comp.until(&mut loja, &world.seen, "the wait", |s| s.says(SUSPENDED) && s.find("button", "Cancelar").is_some());
+    assert!(page.says("Esperando as atualizações"), "{}", page.dump());
+    assert!(page.find("button", "Abrir Atualizações").is_none() && !has(&page, "Há 2 atualizações"), "{}", page.dump());
+
+    // over by its time, or released: the page of the updates is where to go again
+    for text in [suspension_state::expired(), suspension_state::released()] {
+        put_state(&world, &text);
+        let page = koema_comp.until(&mut loja, &world.seen, "the way to the updates", |s| {
+            has(s, "Há 2 atualizações do sistema") && s.find("button", "Abrir Atualizações").is_some()
+        });
+        assert!(!page.says(SUSPENDED), "{}", page.dump());
+        put_state(&world, &suspension_state::suspended([suspension_state::REASON; 3]));
+        koema_comp.until(&mut loja, &world.seen, "suspended again", |s| s.says(SUSPENDED) && s.find("button", "Abrir Atualizações").is_none());
+    }
+    assert!(fake(&world).asked_of("InstallPackages").iter().all(|c| c.flags & SIMULATE != 0));
+
+    put_state(&world, &suspension_state::released());
+    fake(&world).change_updates(vec![]);
+    koema_comp.run_until(&mut loja, "the install goes on", |_| fake(&world).updating());
+    fake(&world).finish();
+    koema_comp.until(&mut loja, &world.seen, "installed", |s| s.find("button", "Remover").is_some());
+    only_trusted(&world);
+}
+
+/// No update waits, but the new program needs another version of a package that is installed: the hook
+/// would stop it, so it waits before anything is asked, and says why.
+#[test]
+fn during_a_suspension_a_new_program_that_changes_an_installed_package_waits_and_says_why() {
+    let (mut koema_comp, mut loja, world) = open("suspensao-troca", &setup());
+    fake(&world).script.lock().unwrap().plans.insert(ID.to_owned(), vec![(11, "libcantiga;2.0-1;x86_64;extra".to_owned())]);
+    put_state(&world, &suspension_state::suspended([suspension_state::REASON; 3]));
+    open_app(&mut koema_comp, &mut loja, &world, "compilador", "Compilador Fácil");
+    let page = koema_comp.until(&mut loja, &world.seen, "Instalar", |s| s.find("button", "Instalar").is_some_and(|b| b.sensitive));
+    seen_click(&world, &page, "button", "Instalar");
+    let page = koema_comp.until(&mut loja, &world.seen, "the wait", |s| s.says(SUSPENDED) && s.find("button", "Cancelar").is_some());
+    assert!(page.find("button", "Abrir Atualizações").is_none() && !has(&page, "Não foi possível"), "{}", page.dump());
+    assert!(fake(&world).asked_of("InstallPackages").iter().all(|call| call.flags & SIMULATE != 0));
+
+    // after the Liberação it is one more request that waits for an update, and goes on by itself
+    put_state(&world, &suspension_state::released());
+    koema_comp.until(&mut loja, &world.seen, "the way to the updates", |s| {
+        has(s, "Há 1 atualização do sistema") && s.find("button", "Abrir Atualizações").is_some()
+    });
+    fake(&world).script.lock().unwrap().plans.clear();
+    fake(&world).change_updates(vec![]);
+    koema_comp.run_until(&mut loja, "the install goes on", |_| fake(&world).updating());
+}
+
+/// With the system up to date a suspension is in nobody's way.
+#[test]
+fn during_a_suspension_an_up_to_date_system_installs() {
+    let (mut koema_comp, mut loja, world) = open("suspensao-em-dia", &setup());
+    put_state(&world, &suspension_state::suspended([suspension_state::REASON; 3]));
+    open_app(&mut koema_comp, &mut loja, &world, "compilador", "Compilador Fácil");
+    let page = koema_comp.until(&mut loja, &world.seen, "Instalar", |s| s.find("button", "Instalar").is_some_and(|b| b.sensitive));
+    seen_click(&world, &page, "button", "Instalar");
+    koema_comp.run_until(&mut loja, "the install runs", |_| fake(&world).updating());
+    fake(&world).finish();
+    let page = koema_comp.until(&mut loja, &world.seen, "installed", |s| s.find("button", "Remover").is_some());
+    assert!(!page.says(SUSPENDED), "{}", page.dump());
 }

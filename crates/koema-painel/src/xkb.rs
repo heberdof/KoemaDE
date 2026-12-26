@@ -4,10 +4,10 @@
 
 use std::sync::OnceLock;
 
-use gettextrs::dgettext;
 use koema_config::{
     fold,
     koema_comp::{Layout, layouts_item},
+    language::text_of,
     toml_edit::{Array, Item, value},
 };
 use quick_xml::{Reader, escape::unescape, events::Event};
@@ -56,8 +56,8 @@ pub fn registry() -> &'static Result<Registry, String> {
     REGISTRY.get_or_init(|| {
         let text = std::fs::read_to_string(RULES).map_err(|error| format!("{RULES}: {error}"))?;
         // newer xkeyboard-config ships its translations as `xkeyboard-config-2`
-        parse(&text, &|text| match dgettext("xkeyboard-config-2", text) {
-            same if same == text => dgettext("xkeyboard-config", text),
+        parse(&text, &|text| match text_of("xkeyboard-config-2", text) {
+            same if same == text => text_of("xkeyboard-config", text),
             translated => translated,
         })
     })

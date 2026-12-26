@@ -1,6 +1,7 @@
 //! What Koema Comp asks of logind and hears from it, on the system bus (the D-Bus stack of the Koema
 //! Shell, GIO's): the `Lock` signal of its session (`loginctl lock-session`), `PrepareForSleep`,
-//! and a delay inhibitor, so that the session is locked before the computer sleeps.
+//! and a delay inhibitor, so that the session is locked, and every monitor black or with the lock
+//! screen, before the computer sleeps.
 //!
 //! GDBus wants a GLib main context, Koema Comp's loop is calloop's: logind is spoken to from a
 //! thread of its own, which tells the loop what it hears through a channel and is told what to
@@ -22,7 +23,10 @@ use gio::{
     glib::{self, MainContext, variant::ToVariant},
     prelude::*,
 };
-use smithay::reexports::calloop::channel;
+use smithay::reexports::calloop::{
+    channel,
+    timer::{TimeoutAction, Timer},
+};
 
 use koema_config::noop;
 
@@ -33,8 +37,10 @@ const MANAGER_PATH: &str = "/org/freedesktop/login1";
 const MANAGER: &str = "org.freedesktop.login1.Manager";
 const SESSION: &str = "org.freedesktop.login1.Session";
 
-/// How long a sleep waits for the lock screen at most: logind gives 5 s before it sleeps anyway.
+/// How long a sleep waits for the lock screen at most, and how much longer for a monitor that does
+/// not show the black yet: logind gives 5 s before it sleeps anyway.
 const SLEEP_WAITS: Duration = Duration::from_secs(3);
+const BLACK_WAITS: Duration = Duration::from_secs(1);
 
 /// What the thread heard.
 pub(crate) enum Event {
@@ -79,6 +85,8 @@ pub(crate) struct Logind {
     sleep_until: Option<Instant>,
     /// From `PrepareForSleep(true)` to `PrepareForSleep(false)`.
     pub(crate) asleep: bool,
+    /// The computer sleeps with the session open, as there is no lock screen: said at the wake.
+    slept_open: bool,
     /// Whether the computer runs on mains; it never suspends by itself then.
     on_mains: fn() -> bool,
 }
@@ -89,6 +97,7 @@ impl Default for Logind {
             link: None,
             sleep_until: None,
             asleep: false,
+            slept_open: false,
             on_mains: systemd_ac_power,
         }
     }
@@ -141,14 +150,35 @@ impl State {
                 // stops with the computer, and it would come as the user wakes it and types
                 self.logind.asleep = true;
                 self.end_nudge();
-                if self.is_locked() && self.lock.confirmed || !self.can_lock() {
+                // a dead lock screen left the session locked: nothing to wake to
+                let locked = self.is_locked() && self.lock.confirmed && self.lock_screen_lives();
+                self.find_locker_again();
+                if !locked && !self.can_lock() {
+                    self.logind.slept_open = !self.is_locked();
                     return self.send_to_logind(Command::Release);
                 }
+                // at once: a lock screen that hangs or does not start must not leave the
+                // session open for whoever wakes the computer
+                self.lock_for_the_sleep();
+                self.set_locked_hint(true);
                 self.logind.sleep_until = Some(Instant::now() + SLEEP_WAITS);
-                self.ask_for_lock();
+                self.release_sleep_in_time();
+                match locked {
+                    // at once, unless a monitor drew nothing since the lock
+                    true => self.release_sleep_when_locked(),
+                    false => self.ask_for_lock(),
+                }
             }
             Event::Sleep(false) => {
                 self.logind.asleep = false;
+                if self.is_locked() && !self.lock_screen_lives() {
+                    // one that did not lock before the sleep is not waited for again
+                    self.end_starting_locker();
+                    self.ask_for_lock();
+                }
+                if std::mem::take(&mut self.logind.slept_open) {
+                    self.tell_slept_open();
+                }
                 // the lock screen the user wakes to is announced, if nobody types first
                 if self.is_locked() && self.lock.confirmed {
                     self.screen_reader_keys = false;
@@ -167,21 +197,43 @@ impl State {
         }
     }
 
-    /// The lock screen is drawn on every monitor, or too long was waited: the sleep goes on.
-    pub(crate) fn release_sleep_inhibitor(&mut self) {
+    /// The sleep goes on.
+    fn release_sleep_inhibitor(&mut self) {
         if self.logind.sleep_until.take().is_some() {
             self.send_to_logind(Command::Release);
         }
     }
 
-    /// After a sleep waited for the lock screen for [`SLEEP_WAITS`], it goes on anyway.
-    pub(crate) fn release_sleep_when_due(&mut self, now: Instant) {
-        if self.logind.sleep_until.is_some_and(|until| now >= until) {
+    /// The lock screen locked the session, or a monitor drew a locked frame: with both, of every
+    /// monitor, the sleep goes on.
+    pub(crate) fn release_sleep_when_locked(&mut self) {
+        if self.lock.confirmed && self.every_monitor_is_black() {
             self.release_sleep_inhibitor();
         }
     }
 
-    /// The session is locked (the lock screen is drawn on every monitor) or no longer: `loginctl
+    /// After a sleep waited for the lock screen for [`SLEEP_WAITS`] it goes on anyway, once every
+    /// monitor is black: what one shows now is the first thing seen at the wake. For one that draws
+    /// nothing it waits [`BLACK_WAITS`] more.
+    pub(crate) fn release_sleep_when_due(&mut self, now: Instant) {
+        let due = |more| self.logind.sleep_until.is_some_and(|until| now >= until + more);
+        if due(BLACK_WAITS) || due(Duration::ZERO) && self.every_monitor_is_black() {
+            self.release_sleep_inhibitor();
+        }
+    }
+
+    /// The turn of every second could come too late for the time logind gives.
+    fn release_sleep_in_time(&self) {
+        let Some(handle) = &self.loop_handle else { return };
+        for after in [SLEEP_WAITS, SLEEP_WAITS + BLACK_WAITS] {
+            let _ = handle.insert_source(Timer::from_duration(after), |_, _, state| {
+                state.release_sleep_when_due(Instant::now());
+                TimeoutAction::Drop
+            });
+        }
+    }
+
+    /// The session is locked (every monitor has shown a locked frame) or no longer: `loginctl
     /// show-session` says so in `LockedHint`.
     pub(crate) fn set_locked_hint(&self, locked: bool) {
         self.send_to_logind(Command::LockedHint(locked));

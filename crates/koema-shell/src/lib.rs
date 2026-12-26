@@ -41,6 +41,10 @@
 //! [`timedate`] is the Data e hora page's, with [`timedate::dbus`] against a fake `timedated` in
 //! `tests/timedate_dbus.rs`.
 
+#[macro_use]
+#[path = "../../koema-comp/src/out.rs"]
+mod out;
+
 #[cfg(test)]
 #[path = "../tests/short_dir/mod.rs"]
 mod short_dir;
@@ -87,6 +91,7 @@ pub mod power;
 pub mod power_menu;
 pub mod printers;
 pub mod privacy;
+pub mod prompter;
 pub mod start_menu;
 pub mod system_objects;
 pub mod theme;

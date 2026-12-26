@@ -128,9 +128,10 @@ impl State {
         shells
             .launches
             .retain(|(_, _, at)| now.saturating_sub(*at) < TOKEN_LIFETIME);
-        // getting the focus ends a window's request, whoever is told
-        if let Some(active) = self.active_window() {
-            active.set_asks_attention(false);
+        // getting the keyboard ends a window's request, whoever is told; not being the one to get
+        // it after a Painel
+        if let Some(focused) = self.focused_window() {
+            focused.set_asks_attention(false);
         }
         if self.koema_shells.bound.is_empty() {
             return;
@@ -395,7 +396,7 @@ impl State {
         }
         let on_the_ilha = self
             .focused_layer()
-            .is_some_and(|layer| layer.namespace() == "koema-island" || self.island_before_panel.is_some());
+            .is_some_and(|layer| layer.namespace() == "koema-island" || self.layer_before_layer.is_some());
         if on_the_ilha {
             self.give_keyboard_back();
             return;
@@ -573,14 +574,27 @@ impl State {
 
     /// Tells each Koema Shell new enough how the recordings that finished ended.
     pub(crate) fn tell_recording_stopped(&mut self) {
-        for (path, end) in std::mem::take(&mut self.recording.stopped) {
+        for (path, end, silent) in std::mem::take(&mut self.recording.stopped) {
             let reason = match end {
                 crate::recording::End::Saved => koema_shell_v1::RecordingEnd::Saved,
                 crate::recording::End::Failed => koema_shell_v1::RecordingEnd::Failed,
                 crate::recording::End::DiskFull => koema_shell_v1::RecordingEnd::DiskFull,
+                crate::recording::End::Cancelled => koema_shell_v1::RecordingEnd::Cancelled,
             };
             for told in &mut self.koema_shells.bound {
                 if told.shell.version() >= koema_shell_v1::EVT_RECORDING_STOPPED_SINCE {
+                    if silent && told.shell.version() >= koema_shell_v1::EVT_RECORDING_SOUND_MISSING_SINCE {
+                        told.shell.recording_sound_missing();
+                    }
+                    // one older than the reason reads a failure
+                    let reason = match reason {
+                        koema_shell_v1::RecordingEnd::Cancelled
+                            if told.shell.version() < koema_shell_v1::EVT_RECORDING_SOUND_MISSING_SINCE =>
+                        {
+                            koema_shell_v1::RecordingEnd::Failed
+                        }
+                        reason => reason,
+                    };
                     told.shell.recording_stopped(path.clone(), reason);
                     told.recording = None;
                 }
@@ -639,9 +653,9 @@ impl State {
         Some(launches.remove(at).1)
     }
 
-    /// What the launch origins are stamped and expired by: the tests' clock when they set one,
+    /// What the launch origins and the wait for a prompt are stamped and expired by: the tests' clock when they set one,
     /// so they never wait, and the monotonic one with the animations off.
-    fn origins_now(&self) -> Duration {
+    pub(crate) fn origins_now(&self) -> Duration {
         self.clock.now().unwrap_or_else(monotonic_now)
     }
 
@@ -740,9 +754,10 @@ impl State {
 
     /// The app of `window` asks for the user's attention without being given the focus: the
     /// Koema Shell new enough is told (see [`Self::refresh_koema_shells`]) until the window gets
-    /// the focus. Nothing for the window that has it already.
+    /// the focus. Nothing for the window that has it already; the one under a Painel does not, though it
+    /// looks active.
     pub(crate) fn window_asks_attention(&mut self, window: &WindowElement) {
-        if self.active_window().as_ref() != Some(window) {
+        if self.focused_window().as_ref() != Some(window) {
             window.set_asks_attention(true);
         }
     }
@@ -778,7 +793,7 @@ impl State {
 pub struct ShellGlobal;
 
 pub fn create_global(dh: &DisplayHandle) -> GlobalId {
-    dh.create_global::<State, KoemaShellV1, _>(21, ShellGlobal)
+    dh.create_global::<State, KoemaShellV1, _>(22, ShellGlobal)
 }
 
 impl GlobalDispatch2<KoemaShellV1, State> for ShellGlobal {

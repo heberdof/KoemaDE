@@ -16,6 +16,7 @@ fn window(handle: u32, title: &str, monitor: &'static str, active: bool) -> Wind
         active,
         minimized: false,
         attention: false,
+        parent: None,
     }
 }
 

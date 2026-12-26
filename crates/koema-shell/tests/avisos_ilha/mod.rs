@@ -585,11 +585,20 @@ fn an_aviso_follows_the_ilha_when_it_changes_its_width() {
             .then_some(ilha)
     };
     let before = koema_comp.run_until(&mut shell, "the Avisos under the Ilha", ends_with_the_ilha);
+    // at rest, and away from the turn of the minute: the clock's new text would draw the bar
+    // again, which hides a Widget that waits for something else to happen
+    while std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() % 60 > 45 {
+        koema_comp.pause(&mut shell, 1000);
+    }
+    // the pause does not prove the Shell idle: a stray event could pass it, never fail it
+    koema_comp.pause(&mut shell, 1000);
     island(&runtime_dir, MORE);
+    let saved = std::time::Instant::now();
     let after = koema_comp.run_until(&mut shell, "the Ilha wider, the Avisos at its end", |k, s| {
         let ilha = ends_with_the_ilha(k, s)?;
         (ilha != before).then_some(ilha)
     });
+    assert!(saved.elapsed().as_secs() < 10, "{:?}", saved.elapsed());
     assert!(after.size.w > before.size.w, "{before:?} {after:?}");
 }
 
@@ -908,4 +917,852 @@ fn on_the_monitor_without_the_ilha_the_aviso_is_in_the_corner_and_on_the_other_i
         "{:?}",
         hung[0]
     );
+}
+
+/// An Aviso with an icon gives its text the room left of it: a body that fits there is on one line,
+/// as on a card without an icon. A body with a line break of its own has two, as the printing
+/// Aviso's, the job's name and then the printer's.
+#[test]
+fn an_aviso_with_an_icon_wraps_its_body_where_one_without_it_would() {
+    use glib::variant::ToVariant;
+    const NAME: &str = "org.freedesktop.Notifications";
+    let Scene {
+        mut koema_comp,
+        mut shell,
+        bus,
+        seen: _seen,
+        runtime_dir: _,
+    } = Scene::start(
+        "avisos-ilha-icone",
+        "[[bar]]\nname = \"main\"\nleft = [\"clock\"]\nright = [\"notifications\"]\n",
+        (1024, 768),
+    );
+    let mut heights = Vec::new();
+    let one = "Carta de teste quebrada";
+    for (icon, body) in [
+        ("", one),
+        ("printer", one),
+        ("printer", "Carta de teste\nquebrada"),
+    ] {
+        let app = bus.connect();
+        let sent = thread::spawn(move || {
+            let args = (
+                "Koema Shell",
+                0u32,
+                icon,
+                "A impressão parou",
+                body,
+                Vec::<String>::new(),
+                std::collections::HashMap::<String, glib::Variant>::new(),
+                0i32,
+            );
+            app.call_sync(
+                Some(NAME),
+                "/org/freedesktop/Notifications",
+                NAME,
+                "Notify",
+                Some(&args.to_variant()),
+                None,
+                gio::DBusCallFlags::NONE,
+                10_000,
+                None::<&gio::Cancellable>,
+            )
+            .unwrap()
+            .get::<(u32,)>()
+            .unwrap()
+            .0
+        });
+        let hung = koema_comp.run_until(&mut shell, "the Aviso", |k, _| k.hung_when(1));
+        heights.push(hung[0].geometry.size.h);
+        let id = sent.join().unwrap();
+        close(&bus, id);
+        koema_comp.run_until(&mut shell, "the Aviso gone", |k, _| k.hung_when(0));
+    }
+    assert_eq!(heights[0], heights[1], "without an icon, then with one");
+    assert!(
+        heights[2] > heights[1],
+        "a second line shows in the height: {heights:?}"
+    );
+}
+
+/// The calendar of the Barra de Tarefas reaches up to where the Avisos hang from the Ilha: none of
+/// them is left with a part behind it, as they wait for it to close. With `KOEMA_PICTURES=<folder>` it saves what is on
+/// screen, in both built-in Temas.
+#[test]
+fn no_aviso_is_left_partly_behind_the_bars_calendar() {
+    const SIZE: (i32, i32) = (1280, 800);
+    let pictures = std::env::var_os("KOEMA_PICTURES").map(PathBuf::from);
+    let wallpapers = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("wallpapers");
+    let mut behind = Vec::new();
+    for (tema, name) in [("escuro", "Koema Escuro"), ("claro", "Koema Claro")] {
+        let scene = format!("avisos-calendario-{tema}");
+        let runtime_dir = runtime_dir(&scene);
+        pin(&runtime_dir, &[]);
+        island(
+            &runtime_dir,
+            "[[bar]]\nname = \"main\"\nleft = [\"clock\"]\nright = [\"notifications\"]\n",
+        );
+        let wallpaper = wallpapers.join(format!("koema-plumagem-{tema}-3840x2160.png"));
+        std::fs::write(
+            runtime_dir.join("config/koema/appearance.toml"),
+            format!("[wallpaper]\nimage = \"{}\"\n", wallpaper.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            runtime_dir.join("config/koema/shell.toml"),
+            format!("theme = \"{name}\"\n"),
+        )
+        .unwrap();
+        let bus = Bus::start(&format!("with-koema-comp-{scene}"));
+        let probe = bus.connect();
+        let seen = Seen::start(&scene);
+        let mut koema_comp = KoemaComp::new();
+        koema_comp.state.quality = koema_config::koema_comp::Level::High;
+        let output = koema_comp.add_monitor("1", SIZE);
+        let mut shell = real_shell(&runtime_dir, None, Some(&bus), Some(&seen));
+        koema_comp.run_until(&mut shell, "the bar, the Ilha and the service", |k, s| {
+            k.bars_with_blur(s, 3)?;
+            k.islands(s, 1)?;
+            owner(&probe, "org.freedesktop.Notifications").map(|_| ())
+        });
+        koema_comp.run_until(&mut shell, "the wallpaper", |k, s| k.wallpapers_over(s, &[SIZE]));
+        koema_comp.press_and_release((f64::from(SIZE.0) - 30.0, f64::from(SIZE.1) - 24.0));
+        koema_comp.run_until(&mut shell, "the calendar", |k, s| k.panels(s).pop());
+        let first = notify_card(
+            &bus,
+            (
+                "Mensagens",
+                "Ana Souza",
+                "Chegando em cinco minutos, me espera na portaria.",
+            ),
+            &[],
+            0,
+        );
+        koema_comp.pause(&mut shell, 500);
+        let second = notify_card(
+            &bus,
+            (
+                "Fotos",
+                "Cópia concluída",
+                "412 fotos copiadas para a pasta Imagens.",
+            ),
+            &[],
+            0,
+        );
+        koema_comp.pause(&mut shell, 1500);
+        let calendar = koema_comp
+            .panels(&shell)
+            .pop()
+            .expect("the calendar is open")
+            .geometry;
+        if let Some(dir) = &pictures {
+            let frame = camera::Screen::new(&output).frame(&mut koema_comp.state, false);
+            camera::save(&dir.join(format!("{scene}.png")), SIZE, &frame);
+        }
+        behind.extend(
+            koema_comp
+                .hung()
+                .into_iter()
+                .filter(|aviso| aviso.geometry.overlaps(calendar))
+                .map(|aviso| (tema, aviso.geometry, calendar)),
+        );
+        koema_comp.type_key(KEY_ESC);
+        koema_comp.run_until(&mut shell, "both once the calendar closed", |k, _| k.hung_when(2));
+        first.join().unwrap();
+        second.join().unwrap();
+    }
+    assert!(behind.is_empty(), "(Tema, Aviso, calendar): {behind:#?}");
+}
+
+/// What waits for the calendar of the Barra de Tarefas is in its list: what the person dismisses
+/// there, or clears, does not come out afterwards. An urgent Aviso does not wait for this Painel.
+#[test]
+fn what_was_dismissed_in_the_calendars_list_does_not_come_out_after_it() {
+    const SIZE: (i32, i32) = (1280, 800);
+    let Scene {
+        mut koema_comp,
+        mut shell,
+        bus,
+        seen,
+        runtime_dir: _,
+    } = Scene::start(
+        "avisos-calendario-lista",
+        "[[bar]]\nname = \"main\"\nleft = [\"clock\"]\nright = [\"notifications\"]\n",
+        SIZE,
+    );
+    let painel = || seen.screen().window("Calendário do monitor headless-1");
+    let open = |koema_comp: &mut KoemaComp, shell: &mut ShellSupervisor| {
+        koema_comp.press_and_release((f64::from(SIZE.0) - 30.0, f64::from(SIZE.1) - 24.0));
+        koema_comp.run_until(shell, "the calendar", |k, s| k.panel_with_the_keyboard(s));
+    };
+    // pressed as a screen reader presses it: its button `name`, the first of the newest entry
+    let press = |koema_comp: &mut KoemaComp, shell: &mut ShellSupervisor, name: &str| {
+        let button = koema_comp.run_until(shell, "the button", |_, _| painel().find("button", name).cloned());
+        seen.click(&button);
+    };
+    let says = |text: &str| painel().says(text);
+
+    open(&mut koema_comp, &mut shell);
+    let kept = notify_hinted(&bus, (0, "fica"), 0, 1, false);
+    koema_comp.run_until(&mut shell, "the first in the list", |_, _| {
+        says("fica").then_some(())
+    });
+    let dismissed = notify_hinted(&bus, (0, "dispensada"), 0, 1, false);
+    koema_comp.run_until(&mut shell, "both in the list", |_, _| {
+        says("dispensada").then_some(())
+    });
+    koema_comp.pause(&mut shell, 500);
+    assert_eq!(koema_comp.hung().len(), 0, "they wait");
+    press(&mut koema_comp, &mut shell, "Dispensar");
+    koema_comp.run_until(&mut shell, "one dismissed", |_, _| {
+        (!says("dispensada")).then_some(())
+    });
+    koema_comp.type_key(KEY_ESC);
+    let out = koema_comp.run_until(&mut shell, "the other comes out", |k, _| k.hung_when(1));
+    assert_eq!(out.len(), 1);
+    kept.join().unwrap();
+    dismissed.join().unwrap();
+
+    // one already out goes in too, and the whole list is cleared
+    open(&mut koema_comp, &mut shell);
+    koema_comp.run_until(&mut shell, "in", |k, _| k.hung_when(0));
+    press(&mut koema_comp, &mut shell, "Limpar");
+    koema_comp.run_until(&mut shell, "cleared", |_, _| (!says("fica")).then_some(()));
+    koema_comp.type_key(KEY_ESC);
+    koema_comp.run_until(&mut shell, "closed", |k, s| k.no_panel(s, None));
+    koema_comp.pause(&mut shell, 1000);
+    assert_eq!(koema_comp.hung().len(), 0, "nothing comes out");
+
+    open(&mut koema_comp, &mut shell);
+    let urgent = notify_hinted(&bus, (0, "urgente"), 0, 2, false);
+    koema_comp.run_until(&mut shell, "the urgent one, at once", |k, _| k.hung_when(1));
+    urgent.join().unwrap();
+}
+
+/// With the Menu Iniciar open the common Avisos wait for it to close, as it reaches their place
+/// on a low screen; an urgent one shows. With `KOEMA_PICTURES=<folder>` it saves what is on screen,
+/// in both built-in Temas.
+#[test]
+fn a_common_aviso_waits_for_the_menu_iniciar_to_close_and_an_urgent_one_shows() {
+    const SIZE: (i32, i32) = (1280, 800);
+    let pictures = std::env::var_os("KOEMA_PICTURES").map(PathBuf::from);
+    let wallpapers = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("wallpapers");
+    let mut seen_counts = Vec::new();
+    for (tema, name) in [("escuro", "Koema Escuro"), ("claro", "Koema Claro")] {
+        let scene = format!("avisos-menu-{tema}");
+        let runtime_dir = runtime_dir(&scene);
+        pin(&runtime_dir, &[]);
+        // made-up apps, as many as make the Menu as tall as a monitor like this lets it be
+        pictures::menu::install_apps(&runtime_dir);
+        island(
+            &runtime_dir,
+            "[[bar]]\nname = \"main\"\nleft = [\"clock\"]\nright = [\"notifications\"]\n",
+        );
+        let wallpaper = wallpapers.join(format!("koema-plumagem-{tema}-3840x2160.png"));
+        std::fs::write(
+            runtime_dir.join("config/koema/appearance.toml"),
+            format!("[wallpaper]\nimage = \"{}\"\n", wallpaper.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            runtime_dir.join("config/koema/shell.toml"),
+            format!("theme = \"{name}\"\n"),
+        )
+        .unwrap();
+        let bus = Bus::start(&format!("with-koema-comp-{scene}"));
+        let probe = bus.connect();
+        let seen = Seen::start(&scene);
+        // nor an account of this machine: a made-up one, on a system bus of the test's own
+        let system = Bus::system(&runtime_dir);
+        let icons = runtime_dir.join("icons");
+        std::fs::create_dir_all(&icons).unwrap();
+        let uid = rustix::process::getuid().as_raw();
+        let _accounts =
+            private_accounts::Accounts::start(&system.address, uid, "maria", "Maria Exemplo", false, &icons);
+        let mut koema_comp = KoemaComp::new();
+        koema_comp.state.quality = koema_config::koema_comp::Level::High;
+        let output = koema_comp.add_monitor("1", SIZE);
+        // no app of this machine in the Menu
+        let data_dirs = format!(
+            "XDG_DATA_DIRS={}",
+            system_data_without_apps(&runtime_dir).display()
+        );
+        let system_bus = format!("DBUS_SYSTEM_BUS_ADDRESS={}", system.address);
+        let command = [
+            data_dirs.as_str(),
+            system_bus.as_str(),
+            env!("CARGO_BIN_EXE_koema-shell"),
+        ];
+        let mut shell = started_as_the_shell(&runtime_dir, None, Some(&bus), Some(&seen), &command);
+        koema_comp.run_until(&mut shell, "the bar, the Ilha and the service", |k, s| {
+            k.bars_with_blur(s, 3)?;
+            k.islands(s, 1)?;
+            owner(&probe, "org.freedesktop.Notifications").map(|_| ())
+        });
+        koema_comp.run_until(&mut shell, "the wallpaper", |k, s| k.wallpapers_over(s, &[SIZE]));
+
+        // one already out, then the Menu, then one more, and one its app takes back meanwhile
+        let first = notify_card(
+            &bus,
+            (
+                "Mensagens",
+                "Ana Souza",
+                "Chegando em cinco minutos, me espera na portaria.",
+            ),
+            &[],
+            0,
+        );
+        koema_comp.run_until(&mut shell, "the first Aviso", |k, _| k.hung_when(1));
+        koema_comp.press_and_release((f64::from(SIZE.0) / 2.0 - 12.0, f64::from(SIZE.1) - 24.0));
+        koema_comp.run_until(&mut shell, "the Menu", |k, s| k.panel_with_the_keyboard(s));
+        let second = notify_card(
+            &bus,
+            (
+                "Fotos",
+                "Cópia concluída",
+                "412 fotos copiadas para a pasta Imagens.",
+            ),
+            &[],
+            // less than the Menu stays open below: its time is held meanwhile
+            2000,
+        );
+        let taken_back = notify_hinted(&bus, (0, "retirada"), 0, 1, false);
+        koema_comp.pause(&mut shell, 1500);
+        let common = koema_comp.hung().len();
+        if let Some(dir) = &pictures {
+            let frame = camera::Screen::new(&output).frame(&mut koema_comp.state, false);
+            camera::save(&dir.join(format!("{scene}.png")), SIZE, &frame);
+        }
+        let taken_back = taken_back.join().unwrap();
+        close(&bus, taken_back);
+        let urgent = notify_hinted(&bus, (0, "urgente"), 0, 2, false);
+        koema_comp.pause(&mut shell, 1500);
+        let with_the_urgent = koema_comp.hung().len();
+        if let Some(dir) = &pictures {
+            let frame = camera::Screen::new(&output).frame(&mut koema_comp.state, false);
+            camera::save(&dir.join(format!("{scene}-urgente.png")), SIZE, &frame);
+        }
+        seen_counts.push((tema, common, with_the_urgent));
+
+        koema_comp.type_key(KEY_ESC);
+        koema_comp.run_until(&mut shell, "the Menu closed", |k, s| k.no_panel(s, None));
+        koema_comp.run_until(&mut shell, "those that waited", |k, _| k.hung_when(3));
+        koema_comp.pause(&mut shell, 1000);
+        assert_eq!(
+            koema_comp.hung().len(),
+            3,
+            "each once, and not the one taken back"
+        );
+        first.join().unwrap();
+        second.join().unwrap();
+        urgent.join().unwrap();
+    }
+    // (Tema, Avisos with the Menu open, then with an urgent one too)
+    assert_eq!(seen_counts, [("escuro", 0, 1), ("claro", 0, 1)]);
+}
+
+/// The shell for the two Painéis of the Barra de Tarefas that reach the place of the Avisos, the
+/// calendar and the Menu Iniciar, with made-up apps and account.
+struct Covered {
+    koema_comp: KoemaComp,
+    shell: ShellSupervisor,
+    output: Output,
+    bus: Bus,
+    size: (i32, i32),
+    _seen: Seen,
+    _system: Bus,
+    _accounts: private_accounts::Accounts,
+}
+
+impl Covered {
+    fn start(scene: &'static str, tema: (&str, &str), size: (i32, i32)) -> Self {
+        Self::start_with(scene, tema, size, true)
+    }
+
+    /// [`Self::start`], with no Ilha when `ilha` is false: the Avisos are then in the corner.
+    fn start_with(scene: &'static str, (tema, name): (&str, &str), size: (i32, i32), ilha: bool) -> Self {
+        let runtime_dir = runtime_dir(scene);
+        pin(&runtime_dir, &[]);
+        pictures::menu::install_apps(&runtime_dir);
+        if ilha {
+            island(
+                &runtime_dir,
+                "[[bar]]\nname = \"main\"\nleft = [\"clock\"]\nright = [\"notifications\"]\n",
+            );
+        }
+        let wallpaper = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("wallpapers/koema-plumagem-{tema}-3840x2160.png"));
+        std::fs::write(
+            runtime_dir.join("config/koema/appearance.toml"),
+            format!("[wallpaper]\nimage = \"{}\"\n", wallpaper.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            runtime_dir.join("config/koema/shell.toml"),
+            format!("theme = \"{name}\"\n"),
+        )
+        .unwrap();
+        let bus = Bus::start(&format!("with-koema-comp-{scene}"));
+        let probe = bus.connect();
+        let seen = Seen::start(scene);
+        let system = Bus::system(&runtime_dir);
+        let icons = runtime_dir.join("icons");
+        std::fs::create_dir_all(&icons).unwrap();
+        let accounts = private_accounts::Accounts::start(
+            &system.address,
+            rustix::process::getuid().as_raw(),
+            "maria",
+            "Maria Exemplo",
+            false,
+            &icons,
+        );
+        let mut koema_comp = KoemaComp::new();
+        koema_comp.state.quality = koema_config::koema_comp::Level::High;
+        let output = koema_comp.add_monitor("1", size);
+        let data_dirs = format!(
+            "XDG_DATA_DIRS={}",
+            system_data_without_apps(&runtime_dir).display()
+        );
+        let system_bus = format!("DBUS_SYSTEM_BUS_ADDRESS={}", system.address);
+        let command = [
+            data_dirs.as_str(),
+            system_bus.as_str(),
+            env!("CARGO_BIN_EXE_koema-shell"),
+        ];
+        let mut shell = started_as_the_shell(&runtime_dir, None, Some(&bus), Some(&seen), &command);
+        koema_comp.run_until(&mut shell, "the bar, the Ilha and the service", |k, s| {
+            k.bars_with_blur(s, 3)?;
+            if ilha {
+                k.islands(s, 1)?;
+            }
+            owner(&probe, "org.freedesktop.Notifications").map(|_| ())
+        });
+        koema_comp.run_until(&mut shell, "the wallpaper", |k, s| k.wallpapers_over(s, &[size]));
+        Self {
+            koema_comp,
+            shell,
+            output,
+            bus,
+            size,
+            _seen: seen,
+            _system: system,
+            _accounts: accounts,
+        }
+    }
+
+    /// Opens the calendar, or else the Menu Iniciar, by its button on the bar.
+    fn open(&mut self, calendar: bool) {
+        let x = match calendar {
+            true => self.size.0 - 30,
+            false => self.size.0 / 2 - 12,
+        };
+        self.koema_comp
+            .press_and_release((f64::from(x), f64::from(self.size.1 - 24)));
+        self.koema_comp
+            .run_until(&mut self.shell, "the Painel", |k, s| k.panel_with_the_keyboard(s));
+    }
+
+    fn close(&mut self) {
+        self.koema_comp.type_key(KEY_ESC);
+        self.koema_comp
+            .run_until(&mut self.shell, "the Painel closed", |k, s| k.no_panel(s, None));
+    }
+
+    fn frame(&mut self, picture: Option<String>) -> Vec<u8> {
+        let frame = camera::Screen::new(&self.output).frame(&mut self.koema_comp.state, false);
+        if let (Some(dir), Some(name)) = (std::env::var_os("KOEMA_PICTURES"), picture) {
+            camera::save(&PathBuf::from(dir).join(name), self.size, &frame);
+        }
+        frame
+    }
+}
+
+/// With three common Avisos waiting for the calendar or for the Menu Iniciar, urgent ones still
+/// come at once; once the Painel closes those that waited come too.
+#[test]
+fn an_urgent_aviso_does_not_queue_behind_those_that_wait_for_a_painel() {
+    let mut at_once = Vec::new();
+    for (scene, calendar) in [("avisos-fila-calendario", true), ("avisos-fila-menu", false)] {
+        let mut c = Covered::start(scene, ("escuro", "Koema Escuro"), (1280, 800));
+        c.open(calendar);
+        // each with a body of its own number of lines, which tells them apart by their height
+        let common: Vec<_> = [("um", "a\nb"), ("dois", "a\nb\nc"), ("tres", "a\nb\nc\nd")]
+            .into_iter()
+            .map(|(summary, body)| notify_card(&c.bus, ("Teste", summary, body), &[], 0))
+            .collect();
+        c.koema_comp.pause(&mut c.shell, 1000);
+        assert_eq!(c.koema_comp.hung().len(), 0, "they wait");
+        let first = notify_hinted(&c.bus, (0, "urgente"), 0, 2, false);
+        c.koema_comp.pause(&mut c.shell, 1000);
+        let one = c.koema_comp.hung().len();
+        let second = notify_hinted(&c.bus, (0, "outro urgente"), 0, 2, false);
+        c.koema_comp.pause(&mut c.shell, 1000);
+        at_once.push((scene, one, c.koema_comp.hung().len()));
+        c.close();
+        // how long each height was on screen, by the clock between one look and the next
+        let mut shown = std::collections::BTreeMap::new();
+        let closed = std::time::Instant::now();
+        let mut last = closed;
+        while closed.elapsed().as_secs() < 16 {
+            c.koema_comp.pause(&mut c.shell, 250);
+            let now = std::time::Instant::now();
+            for aviso in c.koema_comp.hung() {
+                *shown.entry(aviso.geometry.size.h).or_insert(0) += (now - last).as_millis();
+            }
+            last = now;
+        }
+        // the two urgent ones are of one height, the lowest; then one, dois and tres
+        let times: Vec<u128> = shown.into_values().collect();
+        assert!(
+            times.len() == 4 && times.iter().all(|time| *time >= 4000),
+            "{scene}: the milliseconds each height was on screen: {times:?}"
+        );
+        for sent in common {
+            sent.join().unwrap();
+        }
+        first.join().unwrap();
+        second.join().unwrap();
+    }
+    assert_eq!(
+        at_once,
+        [("avisos-fila-calendario", 1, 2), ("avisos-fila-menu", 1, 2)]
+    );
+}
+
+/// An urgent Aviso is whole in front of the calendar and of the Menu Iniciar, whether it comes
+/// with one open or was there already, on a low screen and on a tall one. With
+/// `KOEMA_PICTURES=<folder>` it saves what is on screen.
+#[test]
+fn an_urgent_aviso_is_whole_in_front_of_the_calendar_and_of_the_menu_iniciar() {
+    let mut behind = Vec::new();
+    for (scene, calendar, tema, height, ilha) in [
+        (
+            "avisos-frente-menu-escuro",
+            false,
+            ("escuro", "Koema Escuro"),
+            800,
+            true,
+        ),
+        (
+            "avisos-frente-menu-claro",
+            false,
+            ("claro", "Koema Claro"),
+            800,
+            true,
+        ),
+        (
+            "avisos-frente-calendario-escuro",
+            true,
+            ("escuro", "Koema Escuro"),
+            800,
+            true,
+        ),
+        (
+            "avisos-frente-calendario-claro",
+            true,
+            ("claro", "Koema Claro"),
+            800,
+            true,
+        ),
+        (
+            "avisos-frente-menu-alta",
+            false,
+            ("claro", "Koema Claro"),
+            1440,
+            true,
+        ),
+        (
+            "avisos-frente-calendario-alta",
+            true,
+            ("claro", "Koema Claro"),
+            1440,
+            true,
+        ),
+        (
+            "avisos-canto-menu-claro",
+            false,
+            ("claro", "Koema Claro"),
+            800,
+            false,
+        ),
+        (
+            "avisos-canto-menu-escuro",
+            false,
+            ("escuro", "Koema Escuro"),
+            800,
+            false,
+        ),
+        (
+            "avisos-canto-calendario-claro",
+            true,
+            ("claro", "Koema Claro"),
+            800,
+            false,
+        ),
+        (
+            "avisos-canto-calendario-escuro",
+            true,
+            ("escuro", "Koema Escuro"),
+            800,
+            false,
+        ),
+    ] {
+        let mut c = Covered::start_with(scene, tema, (1280, height), ilha);
+        c.open(calendar);
+        let urgent = notify_hinted(&c.bus, (0, "urgente"), 0, 2, false);
+        c.koema_comp
+            .run_until(&mut c.shell, "the urgent one", |k, _| k.hung_when(1));
+        c.koema_comp.pause(&mut c.shell, 1500);
+        let place = c.koema_comp.hung()[0].geometry;
+        let mut layers = vec![c.koema_comp.hung()[0].layer];
+        let arrived = c.frame(Some(format!("{scene}.png")));
+        c.close();
+        c.koema_comp.pause(&mut c.shell, 1000);
+        assert_eq!(c.koema_comp.hung()[0].geometry, place);
+        layers.push(c.koema_comp.hung()[0].layer);
+        let alone = c.frame(None);
+        c.open(calendar);
+        c.koema_comp.pause(&mut c.shell, 1500);
+        let there_already = c.frame(None);
+        layers.push(c.koema_comp.hung()[0].layer);
+        // the part of the Aviso that does not look as it does with nothing open
+        let hidden = |frame: &[u8]| {
+            let mut other = 0;
+            for y in place.loc.y..place.loc.y + place.size.h {
+                for x in place.loc.x..place.loc.x + place.size.w {
+                    let at = ((y * 1280 + x) * 4) as usize;
+                    let differs = (at..at + 3).any(|i| frame[i].abs_diff(alone[i]) > 60);
+                    other += i32::from(differs);
+                }
+            }
+            f64::from(other) / f64::from(place.size.w * place.size.h)
+        };
+        let (arrived, there_already) = (hidden(&arrived), hidden(&there_already));
+        eprintln!("{scene}: {arrived:.4} {there_already:.4}");
+        if arrived.max(there_already) > 0.01 || layers != [Layer::Overlay, Layer::Top, Layer::Overlay] {
+            behind.push((scene, arrived, there_already));
+        }
+        urgent.join().unwrap();
+    }
+    assert!(behind.is_empty(), "(scene, arriving, already there): {behind:#?}");
+}
+
+/// An urgent Aviso that waits behind three common ones on screen comes as soon as the calendar or
+/// the Menu Iniciar covers them, in the place of the newest, which comes back after it.
+#[test]
+fn an_urgent_aviso_already_waiting_comes_as_soon_as_a_painel_covers_the_others() {
+    for (scene, calendar) in [("avisos-espera-calendario", true), ("avisos-espera-menu", false)] {
+        let mut c = Covered::start(scene, ("escuro", "Koema Escuro"), (1280, 800));
+        let mut sent = Vec::new();
+        for (summary, body) in [
+            ("um", "curto"),
+            ("dois", "curto"),
+            ("tres", "uma\nlinha\na mais\nque os outros"),
+        ] {
+            sent.push(notify_card(&c.bus, ("Teste", summary, body), &[], 60_000));
+            let count = sent.len();
+            c.koema_comp
+                .run_until(&mut c.shell, "one more", |k, _| k.hung_when(count));
+        }
+        let tallest = c.koema_comp.hung()[2].geometry.size.h;
+        assert!(tallest > c.koema_comp.hung()[0].geometry.size.h);
+        let urgent = notify_hinted(&c.bus, (0, "urgente"), 0, 2, false);
+        c.koema_comp.pause(&mut c.shell, 1000);
+        assert_eq!(c.koema_comp.hung().len(), 3, "it waits: no room");
+        c.open(calendar);
+        c.koema_comp
+            .run_until(&mut c.shell, "the urgent one alone", |k, _| k.hung_when(1));
+        c.close();
+        let back = c
+            .koema_comp
+            .run_until(&mut c.shell, "three again", |k, _| k.hung_when(3));
+        assert!(
+            back.iter().all(|aviso| aviso.geometry.size.h < tallest),
+            "{scene}: the newest common one gave its place: {back:?}"
+        );
+        for sent in sent {
+            sent.join().unwrap();
+        }
+        urgent.join().unwrap();
+    }
+}
+
+/// An Aviso that gave its place to an urgent one and waits is said once to the screen reader, when
+/// it came; dismissed in the calendar's list, or taken back by its app, it does not come again.
+#[test]
+fn a_displaced_aviso_is_said_once_and_does_not_come_back_once_dismissed_or_closed() {
+    let mut c = Covered::start("avisos-deslocado", ("escuro", "Koema Escuro"), (1280, 800));
+    let (heard, stop, orca) = fake_orca(c.bus.address.clone());
+    let probe = c.bus.connect();
+    c.koema_comp.run_until(&mut c.shell, "Orca answering", |_, _| {
+        owner(&probe, ORCA_SERVICE).map(|_| ())
+    });
+    let times = |text: &str| {
+        heard
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|line| line.contains(text))
+            .count()
+    };
+    let mut ids = Vec::new();
+    for summary in ["primeira", "segunda", "terceira"] {
+        let sent = notify_hinted(&c.bus, (0, summary), 0, 1, false);
+        c.koema_comp
+            .run_until(&mut c.shell, "said", |_, _| (times(summary) == 1).then_some(()));
+        ids.push(sent.join().unwrap());
+    }
+    c.open(true);
+    let mut urgent = Vec::new();
+    // each takes the place of the newest common one: the third, the second, the first
+    for summary in ["alfa", "beta", "gama"] {
+        let sent = notify_hinted(&c.bus, (0, summary), 0, 2, false);
+        c.koema_comp
+            .run_until(&mut c.shell, "said", |_, _| (times(summary) == 1).then_some(()));
+        urgent.push(sent.join().unwrap());
+    }
+    close(&c.bus, ids[1]);
+    let painel = || c._seen.screen().window("Calendário do monitor headless-1");
+    // the oldest entry of the list, at its end: the first
+    let button = c.koema_comp.run_until(&mut c.shell, "its button", |_, _| {
+        let painel = painel();
+        let buttons = painel.all("button");
+        buttons
+            .into_iter()
+            .rfind(|node| node.name == "Dispensar")
+            .cloned()
+    });
+    c._seen.click(&button);
+    c.koema_comp.run_until(&mut c.shell, "dismissed", |_, _| {
+        (!painel().says("primeira")).then_some(())
+    });
+    c.close();
+    c.koema_comp
+        .run_until(&mut c.shell, "the urgent ones", |k, _| k.hung_when(3));
+    close(&c.bus, urgent[0]);
+    c.koema_comp.run_until(&mut c.shell, "the third back", |_, _| {
+        c._seen.screen().says("terceira").then_some(())
+    });
+    c.koema_comp.pause(&mut c.shell, 1500);
+    let screen = c._seen.screen();
+    assert!(
+        !screen.says("primeira") && !screen.says("segunda"),
+        "{}",
+        screen.dump()
+    );
+    assert_eq!(c.koema_comp.hung().len(), 3);
+    assert_eq!(times("terceira"), 1, "{:?}", heard.lock().unwrap());
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    orca.join().unwrap();
+}
+
+/// An urgent Aviso that comes while those that waited for a Painel are being shown does not wait:
+/// the newest common one gives it its place, comes back, and is not said again.
+#[test]
+fn an_urgent_aviso_comes_at_once_while_what_waited_is_being_shown() {
+    let mut c = Covered::start("avisos-mostrados", ("escuro", "Koema Escuro"), (1280, 800));
+    let (heard, stop, orca) = fake_orca(c.bus.address.clone());
+    let probe = c.bus.connect();
+    c.koema_comp.run_until(&mut c.shell, "Orca answering", |_, _| {
+        owner(&probe, ORCA_SERVICE).map(|_| ())
+    });
+    c.open(false);
+    // each with a body of its own number of lines, which tells them apart by their height
+    let sent: Vec<_> = [("um", "a\nb"), ("dois", "a\nb\nc"), ("tres", "a\nb\nc\nd")]
+        .into_iter()
+        .map(|(summary, body)| {
+            let sent = notify_card(&c.bus, ("Teste", summary, body), &[], 0);
+            c.koema_comp.pause(&mut c.shell, 200);
+            sent
+        })
+        .collect();
+    c.close();
+    let heights = |hung: Vec<Hung>| -> Vec<i32> { hung.iter().map(|aviso| aviso.geometry.size.h).collect() };
+    let before = heights(
+        c.koema_comp
+            .run_until(&mut c.shell, "the three", |k, _| k.hung_when(3)),
+    );
+    let urgent = notify_hinted(&c.bus, (0, "urgente"), 0, 2, false);
+    c.koema_comp.pause(&mut c.shell, 1500);
+    let with_it = heights(c.koema_comp.hung());
+    assert_eq!(with_it.len(), 3, "{with_it:?}");
+    assert_eq!(with_it[..2], before[..2], "the newest common one gave its place");
+    assert!(with_it[2] < before[0], "to the urgent one: {with_it:?}");
+    c.koema_comp
+        .run_until(&mut c.shell, "the displaced one back", |k, _| {
+            let hung = k.hung_when(3)?;
+            (heights(hung) == [before[1], with_it[2], before[2]]).then_some(())
+        });
+    for summary in ["um", "dois", "tres", "urgente"] {
+        let times = heard
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|line| {
+                line.contains(&format!("{summary}."))
+                    || line.contains(&format!("{summary},"))
+                    || line.ends_with(summary)
+            })
+            .count();
+        assert_eq!(times, 1, "{summary}: {:?}", heard.lock().unwrap());
+    }
+    for sent in sent {
+        sent.join().unwrap();
+    }
+    urgent.join().unwrap();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    orca.join().unwrap();
+}
+
+/// An urgent Aviso that had to wait for the one under the pointer comes when the pointer leaves it.
+#[test]
+fn an_urgent_aviso_that_waited_for_the_pointer_comes_when_it_leaves() {
+    let mut c = Covered::start("avisos-ponteiro", ("escuro", "Koema Escuro"), (1280, 800));
+    c.open(false);
+    let common = notify_card(&c.bus, ("Teste", "comum", "a\nb\nc"), &[], 0);
+    c.koema_comp.pause(&mut c.shell, 200);
+    let mut urgent = Vec::new();
+    for summary in ["alfa", "beta"] {
+        urgent.push(notify_hinted(&c.bus, (0, summary), 0, 2, false));
+        c.koema_comp.pause(&mut c.shell, 200);
+    }
+    c.close();
+    let three = c
+        .koema_comp
+        .run_until(&mut c.shell, "the three", |k, _| k.hung_when(3));
+    let tall = three
+        .iter()
+        .max_by_key(|aviso| aviso.geometry.size.h)
+        .unwrap()
+        .geometry;
+    let low = three.iter().map(|aviso| aviso.geometry.size.h).min().unwrap();
+    let on = (tall.loc.x + tall.size.w / 2, tall.loc.y + tall.size.h - 8);
+    let time = c.koema_comp.time();
+    c.koema_comp
+        .state
+        .pointer_motion((f64::from(on.0), f64::from(on.1)).into(), time);
+    c.koema_comp.pause(&mut c.shell, 300);
+    urgent.push(notify_hinted(&c.bus, (0, "gama"), 0, 2, false));
+    c.koema_comp.pause(&mut c.shell, 300);
+    assert!(
+        c.koema_comp
+            .hung()
+            .iter()
+            .any(|aviso| aviso.geometry.size.h > low),
+        "it waits: the one under the pointer stays"
+    );
+    let time = c.koema_comp.time();
+    c.koema_comp.state.pointer_motion((20., 400.).into(), time);
+    c.koema_comp.pause(&mut c.shell, 1500);
+    let heights: Vec<_> = c
+        .koema_comp
+        .hung()
+        .iter()
+        .map(|aviso| aviso.geometry.size.h)
+        .collect();
+    assert_eq!(heights, [low; 3], "the three urgent ones");
+    common.join().unwrap();
+    for sent in urgent {
+        sent.join().unwrap();
+    }
 }

@@ -76,7 +76,7 @@ impl Loja {
             ),
             &["description-text"],
         ));
-        let offer = browsers::installed(&dirs()).len() > 0 && !declined_file().exists();
+        let offer = !browsers::installed(&dirs()).is_empty() && !declined_file().exists();
         let mut choices = Vec::new();
         if offer {
             body.append(&text(

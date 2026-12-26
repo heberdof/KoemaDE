@@ -304,7 +304,11 @@ fn the_rules_change_by_their_place_in_the_file_and_one_not_valid_is_refused() {
     };
     tiling::change(&dir, RuleChange::Add(draft("c"))).unwrap();
     // put right by its place in the file
-    tiling::change(&dir, RuleChange::Replace(0, draft("a"))).unwrap();
+    let wrong = RuleDraft {
+        app_id: Some(("regex".to_owned(), "(".to_owned())),
+        ..draft("")
+    };
+    tiling::change(&dir, RuleChange::Replace(0, wrong, draft("a"))).unwrap();
     tiling::change(&dir, RuleChange::Swap(1, 2)).unwrap();
     let shown: Vec<String> = rules(&tiling::page(&dir))
         .iter()

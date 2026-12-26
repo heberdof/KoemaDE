@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[allow(dead_code)] // each test binary uses a part of it
 mod seen;
 use seen::Seen;
 #[path = "../../koema-shell/tests/private_sound/mod.rs"]

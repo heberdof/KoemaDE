@@ -161,6 +161,20 @@ impl State {
             shortcut = Some(Shortcut::CancelDrag);
             tap = None;
         }
+        // the screen reader's: of the shortcuts only the ways out, the lock and the one that turns
+        // the reader off still run, or a reader that hangs would take the keyboard with it
+        if self.reader_keys.withheld && self.switcher.is_none() {
+            shortcut = shortcut
+                .filter(|s| {
+                    matches!(
+                        s,
+                        Shortcut::Action(Action::Quit | Action::Lock | Action::ToggleScreenReader)
+                            | Shortcut::SwitchVt(_)
+                    )
+                })
+                .or(Some(Shortcut::Ignore));
+            tap = None;
+        }
         // locked: another TTY, the keyboard's layout, to type the password, the lock again, to
         // bring back a lock screen that died, and the volume and the brightness; no more
         if self.is_locked() {

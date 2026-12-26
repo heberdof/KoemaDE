@@ -15,6 +15,8 @@ pub struct Window<H, M> {
     pub minimized: bool,
     /// Its app asks for the user's attention and the window has not got the focus.
     pub attention: bool,
+    /// The window it is a child of, as a dialog is.
+    pub parent: Option<H>,
 }
 
 /// An installed app, as its app file describes it.
@@ -139,16 +141,22 @@ pub fn icons<H: Clone, M: PartialEq>(
     shown
 }
 
+/// What groups an icon's windows: whether it is a known app's, and the app file id or app id; none for
+/// a window without an app id, which has its own icon.
+type Group<'a> = Option<(bool, &'a str)>;
+
+fn group<'a, H, M>(window: &'a Window<H, M>, apps: &'a [App]) -> Group<'a> {
+    match app_of(&window.app_id, apps) {
+        Some(app) => Some((true, app.id.as_str())),
+        None => Some((false, window.app_id.as_str())).filter(|(_, id)| !id.is_empty()),
+    }
+}
+
 fn open_icons<H: Clone, M: PartialEq>(windows: &[Window<H, M>], apps: &[App], monitor: &M) -> Vec<Icon<H>> {
-    // what groups an icon's windows: whether it is a known app's, and the app file id or app id
-    type Group<'a> = Option<(bool, &'a str)>;
     let mut icons: Vec<(Group, Icon<H>)> = Vec::new();
     for window in windows.iter().filter(|w| w.monitors.contains(monitor)) {
         let app = app_of(&window.app_id, apps);
-        let key = match app {
-            Some(app) => Some((true, app.id.as_str())),
-            None => Some((false, window.app_id.as_str())).filter(|(_, id)| !id.is_empty()),
-        };
+        let key = group(window, apps);
         match icons.iter_mut().find(|(k, _)| key.is_some() && *k == key) {
             Some((_, icon)) => {
                 icon.windows.push(window.handle.clone());
@@ -191,6 +199,35 @@ pub fn click<H: Clone + PartialEq, M>(windows: &[Window<H, M>], icon: &Icon<H>) 
         },
     };
     Some(Click::Activate(next.handle.clone()))
+}
+
+/// The windows that closing all those of `icon` asks to close, among `windows`, the ones of every
+/// monitor and Área de Trabalho: in place of a window's child, the one at the top of its parents in the
+/// same app. The child closes with that one, or is what keeps it open and may hold what the user typed.
+pub fn to_close<'a, H: PartialEq, M>(
+    windows: &'a [Window<H, M>],
+    apps: &[App],
+    icon: &Icon<H>,
+) -> Vec<&'a H> {
+    let listed = |handle: &H| windows.iter().find(|w| &w.handle == handle);
+    let mut asked = Vec::new();
+    for window in icon.windows.iter().filter_map(listed) {
+        let mut parents = vec![window];
+        let top = loop {
+            let last = parents[parents.len() - 1];
+            let of_app = |w: &&Window<H, M>| group(w, apps).is_some() && group(w, apps) == group(last, apps);
+            match last.parent.as_ref().and_then(listed).filter(of_app) {
+                None => break last,
+                // an X11 app may make two windows each other's parent: each of the two is a top
+                Some(parent) if parents.iter().any(|w| w.handle == parent.handle) => break parent,
+                Some(parent) => parents.push(parent),
+            }
+        };
+        if !asked.contains(&&top.handle) {
+            asked.push(&top.handle);
+        }
+    }
+    asked
 }
 
 /// What the menu of `icon` offers: a new window and pinning or unpinning for a known app, and

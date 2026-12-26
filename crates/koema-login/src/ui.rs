@@ -326,18 +326,22 @@ fn connect(ui: &Rc<Ui>) {
     ui.restart.connect_clicked(move |_| this.act(Action::Restart));
     let this = ui.clone();
     ui.power_off.connect_clicked(move |_| this.act(Action::PowerOff));
-    let escape = gtk::EventControllerKey::new();
-    escape.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let this = ui.clone();
-    escape.connect_key_pressed(move |_, key, _, _| {
-        if key == gdk::Key::Escape {
+    keys.connect_key_pressed(move |_, key, _, modifiers| match key {
+        gdk::Key::Escape => {
             this.give_up();
             glib::Propagation::Stop
-        } else {
-            glib::Propagation::Proceed
         }
+        // Shift+Tab arrives as ISO_Left_Tab
+        gdk::Key::Tab | gdk::Key::KP_Tab | gdk::Key::ISO_Left_Tab => {
+            this.tab(key == gdk::Key::ISO_Left_Tab || modifiers.contains(gdk::ModifierType::SHIFT_MASK));
+            glib::Propagation::Stop
+        }
+        _ => glib::Propagation::Proceed,
     });
-    ui.window.add_controller(escape);
+    ui.window.add_controller(keys);
 }
 
 /// The buttons that reboot and power off follow what logind says is free, on the system bus.
@@ -526,11 +530,47 @@ impl Ui {
         }
     }
 
+    /// The keyboard to the next control of the screen, or the one before, and round. By hand:
+    /// GTK's own Tab goes from «Entrar» to nothing, and never to the power buttons.
+    fn tab(&self, back: bool) {
+        // a control added to the screen goes here too, or Tab passes it by
+        let controls: [&gtk::Widget; 6] = [
+            self.user.upcast_ref(),
+            self.answer.upcast_ref(),
+            self.cancel.upcast_ref(),
+            self.enter.upcast_ref(),
+            self.restart.upcast_ref(),
+            self.power_off.upcast_ref(),
+        ];
+        let usable: Vec<_> = controls
+            .into_iter()
+            .filter(|control| control.is_visible() && control.is_sensitive())
+            .collect();
+        let count = usable.len();
+        // the keyboard of an entry is in the text inside it
+        let has_it = |control: &&gtk::Widget| {
+            control.is_focus() || control.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN)
+        };
+        let next = match usable.iter().position(has_it) {
+            Some(at) if back => at + count - 1,
+            Some(at) => at + 1,
+            None if back => count.wrapping_sub(1),
+            None => 0,
+        };
+        if let Some(control) = usable.get(next % count.max(1)) {
+            control.grab_focus();
+            // the ring that says where it is, as GTK's Tab shows
+            self.window.set_focus_visible(true);
+        }
+    }
+
     /// The widgets as the state says.
     fn render(&self) {
         let state = self.state.borrow();
         let idle = state.stage == Stage::Idle;
         let asking = state.question.is_some() && !state.busy;
+        // back from a conversation with greetd: the field is where the person types again
+        let came_back = idle && !self.user.is_editable();
         self.user.set_sensitive(idle && !state.busy);
         self.user.set_editable(idle);
         match &state.question {
@@ -576,7 +616,12 @@ impl Ui {
         // the keyboard goes where the person types next
         if asking && !was_asked {
             self.answer.grab_focus();
-        } else if idle && !state.busy && !self.user.has_focus() {
+        } else if idle
+            && !state.busy
+            // a refresh takes the keyboard from nothing of the screen: not from a power button,
+            // nor from the field, whose text a new focus would select
+            && (came_back || gtk::prelude::RootExt::focus(&self.window).is_none())
+        {
             self.user.grab_focus();
         }
     }

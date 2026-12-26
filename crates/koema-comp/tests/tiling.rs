@@ -1231,10 +1231,10 @@ fn during_a_wait_a_window_moved_at_its_size_stays_in_the_old_arrangement() {
     assert_eq!(
         a.client.events.toplevel_sizes.last(),
         Some(&(640, 360)),
-        "a, losing the focus to d, is asked no new size"
+        "a, which has the focus till d shows, is asked no new size"
     );
     draw_unasked(&mut koema_comp, &mut b, 640, 360);
-    koema_comp.redraw_at_configured_size(&mut a);
+    draw_unasked(&mut koema_comp, &mut a, 640, 360);
     assert_eq!(koema_comp.geometry(&b), TOP_RIGHT(), "c has not answered");
     assert_eq!(koema_comp.geometry(&a), BOTTOM_RIGHT());
 
@@ -2262,7 +2262,11 @@ fn a_window_opening_into_the_layout_ends_the_monocle_and_a_dialog_does_not() {
 
     // at the end: the dialog had the focus
     let c = koema_comp.open_app(640, 360);
-    settle(&mut koema_comp, &mut [&mut a, &mut b]);
+    // c shows once a, hidden, has its new size, and only then the monóculo ends; b's client hears
+    // of b's new size, and of its dialog's losing the focus only after b drew it
+    settle(&mut koema_comp, &mut [&mut a]);
+    settle(&mut koema_comp, &mut [&mut b]);
+    settle(&mut koema_comp, &mut [&mut a]);
     assert_eq!(koema_comp.geometry(&b), LEFT());
     assert_eq!(koema_comp.geometry(&a), TOP_RIGHT());
     assert_eq!(koema_comp.geometry(&c), BOTTOM_RIGHT());
@@ -2593,9 +2597,9 @@ fn the_border_has_the_files_width_and_a_colour_for_each_state() {
     );
 }
 
-/// While the arrangement with a new window waits, the
-/// window that had the focus keeps its focused border, the keyboard already on the new one;
-/// the focus moved elsewhere meanwhile ends that at once.
+/// While the arrangement with a new window waits, the window that had the focus keeps it, and its
+/// focused border: the new one is not in sight yet. The focus moved elsewhere meanwhile ends that
+/// at once.
 #[test]
 fn the_old_window_keeps_its_focused_border_while_the_new_arrangement_waits() {
     let mut koema_comp = Headless::new();
@@ -2605,7 +2609,7 @@ fn the_old_window_keeps_its_focused_border_while_the_new_arrangement_waits() {
     // c goes after b, which keeps its place: a is asked a new size and does not answer
     let mut c = koema_comp.open_decorated_app(300, 200, None);
     koema_comp.roundtrip(&mut c.client);
-    assert_eq!(focused(&koema_comp), Some(koema_comp.window(&c)));
+    assert_eq!(focused(&koema_comp), Some(koema_comp.window(&b)));
     let (b_border, a_border) = ((MAIN_OF_TWO.0 - 1, 360), (SECOND_OF_TWO.0 - 1, 360));
     let mut renderer = software_renderer();
     let image = render(&mut koema_comp, &mut Default::default(), &mut renderer);
@@ -2614,7 +2618,7 @@ fn the_old_window_keeps_its_focused_border_while_the_new_arrangement_waits() {
     // another one opening during the same wait
     let mut d = koema_comp.open_decorated_app(300, 200, None);
     koema_comp.roundtrip(&mut d.client);
-    assert_eq!(focused(&koema_comp), Some(koema_comp.window(&d)));
+    assert_eq!(focused(&koema_comp), Some(koema_comp.window(&b)));
     let image = render(&mut koema_comp, &mut Default::default(), &mut renderer);
     assert_eq!(colour_at(&image, b_border.0, b_border.1), ACTIVE, "b, still");
 
@@ -4714,6 +4718,7 @@ fn a_drop_on_another_window_swaps_the_places_with_their_pilhas() {
     let mut koema_comp = Headless::new();
     let (mut a, mut b) = two_framed_in_tiling(&mut koema_comp);
     let mut c = koema_comp.open_decorated_app(300, 200, None);
+    settle(&mut koema_comp, &mut [&mut a, &mut b]);
     // c goes to b's Pilha, shown in its place
     koema_comp.chord(&STACK_LEFT);
     settle(&mut koema_comp, &mut [&mut a, &mut b, &mut c]);
@@ -5116,6 +5121,8 @@ fn a_window_of_a_pilha_focused_while_the_shown_one_is_maximised_takes_the_place(
 fn framed_pilha(koema_comp: &mut Headless) -> (App, App, App) {
     let (mut a, mut b) = two_framed_in_tiling(koema_comp);
     let mut c = koema_comp.open_decorated_app(300, 200, None);
+    // c has the keyboard once the layout shows it
+    settle(koema_comp, &mut [&mut a, &mut b]);
     koema_comp.chord(&STACK_LEFT);
     settle(koema_comp, &mut [&mut a, &mut b, &mut c]);
     assert_eq!(at(koema_comp, &c), MAIN_OF_TWO);
@@ -6233,6 +6240,7 @@ fn the_tab_bar_is_drawn_and_clicked_at_the_scales_of_the_monitor() {
         koema_comp.state.set_output_scale(&output, scale);
         let (mut a, mut b) = two_framed_in_tiling(&mut koema_comp);
         let mut c = koema_comp.open_decorated_app(300, 200, None);
+        settle(&mut koema_comp, &mut [&mut a, &mut b]);
         koema_comp.chord(&STACK_LEFT);
         settle(&mut koema_comp, &mut [&mut a, &mut b, &mut c]);
         assert!(hidden(&koema_comp, &b) && koema_comp.window(&c).has_tab_bar());
@@ -6287,6 +6295,7 @@ fn a_pilha_whose_shown_window_takes_another_size_keeps_its_tab_bar_across_the_pi
             toplevel.set_min_size(min.0, min.1);
             toplevel.set_max_size(max.0, max.1);
         });
+        settle(&mut koema_comp, &mut [&mut a, &mut b]);
         koema_comp.chord(&STACK_LEFT);
         settle(&mut koema_comp, &mut [&mut a, &mut b, &mut c]);
         settle(&mut koema_comp, &mut [&mut c]);
@@ -7258,7 +7267,7 @@ fn the_old_window_stays_whole_while_the_new_arrangement_waits() {
     // c goes after b, which keeps its place: a is asked a new size and does not answer
     let mut c = koema_comp.open_decorated_app(300, 200, None);
     koema_comp.roundtrip(&mut c.client);
-    assert_eq!(focused(&koema_comp), Some(koema_comp.window(&c)));
+    assert_eq!(focused(&koema_comp), Some(koema_comp.window(&b)));
     assert_eq!(at(&koema_comp, &b), MAIN_OF_TWO);
     let image = render(&mut koema_comp, &mut Default::default(), &mut software_renderer());
     assert_eq!(colour_at(&image, 300, 400), BLUE_ON_SCREEN);

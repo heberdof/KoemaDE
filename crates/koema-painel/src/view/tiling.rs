@@ -9,13 +9,17 @@ use std::{
 
 use gettextrs::gettext;
 use gtk4::{self as gtk, gdk, glib, prelude::*};
-use koema_config::koema_comp::{COMPARISONS, RuleAction, RuleChange, RuleDraft, Tiling};
+use koema_config::{
+    FileError,
+    koema_comp::{COMPARISONS, RuleAction, RuleChange, RuleDraft, Tiling},
+};
 use koema_painel::{
     Control, Setting,
     tiling::{RuleRow, action_name, change, comparisons},
 };
 
 use super::{Painel, clear};
+use crate::{network_view::note_refused, saving::asking};
 
 /// Only shown: the pointer and the keyboard pass it by.
 pub(super) struct Sample {
@@ -118,12 +122,43 @@ impl Drop for Sample {
 }
 
 impl Painel {
-    /// Makes `change` in the rules of the file and shows the files as they are then; the reason
-    /// when it is not made.
-    fn rules(self: &Rc<Self>, rule: RuleChange) -> Result<(), String> {
-        let result = change(&self.dir, rule).map_err(|error| error.reason);
+    /// Makes `change` in the rules of the file, from a button of the list, whose line says why when it
+    /// is not made, and shows the files as they are then.
+    fn rules(self: &Rc<Self>, rule: RuleChange) {
+        let place = self.place_of(|setting| matches!(setting.control, Control::Rules(_)));
+        if let Err(error) = self.saving(place, || change(&self.dir, rule)) {
+            eprintln!(
+                "{} {}",
+                gettext("Painel de Configurações: a regra não foi gravada:"),
+                error.reason
+            );
+        }
         self.reload();
-        result
+    }
+
+    /// The rule of the list that a window opened on `opened`, the one at `index`, edits: that one or,
+    /// when the disk refused the change that made it, the one it was made from. The one in its place comes
+    /// first: another may be the same as what was refused.
+    fn rule_there(&self, index: usize, opened: &RuleDraft) -> RuleDraft {
+        let mut made_from = vec![opened.clone()];
+        for (place, now, was) in self.edited_rules.borrow().iter().rev() {
+            if *place == index && made_from.last() == Some(now) {
+                made_from.push(was.clone());
+            }
+        }
+        let pages = self.pages.borrow();
+        let rows =
+            (pages.iter().flat_map(|page| &page.settings)).find_map(|setting| match &setting.control {
+                Control::Rules(rows) => Some(rows.as_slice()),
+                _ => None,
+            });
+        let rows = rows.unwrap_or_default();
+        let there = |rule: &&RuleDraft| rows.get(index).is_some_and(|row| row.draft == **rule);
+        let listed = |rule: &&RuleDraft| rows.iter().any(|row| row.draft == **rule);
+        (made_from.iter().find(there))
+            .or_else(|| made_from.iter().find(listed))
+            .unwrap_or(opened)
+            .clone()
     }
 }
 
@@ -231,14 +266,7 @@ impl RuleList {
                         _ => (RuleChange::Remove(i), (i.min(last.saturating_sub(1)), 3)),
                     };
                     focus.set(Some(target));
-                    if let Err(reason) = painel.rules(rule) {
-                        // shortcut: only logged, as `Painel::write` does: the list shown again is
-                        // the file's
-                        eprintln!(
-                            "{} {reason}",
-                            gettext("Painel de Configurações: a regra não foi gravada:")
-                        );
-                    }
+                    painel.rules(rule);
                 });
                 row.append(&button);
             }
@@ -265,7 +293,8 @@ impl RuleList {
 
 /// The window that makes a rule, or edits the one at `index` of the file's list, from `draft`:
 /// what it compares of a window and what it does with it. A rule Koema Comp would not take is not
-/// written: the window stays, with the reason.
+/// written: the window stays, with the reason. The window goes when the rule is asked to be saved, and
+/// comes back as it was, with the reason, if the disk refuses it: once the user is at the Painel.
 fn edit_rule(painel: &Rc<Painel>, index: Option<usize>, draft: &RuleDraft) {
     let dialog = gtk::Window::builder()
         .title(gettext("Regra por aplicativo"))
@@ -358,7 +387,7 @@ fn edit_rule(painel: &Rc<Painel>, index: Option<usize>, draft: &RuleDraft) {
     ));
     let save = gtk::Button::with_label(&gettext("Gravar"));
     save.add_css_class("suggested-action");
-    let weak = Rc::downgrade(painel);
+    let (weak, opened) = (Rc::downgrade(painel), draft.clone());
     // the text of the first comparison in use, or the app's comparison when none is
     let first: gtk::Widget = (compared.iter().find(|(_, entry)| entry.is_sensitive())).map_or_else(
         || compared[0].0.clone().upcast(),
@@ -384,20 +413,51 @@ fn edit_rule(painel: &Rc<Painel>, index: Option<usize>, draft: &RuleDraft) {
                     .map(|(action, _)| *action),
                 workspace: Some(workspace.selected()).filter(|area| *area > 0),
             };
-            // shortcut: the place the rule had when its window opened; a file changed by hand
-            // meanwhile, with the rules in another order, has another rule there. Compare the
-            // rule at the place with the one opened if that ever happens to someone.
-            let rule = match index {
-                Some(index) => RuleChange::Replace(index, draft),
+            let edited = index.map(|index| (index, draft.clone(), painel.rule_there(index, &opened)));
+            let rule = match edited.clone() {
+                Some((index, now, was)) => RuleChange::Replace(index, was, now),
                 None => RuleChange::Add(draft),
             };
-            match painel.rules(rule) {
-                Ok(()) => dialog.close(),
-                Err(reason) => {
-                    why.set_label(&reason);
-                    why.set_visible(true);
+            let (weak, window, reason) = (weak.clone(), dialog.downgrade(), why.downgrade());
+            let asked = edited.clone();
+            let saved = move |answer: Result<(), &FileError>| {
+                if let Some(painel) = weak.upgrade() {
+                    painel.rule_answered(answer.is_ok());
                 }
+                if let (Ok(()), Some(painel), Some((index, now, _))) = (answer, weak.upgrade(), &asked) {
+                    (painel.edited_rules.borrow_mut()).retain(|(i, n, _)| (i, n) != (index, now));
+                }
+                let (Some(dialog), Some(why)) = (window.upgrade(), reason.upgrade()) else {
+                    return;
+                };
+                // nothing comes back once the Painel is closed
+                let open = weak.upgrade().filter(|painel| painel.window.is_visible());
+                match (answer, open) {
+                    (Err(error), Some(painel)) => {
+                        let (back, reason) = (dialog.clone(), error.reason.clone());
+                        let show = move || {
+                            back.present();
+                            note_refused(&why, &reason);
+                        };
+                        // still there when it was refused at once
+                        match dialog.is_visible() {
+                            true => show(),
+                            false => painel.when_in_use(show),
+                        }
+                    }
+                    _ => dialog.destroy(),
+                }
+            };
+            painel.unsaved_rules.set(painel.unsaved_rules.get() + 1);
+            let (result, waits) = asking(|| change(&painel.dir, rule), saved.clone());
+            match waits {
+                true => {
+                    dialog.set_visible(false);
+                    painel.edited_rules.borrow_mut().extend(edited);
+                }
+                false => saved(result.as_ref().copied()),
             }
+            painel.reload();
         }
     ));
     buttons.append(&cancel);

@@ -6,9 +6,8 @@
 
 use super::*;
 
-#[allow(dead_code)]
 #[path = "../../../koema-aur/tests/common/mod.rs"]
-mod aurcommon;
+pub(super) mod aurcommon;
 use aurcommon::{Resp, Server, TOY_PKGBUILD, simple};
 
 const AUR_ON: &str = "[sources]\naur = true\n";
@@ -64,6 +63,27 @@ fn a_package_with_a_newer_recipe_is_listed_with_its_versions_and_opens_in_the_lo
     assert_eq!(asked(&runtime), ["--aur toyaur"]);
     assert!(server.hits().iter().all(|hit| hit.contains("/rpc/")), "{:?}", server.hits());
     assert_eq!(painel.ended, None);
+}
+
+/// The hook holds back every change of what is installed, the AUR's too: nobody builds one for nothing.
+#[test]
+fn during_a_suspension_the_aur_says_that_its_updates_wait_too() {
+    const WAIT: &str = "As atualizações do AUR também estão suspensas por enquanto. Elas voltam quando as do sistema forem liberadas.";
+    let server = Server::start();
+    let (mut koema_comp, mut painel, config, seen, _fake) = open_updates_with("aur-suspensao", Some(two_updates()), |dir: &Path| {
+        world(dir, &server, "1-1", "2-1", AUR_ON);
+        super::suspension::put(dir, &suspension_state::suspended([suspension_state::REASON; 3]));
+    });
+    let runtime = runtime_of(&config);
+    koema_comp.atualizacoes(&mut painel, &seen);
+    let page = koema_comp.until(&mut painel, &seen, "the AUR section", |page| page.says("Atualizações do AUR") && page.says("1-1 → 2-1"));
+    assert!(page.says(WAIT) && page.find("button", "Ver e atualizar").is_none(), "{}", page.dump());
+    super::suspension::put(&runtime, &suspension_state::released());
+    let page = koema_comp.until(&mut painel, &seen, "the button", |page| page.find("button", "Ver e atualizar").is_some());
+    assert!(!page.says(WAIT), "{}", page.dump());
+    super::suspension::put(&runtime, &suspension_state::suspended([suspension_state::REASON; 3]));
+    koema_comp.until(&mut painel, &seen, "suspended again", |page| page.says(WAIT) && page.find("button", "Ver e atualizar").is_none());
+    assert!(asked(&runtime).is_empty());
 }
 
 #[test]
@@ -244,4 +264,42 @@ fn an_account_with_a_controle_parental_has_no_aur_and_no_appimages_section_and_a
     let apps = apps.unwrap().server.hits();
     assert!(apps.is_empty(), "{apps:?}");
     assert_eq!(painel.ended, None);
+}
+
+/// The section during a suspension and before it, in the three languages:
+/// `suspensao-painel-aur-<state>-<language>-<look>`.
+#[test]
+#[ignore]
+fn pictures_of_a_suspension_of_the_aur() {
+    let Some(mut camera) = camera::Camera::new() else {
+        return;
+    };
+    for (language, see, wait) in [
+        ("pt", "Ver e atualizar", "As atualizações do AUR também"),
+        ("en", "View and update", "AUR updates are also"),
+        ("es", "Ver y actualizar", "Las actualizaciones del AUR también"),
+    ] {
+        let server = Server::start();
+        let (mut koema_comp, mut painel, config, seen, _fake) =
+            open_updates_with(&format!("foto-aur-suspensao-{language}"), Some(two_updates()), |dir: &Path| {
+                world(dir, &server, "1-1", "2-1", AUR_ON);
+                super::suspension::put(dir, &suspension_state::released());
+                super::suspension::speak(dir, language);
+                std::fs::write(dir.join("painel-args"), "--pagina atualizacoes").unwrap();
+            });
+        koema_comp.until(&mut painel, &seen, "the button", |page| page.find("button", see).is_some());
+        for state in ["1-antes", "2-durante"] {
+            if state == "2-durante" {
+                super::suspension::put(&runtime_of(&config), &suspension_state::suspended(suspension_state::LONG));
+                koema_comp.until(&mut painel, &seen, "the sentence", |page| page.nodes().iter().any(|n| n.name.contains(wait)));
+            }
+            for (look, _, shell) in &LOOKS[..2] {
+                std::fs::write(config.join("shell.toml"), shell).unwrap();
+                koema_comp.wait(&mut painel, Duration::from_secs(2));
+                koema_comp.scroll_the_page(&mut painel, 10);
+                shoot(&mut koema_comp, &mut painel, &mut camera, &format!("suspensao-painel-aur-{state}-{language}-{look}"));
+                koema_comp.scroll_the_page(&mut painel, -10);
+            }
+        }
+    }
 }

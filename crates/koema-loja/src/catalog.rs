@@ -354,14 +354,13 @@ struct SaidBlocks(Vec<(usize, Block)>);
 impl SaidBlocks {
     fn take(&mut self) -> Vec<Block> {
         let best = self.0.iter().map(|(rank, _)| *rank).min();
-        let blocks = std::mem::take(&mut self.0)
+        std::mem::take(&mut self.0)
             .into_iter()
             .filter(|(rank, _)| Some(*rank) == best)
             .map(|(_, block)| block)
             .filter(|block| !block.text().is_empty())
             .take(MAX_BLOCKS)
-            .collect();
-        blocks
+            .collect()
     }
 }
 

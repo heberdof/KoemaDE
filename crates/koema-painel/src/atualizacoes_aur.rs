@@ -13,6 +13,7 @@ use std::{cell::{Cell, RefCell}, path::Path, rc::Rc};
 use gettextrs::{gettext, ngettext};
 use gtk4::{self as gtk, gio, prelude::*};
 use koema_aur::{Error, Installed, Update, UpdateKind};
+use koema_shell::updates::suspension;
 
 use crate::{
     atualizacoes_doors,
@@ -36,6 +37,8 @@ pub struct Aurs {
     looking: RefCell<Option<gio::Cancellable>>,
     /// A looking that comes back late (or after another was asked) is not heard.
     generation: Cell<u64>,
+    /// The section says that these updates are suspended too.
+    suspended: Cell<bool>,
 }
 
 impl Aurs {
@@ -49,7 +52,7 @@ impl Aurs {
         // the section has no button of its own: each line has its "Ver e atualizar"
         block.button.set_visible(false);
         block.root.set_visible(false);
-        Rc::new(Self { block, on: Cell::default(), look: RefCell::new(Look::None), looking: RefCell::default(), generation: Cell::default() })
+        Rc::new(Self { block, on: Cell::default(), look: RefCell::new(Look::None), looking: RefCell::default(), generation: Cell::default(), suspended: Cell::default() })
     }
 
     pub fn root(&self) -> gtk::Box {
@@ -62,6 +65,13 @@ impl Aurs {
         if !on {
             self.cancel_look();
             self.look.replace(Look::None);
+            self.show();
+        }
+    }
+
+    /// The state of the suspension may be another.
+    pub fn suspension_changed(&self) {
+        if self.suspended.get() != suspension::in_force().is_some() {
             self.show();
         }
     }
@@ -105,19 +115,27 @@ impl Aurs {
     pub fn show(&self) {
         let look = self.look.borrow();
         let mut rows = Vec::new();
+        let suspended = suspension::in_force().is_some();
+        self.suspended.set(suspended);
         let (head, failed) = match &*look {
             Look::None => (String::new(), None),
             Look::Failed(why) => (gettext("Não foi possível procurar atualizações do AUR."), Some(why.clone())),
             Look::Found(updates) => {
                 let newer: Vec<&Update> = updates.iter().filter(|u| u.kind == UpdateKind::Newer).collect();
                 if !newer.is_empty() {
-                    rows.push(said(&gettext(
-                        "Cada pacote do AUR é lido, montado e instalado na Loja: lá você vê o que mudou na receita e decide.",
-                    )));
+                    rows.push(said(&if suspended {
+                        suspension::aur_text()
+                    } else {
+                        gettext("Cada pacote do AUR é lido, montado e instalado na Loja: lá você vê o que mudou na receita e decide.")
+                    }));
                 }
                 for update in &newer {
                     let versions = gettext("{} → {}").replacen("{}", &update.installed, 1).replacen("{}", &update.available, 1);
                     let line = service::item(Some("package-x-generic-symbolic"), &update.name, &versions);
+                    if suspended {
+                        rows.push(line.root);
+                        continue;
+                    }
                     let button = gtk::Button::with_label(&gettext("Ver e atualizar"));
                     button.set_valign(gtk::Align::Center);
                     button.update_property(&[gtk::accessible::Property::Description(

@@ -36,7 +36,7 @@ use smithay::{
     utils::IsAlive,
 };
 
-use crate::{State, shortcuts::Shortcut, workspaces::WindowMode};
+use crate::{State, focus::By, shortcuts::Shortcut, workspaces::WindowMode};
 
 /// The format's version, in every reply; raised when a reply changes in a way an old client
 /// would misread.
@@ -370,12 +370,12 @@ fn command(state: &mut State, name: &str, request: &Value) -> Result<Value, Stri
         }
         (FOCUS_WINDOW, _) => {
             let window = window.ok_or("focus-window: \"window\" is missing")?;
-            state.activate_window(&window);
+            state.activate_window(&window, By::User);
             return Ok(json!({"window": window.number()}));
         }
         (FOCUS_WORKSPACE, _) => {
             let (output, index) = workspace.ok_or("focus-workspace: \"workspace\" is missing")?;
-            state.show_workspace_at(&output, index, time);
+            state.show_workspace_at(&output, index, time, By::User);
         }
         (REMOVE_WORKSPACE, _) if workspace.is_some() => {
             let (output, index) = workspace.unwrap();
@@ -388,7 +388,7 @@ fn command(state: &mut State, name: &str, request: &Value) -> Result<Value, Stri
             if let Some(window) = window.as_ref().filter(|_| on_tile)
                 && let Some(area) = state.area_of(window)
             {
-                state.show_in_stack(&area, window);
+                state.show_in_stack(&area, window, By::User);
             }
             let Some(window) = window.or_else(|| state.focused_window()) else {
                 // the monóculo is turned off with no window too

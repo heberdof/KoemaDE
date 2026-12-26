@@ -3,6 +3,8 @@
 //! (`KOEMA_POLKIT_HELPER`, which the harness always sets): no test reaches this machine's polkit
 //! or PAM, and no password is ever checked by anything but the script's first line.
 
+mod keyring;
+
 use super::*;
 use crate::seen::{Node, Screen};
 use crate::{
@@ -11,9 +13,13 @@ use crate::{
 };
 use koema_shell::polkit::{account, own_uid};
 
+const KEY_TAB: u32 = 15;
+const KEY_SPACE: u32 = 57;
+const KEY_ENTER: u32 = 28;
 const TITLE: &str = "Autenticação necessária";
 const MESSAGE: &str = "Autenticação é necessária para executar o programa como administrador";
 const WRONG: &str = "A senha não está certa. Tente de novo.";
+const ANOTHER: &str = "Há outro pedido de senha esperando.";
 const CANCELLED: &str = "org.freedesktop.PolicyKit1.Error.Cancelled";
 
 /// The shell in the Koema's session (or, `in_window_mode`, in another desktop's), its stderr in
@@ -48,7 +54,10 @@ impl KoemaComp {
 
 impl Session {
     fn start(name: &str, password: &str, in_window_mode: bool) -> Self {
-        let runtime_dir = runtime_dir(name);
+        Self::start_in(runtime_dir(name), name, password, in_window_mode)
+    }
+
+    fn start_in(runtime_dir: PathBuf, name: &str, password: &str, in_window_mode: bool) -> Self {
         pin(&runtime_dir, &[]);
         std::fs::write(runtime_dir.join("polkit-helper"), format!("{password}\n")).unwrap();
         let system = Bus::system(&runtime_dir);
@@ -63,8 +72,14 @@ impl Session {
         } else {
             "XDG_CURRENT_DESKTOP=Koema"
         };
+        // an assignment of `env`, as the desktop's
+        let cancelled_answers = match runtime_dir.join("cancelled-answers").exists() {
+            true => "KOEMA_TEST_CANCELLED_ANSWERS=1",
+            false => "KOEMA_TEST_NOTHING=",
+        };
         let command = [
             desktop,
+            cancelled_answers,
             "sh",
             "-c",
             "exec \"$0\" 2>>\"$1\"",
@@ -192,6 +207,33 @@ impl Session {
         })
     }
 
+    /// The first of two requests withdrawn by polkitd, its window saying so.
+    fn withdrawn_with_another_waiting(&mut self) -> (Reply, Reply) {
+        let uid = own_uid();
+        let first = self.polkitd.begin("cookie-1", "Primeiro pedido", "", &[uid]);
+        self.until_the_entry_has_the_keyboard();
+        let second = self.polkitd.begin("cookie-2", "Segundo pedido", "", &[uid]);
+        let _ = self.polkitd.cancel("cookie-1");
+        self.answer_of("the first withdrawn", &first).unwrap_err();
+        self.wait("the end said", |window, _| window.says("Foi cancelado.").then_some(()));
+        (first, second)
+    }
+
+    /// Waits for Cancelar to have the keyboard.
+    fn on_cancelar(&mut self) {
+        self.wait("Cancelar, with the keyboard", |window, _| {
+            window.find("button", "Cancelar").filter(|button| button.focused).map(|_| ())
+        });
+    }
+
+    /// Locks the session with `locker`; a frame without the session is what confirms it.
+    fn lock(&mut self, locker: &mut TestWindow) -> ext_session_lock_v1::ExtSessionLockV1 {
+        let lock = locker.lock_session(&mut self.koema_comp, &mut self.shell);
+        let output = self.koema_comp.outputs[0].clone();
+        crate::camera::Screen::new(&output).frame(&mut self.koema_comp.state, false);
+        lock
+    }
+
     /// Nothing a screen reader is told, or the shell's log, says `word`.
     fn never_said(&self, word: &str) {
         let screen = self.seen.screen();
@@ -316,7 +358,7 @@ fn escape_and_cancelar_give_up_and_the_next_request_is_shown() {
         Err(CANCELLED.to_owned())
     );
     s.wait_open("the window gone", false);
-    // polkitd withdrawing a request closes it too
+    // one polkitd withdraws says so, and Esc closes it
     let third = s.polkitd.begin("cookie-3", "Terceiro pedido", "", &[uid]);
     s.until_the_entry_has_the_keyboard();
     let _ = s.polkitd.cancel("cookie-3");
@@ -324,7 +366,426 @@ fn escape_and_cancelar_give_up_and_the_next_request_is_shown() {
         s.answer_of("the third withdrawn", &third),
         Err(CANCELLED.to_owned())
     );
+    s.wait("the end said", |window, _| window.says("Foi cancelado.").then_some(()));
+    s.koema_comp.type_key(1);
     s.wait_open("the window gone", false);
+}
+
+/// polkitd withdraws the request while the password is typed: the window stays, says so, and takes
+/// the rest of it, however long the person stops before typing on, the Enter that ends it too. Only
+/// Esc or Cancelar leaves it; the next request then shows at once.
+#[test]
+fn a_request_withdrawn_while_typing_keeps_the_window_until_the_person_leaves_it() {
+    let mut s = Session::start("retirado", "segredo", false);
+    let mut under = TestWindow::open(&mut s.koema_comp, &mut s.shell, "sob", "Sob a senha");
+    let uid = own_uid();
+    for leaves_by in ["escape", "cancelar"] {
+        let first = s.polkitd.begin("cookie-1", "Primeiro pedido", "", &[uid]);
+        s.until_the_entry_has_the_keyboard();
+        let tries = s.asked().len();
+        s.koema_comp.type_text("meta");
+        let second = s.polkitd.begin("cookie-2", "Segundo pedido", "", &[uid]);
+        let _ = s.polkitd.cancel("cookie-1");
+        s.answer_of("the first withdrawn", &first).unwrap_err();
+        s.wait("the end said", |window, _| window.says("Foi cancelado.").then_some(()));
+        s.koema_comp.pause(&mut s.shell, 5000);
+        s.koema_comp.type_text("de");
+        s.koema_comp.type_key(28);
+        s.koema_comp.type_key(KEY_SPACE);
+        s.koema_comp.idle(&mut s.shell);
+        assert!(s.open() && s.says("Foi cancelado.") && s.says("Primeiro pedido"), "{leaves_by}");
+        assert!(!s.says("Segundo pedido"), "{leaves_by}");
+        // a screen reader is still on a password entry, with nothing in it, and is told no letter
+        let entry = s.entry().expect("the entry");
+        assert!(entry.focused && entry.sensitive, "{leaves_by}: {entry:?}");
+        assert_eq!(s.seen.text(&entry), "", "{leaves_by}");
+        assert_eq!(answered(&second), None, "{leaves_by}");
+        let left = Instant::now();
+        if leaves_by == "escape" {
+            s.koema_comp.type_key(1);
+        } else {
+            let cancel = s.window().find("button", "Cancelar").cloned().expect("Cancelar");
+            s.seen.click(&cancel);
+        }
+        s.wait("the second request", |window, _| window.says("Segundo pedido").then_some(()));
+        assert!(left.elapsed() < Duration::from_secs(2), "at once: {:?}", left.elapsed());
+        let entry = s.until_the_entry_has_the_keyboard();
+        assert_eq!(s.seen.text(&entry), "", "nothing of the first");
+        assert_eq!(answered(&second), None, "{leaves_by}");
+        assert_eq!(s.asked().len(), tries + 1, "nothing was sent to it: {leaves_by}");
+        s.koema_comp.type_key(1);
+        s.answer_of("the second given up", &second).unwrap_err();
+        s.wait_open("the window gone", false);
+    }
+    assert!(under.sync(&mut s.koema_comp, &mut s.shell).keys.is_empty());
+    // with nothing more asked the window under it has the keyboard again
+    s.koema_comp.type_text("d");
+    assert_eq!(under.sync(&mut s.koema_comp, &mut s.shell).keys.len(), 1);
+}
+
+/// The monitors change with the cancelled window up: it is made again, still says so, and no key
+/// reaches the window underneath.
+#[test]
+fn a_cancelled_window_is_still_there_after_the_monitors_change() {
+    let mut s = Session::start("cancelada-monitor", "segredo", false);
+    let mut under = TestWindow::open(&mut s.koema_comp, &mut s.shell, "sob", "Sob a senha");
+    let reply = s.polkitd.begin("cookie-1", MESSAGE, "", &[own_uid()]);
+    s.until_the_entry_has_the_keyboard();
+    let _ = s.polkitd.cancel("cookie-1");
+    s.answer_of("withdrawn", &reply).unwrap_err();
+    s.wait("the end said", |window, _| window.says("Foi cancelado.").then_some(()));
+    let first = s.koema_comp.outputs[0].clone();
+    for change in ["one comes", "its own goes"] {
+        match change {
+            "one comes" => _ = s.koema_comp.add_monitor("2", (1920, 1080)),
+            _ => s.koema_comp.remove_monitor(&first),
+        }
+        let changed = Instant::now();
+        while changed.elapsed() < ANSWER {
+            s.koema_comp.type_text("d");
+            s.koema_comp.pause(&mut s.shell, 5);
+        }
+        s.wait_open("the window made again", true);
+        assert!(s.says("Foi cancelado."), "{change}");
+        let entry = s.until_the_entry_has_the_keyboard();
+        assert_eq!(s.seen.text(&entry), "", "{change}");
+    }
+    assert!(under.sync(&mut s.koema_comp, &mut s.shell).keys.is_empty());
+    s.koema_comp.type_key(1);
+    s.wait_open("the window gone", false);
+}
+
+/// The shell killed with the window up, asking or cancelled, while the password is typed: it does not
+/// come back, no letter reaches the window underneath, and that one has the keyboard a second after
+/// the last.
+#[test]
+fn the_shell_killed_while_typing_gives_no_letter_to_the_window_underneath() {
+    for cancelled in [false, true] {
+        let mut s = Session::start(&format!("morta-{cancelled}"), "segredo", false);
+        let mut under = TestWindow::open(&mut s.koema_comp, &mut s.shell, "sob", "Sob a senha");
+        let reply = s.polkitd.begin("cookie-1", MESSAGE, "", &[own_uid()]);
+        s.until_the_entry_has_the_keyboard();
+        if cancelled {
+            let _ = s.polkitd.cancel("cookie-1");
+            s.answer_of("withdrawn", &reply).unwrap_err();
+            s.wait("the end said", |window, _| window.says("Foi cancelado.").then_some(()));
+        }
+        s.koema_comp.type_text("se");
+        let old = s.shell.pid().unwrap();
+        kill_process(Pid::from_raw(old as i32).unwrap(), Signal::KILL).unwrap();
+        let killed = Instant::now();
+        while killed.elapsed() < Duration::from_secs(3) {
+            s.koema_comp.type_text("d");
+            s.koema_comp.pause(&mut s.shell, 100);
+        }
+        assert!(under.sync(&mut s.koema_comp, &mut s.shell).keys.is_empty(), "{cancelled}");
+        assert!(!s.open() && s.shell.pid().is_some_and(|pid| pid != old), "{cancelled}");
+        s.koema_comp.pause(&mut s.shell, 1300);
+        s.koema_comp.type_text("d");
+        assert_eq!(under.sync(&mut s.koema_comp, &mut s.shell).keys.len(), 1, "{cancelled}");
+    }
+}
+
+/// By the keyboard alone: Tab reaches Cancelar in the cancelled window, and Space or Enter presses it
+/// there; on the entry they do nothing, and Tab goes back to it.
+#[test]
+fn tab_reaches_cancelar_in_the_cancelled_window_and_space_or_enter_press_it() {
+    let mut s = Session::start("cancelada-tab", "segredo", false);
+    for (press, back) in [(KEY_SPACE, false), (28, true)] {
+        let (_first, second) = s.withdrawn_with_another_waiting();
+        s.koema_comp.type_key(press);
+        s.koema_comp.type_key(KEY_TAB);
+        s.on_cancelar();
+        if back {
+            s.koema_comp.type_key(KEY_TAB);
+            s.until_the_entry_has_the_keyboard();
+            s.koema_comp.type_key(press);
+            s.koema_comp.idle(&mut s.shell);
+            assert!(s.says("Foi cancelado."), "Enter on the entry");
+            s.koema_comp.type_key(KEY_TAB);
+            s.on_cancelar();
+        }
+        s.koema_comp.type_text("d");
+        s.koema_comp.idle(&mut s.shell);
+        assert!(s.says("Foi cancelado."), "a letter");
+        s.koema_comp.type_key(press);
+        s.wait("the second request", |window, _| window.says("Segundo pedido").then_some(()));
+        let entry = s.until_the_entry_has_the_keyboard();
+        assert_eq!((s.seen.text(&entry).as_str(), answered(&second)), ("", None));
+        s.koema_comp.type_key(1);
+        s.answer_of("the second given up", &second).unwrap_err();
+        s.wait_open("the window gone", false);
+    }
+}
+
+/// Withdrawn with the keyboard on Cancelar: it goes back to the entry, so that the Space of a password
+/// does not press it. And the Enter that ends the password sends nothing to the request that waits,
+/// which already asks for its own.
+#[test]
+fn withdrawn_with_the_focus_elsewhere_the_entry_has_it_and_its_enter_answers_nothing() {
+    let mut s = Session::start("cancelada-foco", "segredo", false);
+    let uid = own_uid();
+    let first = s.polkitd.begin("cookie-1", "Primeiro pedido", "", &[uid]);
+    s.until_the_entry_has_the_keyboard();
+    s.koema_comp.type_key(KEY_TAB);
+    s.on_cancelar();
+    let second = s.polkitd.begin("cookie-2", "Segundo pedido", "", &[uid]);
+    let _ = s.polkitd.cancel("cookie-1");
+    s.answer_of("the first withdrawn", &first).unwrap_err();
+    s.wait("the end said", |window, _| window.says("Foi cancelado.").then_some(()));
+    s.until_the_entry_has_the_keyboard();
+    let Session { runtime_dir, koema_comp, shell, .. } = &mut s;
+    let tries = runtime_dir.join("polkit-helper.tries");
+    koema_comp.run_until(shell, "the second request's helper", |_, _| {
+        (std::fs::read_to_string(&tries).unwrap_or_default().lines().count() == 2).then_some(())
+    });
+    s.koema_comp.idle(&mut s.shell);
+    s.koema_comp.type_key(KEY_ENTER);
+    s.koema_comp.idle(&mut s.shell);
+    assert_eq!((s.asked().len(), answered(&second)), (2, None));
+    s.koema_comp.type_key(1);
+    s.wait("the second request", |window, _| window.says("Segundo pedido").then_some(()));
+    s.until_the_entry_has_the_keyboard();
+    assert!(!s.says(WRONG), "no empty answer was sent to it");
+    s.koema_comp.type_key(1);
+    s.answer_of("the second given up", &second).unwrap_err();
+}
+
+/// The case a person meets: half the password typed, the monitors change, the other half typed. The
+/// window is made again with what was typed in it, and the password is accepted.
+#[test]
+fn half_typed_as_the_monitors_change_the_password_is_accepted() {
+    let mut s = Session::start("metade", "segredo", false);
+    let reply = s.polkitd.begin("cookie-1", MESSAGE, "", &[own_uid()]);
+    let mut entry = s.until_the_entry_has_the_keyboard();
+    let first = s.koema_comp.outputs[0].clone();
+    let surface = |k: &KoemaComp| {
+        let on = |output| {
+            let map = layer_map_for_output(output);
+            let layer = map.layers().find(|layer| layer.namespace() == "koema-password")?;
+            Some(layer.wl_surface().clone())
+        };
+        k.outputs.iter().find_map(on)
+    };
+    let mut typed = 0;
+    for (change, letters) in [("none", "se"), ("one comes", "gr"), ("its own goes", "edo")] {
+        let before = surface(&s.koema_comp).expect("the window");
+        match change {
+            "none" => {}
+            "one comes" => _ = s.koema_comp.add_monitor("2", (1920, 1080)),
+            _ => s.koema_comp.remove_monitor(&first),
+        }
+        if change != "none" {
+            let Session { koema_comp, shell, .. } = &mut s;
+            koema_comp.run_until(shell, "the window made again, with the keyboard", |k, _| {
+                let now = surface(k).filter(|now| *now != before)?;
+                let focus = k.state.seat.get_keyboard().unwrap().current_focus();
+                (focus == Some(KeyboardFocusTarget::Surface(now))).then_some(())
+            });
+            entry = s.until_the_entry_has_the_keyboard();
+            assert_eq!(s.seen.text(&entry).chars().count(), typed, "{change}: what was typed is kept");
+        }
+        s.koema_comp.type_text(letters);
+        typed += letters.len();
+        s.wait("the letters, hidden", |_, seen| {
+            (seen.text(&entry).chars().count() == typed).then_some(())
+        });
+    }
+    s.koema_comp.type_key(28);
+    assert_eq!(s.answer_of("polkitd's answer", &reply), Ok(()));
+    assert_eq!(s.asked().len(), 1, "accepted at the first try");
+    s.wait_open("the window gone", false);
+}
+
+/// Enter held down as polkitd withdraws the request: neither the held key nor its release does
+/// anything, there or in the window underneath; Cancelar then leaves for the next request at once.
+#[test]
+fn enter_held_as_the_request_is_withdrawn_answers_nothing_and_cancelar_leaves() {
+    let mut s = Session::start("segurado", "segredo", false);
+    let mut under = TestWindow::open(&mut s.koema_comp, &mut s.shell, "sob", "Sob a senha");
+    let uid = own_uid();
+    let first = s.polkitd.begin("cookie-1", "Primeiro pedido", "", &[uid]);
+    s.until_the_entry_has_the_keyboard();
+    let second = s.polkitd.begin("cookie-2", "Segundo pedido", "", &[uid]);
+    let _ = s.polkitd.cancel("cookie-1");
+    s.answer_of("the first withdrawn", &first).unwrap_err();
+    s.wait("the end said", |window, _| window.says("Foi cancelado.").then_some(()));
+    let enter = Keycode::new(28 + 8);
+    let time = s.koema_comp.time();
+    s.koema_comp.state.key(enter, KeyState::Pressed, time);
+    s.koema_comp.idle(&mut s.shell);
+    assert!(s.open() && s.says("Foi cancelado."));
+    let cancel = s.window().find("button", "Cancelar").cloned().expect("Cancelar");
+    assert!(cancel.sensitive);
+    let clicked = Instant::now();
+    s.seen.click(&cancel);
+    s.wait("the second request", |window, _| window.says("Segundo pedido").then_some(()));
+    assert!(clicked.elapsed() < Duration::from_secs(3), "at once, not after the pause");
+    s.until_the_entry_has_the_keyboard();
+    let time = s.koema_comp.time();
+    s.koema_comp.state.key(enter, KeyState::Released, time);
+    s.koema_comp.idle(&mut s.shell);
+    assert_eq!(answered(&second), None);
+    assert_eq!(s.asked().len(), 2, "one try started for each, none by Enter");
+    s.koema_comp.type_key(1);
+    s.answer_of("the second given up", &second).unwrap_err();
+    s.wait_open("the window gone", false);
+    let heard = &under.sync(&mut s.koema_comp, &mut s.shell).keys;
+    assert!(heard.is_empty(), "{heard:?}");
+}
+
+/// The password sent and the request withdrawn at the same moment: polkitd has one answer, whichever
+/// came first, and the window does not stay for a request that was answered.
+#[test]
+fn sent_as_the_request_is_withdrawn_it_has_one_answer() {
+    let mut s = Session::start("empate", "segredo", false);
+    for (n, sent_first) in [true, false, true, false].into_iter().enumerate() {
+        let cookie = format!("cookie-{n}");
+        let reply = s.polkitd.begin(&cookie, MESSAGE, "", &[own_uid()]);
+        let entry = s.until_the_entry_has_the_keyboard();
+        s.koema_comp.type_text("segredo");
+        s.wait("seven letters typed", |_, seen| {
+            (seen.text(&entry).chars().count() == 7).then_some(())
+        });
+        if sent_first {
+            s.koema_comp.type_key(28);
+            s.koema_comp.turn(&mut s.shell);
+        }
+        let _ = s.polkitd.cancel(&cookie);
+        if !sent_first {
+            s.koema_comp.type_key(28);
+        }
+        let answer = s.answer_of("one answer", &reply);
+        s.koema_comp.idle(&mut s.shell);
+        match answer {
+            Ok(()) => assert!(!s.says("Foi cancelado."), "{n}: it was answered"),
+            Err(error) => {
+                assert_eq!(error, CANCELLED, "{n}");
+                s.wait("the end said", |window, _| window.says("Foi cancelado.").then_some(()));
+                s.koema_comp.type_key(1);
+            }
+        }
+        s.wait_open("the window gone", false);
+    }
+}
+
+/// The session locked with the cancelled window up: the lock covers it, what is typed there is the
+/// lock's, and the window is still there at the unlock, with the next request behind it.
+#[test]
+fn locked_with_the_cancelled_window_up_it_is_there_at_the_unlock() {
+    let mut s = Session::start("trancado", "segredo", false);
+    let mut locker = TestWindow::open(&mut s.koema_comp, &mut s.shell, "sob", "Sob a senha");
+    let (first, second) = s.withdrawn_with_another_waiting();
+    let lock = s.lock(&mut locker);
+    s.koema_comp.type_text("meta");
+    s.koema_comp.type_key(1);
+    s.koema_comp.pause(&mut s.shell, 4000);
+    locker.unlock_session(lock, &mut s.koema_comp, &mut s.shell);
+    s.until_the_entry_has_the_keyboard();
+    assert!(s.says("Foi cancelado.") && !s.says("Segundo pedido"), "the Esc was the lock's");
+    s.koema_comp.type_key(1);
+    s.wait("the second request", |window, _| window.says("Segundo pedido").then_some(()));
+    let entry = s.until_the_entry_has_the_keyboard();
+    assert_eq!(s.seen.text(&entry), "");
+    assert_eq!((answered(&first).is_some(), answered(&second)), (true, None));
+    assert!(locker.sync(&mut s.koema_comp, &mut s.shell).keys.is_empty());
+}
+
+/// The session locked as the person leaves the cancelled window: it goes behind the lock, though the
+/// next request's window cannot have the keyboard there, and that one has it at the unlock.
+#[test]
+fn locked_as_the_next_request_shows_only_that_one_is_there_at_the_unlock() {
+    let mut s = Session::start("trancado-troca", "segredo", false);
+    let mut locker = TestWindow::open(&mut s.koema_comp, &mut s.shell, "sob", "Sob a senha");
+    let (_first, second) = s.withdrawn_with_another_waiting();
+    s.koema_comp.type_key(1);
+    let lock = s.lock(&mut locker);
+    s.koema_comp.type_text("meta");
+    let Session { koema_comp, shell, seen, .. } = &mut s;
+    koema_comp.run_until(shell, "the second request, the old window gone", |k, _| {
+        let layers = k.layers();
+        let windows = layers.iter().flatten().filter(|layer| *layer == "koema-password").count();
+        (windows == 1 && seen.screen().window(TITLE).says("Segundo pedido")).then_some(())
+    });
+    locker.unlock_session(lock, &mut s.koema_comp, &mut s.shell);
+    let entry = s.until_the_entry_has_the_keyboard();
+    assert_eq!(s.seen.text(&entry), "", "nothing typed at the lock");
+    assert_eq!(answered(&second), None);
+    s.koema_comp.type_key(1);
+    s.answer_of("the second given up", &second).unwrap_err();
+    s.wait_open("the window gone", false);
+    let heard = &locker.sync(&mut s.koema_comp, &mut s.shell).keys;
+    assert!(heard.is_empty(), "{heard:?}");
+}
+
+/// The monitor it is on unplugged: it is on the other one, whole, with the keyboard, and the
+/// request goes on.
+#[test]
+fn its_monitor_unplugged_the_window_is_on_the_other_one() {
+    let mut s = Session::start("monitor", "segredo", false);
+    s.koema_comp.add_monitor("2", (1920, 1080));
+    s.koema_comp.idle(&mut s.shell);
+    let reply = s.polkitd.begin("cookie-1", MESSAGE, "", &[own_uid()]);
+    s.until_the_entry_has_the_keyboard();
+    let first = s.koema_comp.outputs[0].clone();
+    s.koema_comp.remove_monitor(&first);
+    s.koema_comp.idle(&mut s.shell);
+    s.wait_open("the window on the other monitor", true);
+    s.until_the_entry_has_the_keyboard();
+    let place = s.geometry().map(|geometry| (geometry.size.w, geometry.size.h));
+    assert_eq!(place, Some((1920, 1080)));
+    s.koema_comp.type_text("segredo");
+    s.koema_comp.type_key(28);
+    assert_eq!(s.answer_of("polkitd's answer", &reply), Ok(()));
+    s.wait_open("the window gone", false);
+}
+
+/// Monitors come and go while the password is typed, with nothing waited for: every key goes to the
+/// window or to nobody, never to the one underneath, though the window is made again each time.
+#[test]
+fn monitors_coming_and_going_while_typing_give_no_key_to_the_window_underneath() {
+    let mut s = Session::start("monitores", "segredo", false);
+    let mut under = TestWindow::open(&mut s.koema_comp, &mut s.shell, "sob", "Sob a senha");
+    let reply = s.polkitd.begin("cookie-1", MESSAGE, "", &[own_uid()]);
+    s.until_the_entry_has_the_keyboard();
+    let first = s.koema_comp.outputs[0].clone();
+    for change in ["one comes", "it goes", "one comes again", "its own goes"] {
+        let gone = s.koema_comp.outputs.last().unwrap().clone();
+        match change {
+            "it goes" => s.koema_comp.remove_monitor(&gone),
+            "its own goes" => s.koema_comp.remove_monitor(&first),
+            _ => _ = s.koema_comp.add_monitor("2", (1920, 1080)),
+        }
+        let changed = Instant::now();
+        let mut away = None;
+        let mut turn = 0;
+        while changed.elapsed() < ANSWER {
+            s.koema_comp.turn(&mut s.shell);
+            let focus = s.koema_comp.state.seat.get_keyboard().unwrap().current_focus();
+            match (matches!(focus, Some(KeyboardFocusTarget::Surface(_))), away) {
+                (false, None) => away = Some(Instant::now()),
+                (true, Some(since)) => {
+                    eprintln!("{change}: away from the window for {:?}", since.elapsed());
+                    away = None;
+                }
+                _ => {}
+            }
+            assert!(
+                !matches!(focus, Some(KeyboardFocusTarget::Window(_))),
+                "{change}: the window underneath has the keyboard, after {:?}",
+                changed.elapsed()
+            );
+            turn += 1;
+            if turn % 4 == 0 {
+                s.koema_comp.type_text("d");
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        s.until_the_entry_has_the_keyboard();
+        assert_eq!(answered(&reply), None, "{change}: still asked");
+    }
+    let heard = &under.sync(&mut s.koema_comp, &mut s.shell).keys;
+    assert!(heard.is_empty(), "{heard:?}");
 }
 
 #[test]
@@ -420,6 +881,88 @@ fn in_window_mode_the_shell_is_no_agent_and_shows_no_window() {
     s.koema_comp.idle(&mut s.shell);
     assert_eq!(s.polkitd.attempts(), 0, "no registration with polkitd");
     assert!(!s.polkitd.registered() && !s.open());
+}
+
+/// The sentence of another request waiting is there only while one is.
+#[test]
+fn the_cancelled_window_says_that_another_request_waits_while_it_does() {
+    let mut s = Session::start("outro-espera", "segredo", false);
+    let uid = own_uid();
+    let first = s.polkitd.begin("cookie-1", "Primeiro pedido", "", &[uid]);
+    s.until_the_entry_has_the_keyboard();
+    let _ = s.polkitd.cancel("cookie-1");
+    s.answer_of("the first withdrawn", &first).unwrap_err();
+    s.wait("the end said", |window, _| window.says("Foi cancelado.").then_some(()));
+    assert!(!s.says(ANOTHER), "nobody waits: {}", s.window().dump());
+    let second = s.polkitd.begin("cookie-2", "Segundo pedido", "", &[uid]);
+    s.wait("another waits", |window, _| window.says(ANOTHER).then_some(()));
+    assert!(s.says("Foi cancelado."));
+    let _ = s.polkitd.cancel("cookie-2");
+    s.answer_of("the second withdrawn", &second).unwrap_err();
+    s.wait("nobody waits any more", |window, _| {
+        (window.says("Foi cancelado.") && !window.says(ANOTHER)).then_some(())
+    });
+    s.koema_comp.type_key(1);
+    s.wait_open("the window gone, and none for the second", false);
+}
+
+/// The entry of a cancelled window activated all the same (`emit_activate`, as no key reaches it):
+/// it does not answer the request that waits.
+#[test]
+fn the_cancelled_entry_activated_answers_nothing() {
+    let runtime_dir = runtime_dir("ativada");
+    std::fs::write(runtime_dir.join("cancelled-answers"), "").unwrap();
+    let mut s = Session::start_in(runtime_dir, "ativada", "segredo", false);
+    let (_, second) = s.withdrawn_with_another_waiting();
+    s.koema_comp.pause(&mut s.shell, 1000);
+    assert_eq!(s.asked().len(), 2, "each asked once: nothing was answered to the second");
+    assert_eq!(answered(&second), None);
+    s.koema_comp.type_key(1);
+    s.wait("the second request", |window, _| window.says("Segundo pedido").then_some(()));
+    s.until_the_entry_has_the_keyboard();
+    assert!(!s.says(WRONG), "{}", s.window().dump());
+}
+
+/// Pictures of the cancelled window while another request waits, in both Temas and the three
+/// languages.
+#[test]
+#[ignore]
+fn pictures_of_the_cancelled_window_with_another_waiting() {
+    let Some(mut camera) = Camera::new() else { return };
+    let mo = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("password-window-mo");
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/po.sh");
+    assert!(std::process::Command::new(script).arg("mo").arg(&mo).status().unwrap().success());
+    for (language, message) in [
+        ("pt", MESSAGE),
+        ("en", "Authentication is needed to run the program as the administrator"),
+        ("es", "Se necesita autenticación para ejecutar el programa como administrador"),
+    ] {
+        let name = format!("fotos-outro-espera-{language}");
+        let runtime_dir = runtime_dir(&name);
+        if language != "pt" {
+            std::fs::write(runtime_dir.join("language"), format!("{language}\n{}\n", mo.display())).unwrap();
+        }
+        let mut s = Session::start_in(runtime_dir, &name, "segredo", false);
+        let config = s.runtime_dir.join("config/koema");
+        for (tema, name) in [("escuro", "Koema Escuro"), ("claro", "Koema Claro")] {
+            std::fs::write(config.join("shell.toml"), format!("theme = \"{name}\"\n")).unwrap();
+            s.koema_comp.state.load_config(&config);
+            let uid = own_uid();
+            let first = s.polkitd.begin("cookie-1", message, "", &[uid]);
+            s.wait_open("the window", true);
+            let second = s.polkitd.begin("cookie-2", message, "", &[uid]);
+            let _ = s.polkitd.cancel("cookie-1");
+            s.answer_of("the first withdrawn", &first).unwrap_err();
+            // its texts are not in the language of the other tests: time to draw them
+            s.koema_comp.pause(&mut s.shell, 1500);
+            s.shoot(&mut camera, &format!("outro-pedido-espera-{language}-{tema}"));
+            s.koema_comp.type_key(1);
+            s.koema_comp.pause(&mut s.shell, 1500);
+            s.koema_comp.type_key(1);
+            s.answer_of("the second given up", &second).unwrap_err();
+            s.wait_open("the window gone", false);
+        }
+    }
 }
 
 /// Pictures of the window, in both Temas: one user, the failure text, two administrators.

@@ -1,9 +1,12 @@
 // Portions derived from Smithay's smallvil example (MIT, Copyright (c) 2017 Victor Berger and Victoria Brekenfeld); see LICENSES/MIT-smithay.txt
 
+#[macro_use]
+mod out;
+
 use std::{
     collections::HashMap,
     ffi::{OsStr, OsString},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -236,6 +239,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::var_os("WAYLAND_DISPLAY").as_deref(),
         std::env::var_os("DISPLAY").as_deref(),
     );
+    // Before anything is said: the session's output is the VT, which nobody reads, and which is
+    // hung up when the login service stops, so what was said there would be lost.
+    if mode == RunMode::RealSession {
+        koema_comp::journal::attach(
+            std::path::Path::new(koema_comp::journal::JOURNAL_STREAM_SOCKET),
+            "koema-comp",
+            &[1, 2],
+        );
+    }
 
     let mut event_loop: EventLoop<State> = EventLoop::try_new()?;
     // `timeout` and `pkill` end Koema Comp as the quit shortcut does, putting back what it changed.
@@ -383,23 +395,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if real_session {
         // what a Koema Comp that died left of a recording is finished off the loop
         let program = state.recording.program.clone();
-        std::thread::spawn(move || koema_comp::recording::recover_leftovers(&program));
+        let (tell, videos) = smithay::reexports::calloop::channel::channel();
+        event_loop.handle().insert_source(videos, |event, _, state| {
+            if let smithay::reexports::calloop::channel::Event::Msg(path) = event {
+                state.recording_recovered(path);
+            }
+        })?;
+        std::thread::spawn(move || {
+            koema_comp::recording::recover_at_start(&program, |path| {
+                // the loop is gone: nobody to tell
+                let _ = tell.send(path);
+            })
+        });
     }
     // a TTY session shares the user's D-Bus and systemd with a graphical session that may be
     // running: what Koema Comp changes there is put back however `main` ends, a panic included
-    let _restore = real_session
-        .then(activation_environment)
-        .flatten()
-        .map(RestoreActivationEnvironment);
+    let before = real_session.then(activation_environment).flatten();
+    if real_session
+        && let Some(socket) = ssh_agent(
+            std::env::var(SSH_AGENT).ok(),
+            before.as_deref().unwrap_or_default(),
+            std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+        )
+    {
+        // runs on the main thread, as the WAYLAND_DISPLAY one does
+        unsafe { std::env::set_var(SSH_AGENT, socket) };
+    }
+    let _restore = before.map(RestoreActivationEnvironment);
     // declared after `_restore`: the target is stopped first, then the environment put back
     let mut _session_target = None;
     if real_session {
-        // on the installed system the session's output is the VT, which nobody reads
-        koema_comp::journal::attach(
-            std::path::Path::new(koema_comp::journal::JOURNAL_STREAM_SOCKET),
-            "koema-comp",
-            &[1, 2],
-        );
         export_session_environment();
         // the apps of ~/.config/autostart and the user units of graphical-session.target start
         // from here; the guard ends them at quit
@@ -407,8 +432,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // the lock screen, the idle times and logind: only where Koema Comp owns the screen, the
         // lock and the suspend
         let pam_files = koema_comp::locker::PAM_FILES.map(std::path::Path::new);
-        let locker = koema_comp::locker::locker_of_the_session(&pam_files);
-        if locker.is_none() {
+        let find = move || koema_comp::locker::locker_of_the_session(&pam_files);
+        if !state.set_locker_finder(find) {
             eprintln!(
                 "{}",
                 gettext(
@@ -418,9 +443,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
             );
         }
-        state.set_locker(locker);
         state.start_logind(None);
         state.start_screensaver(None);
+        state.start_lock_notice(None);
+        state.start_reader_keys(None);
         event_loop
             .handle()
             .insert_source(Timer::immediate(), |_, _, state| {
@@ -547,9 +573,13 @@ fn stop_session_target(systemctl: &mut dyn FnMut(&[&str]) -> Option<bool>) {
 
 fn init_logging() {
     if let Ok(env_filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
-        tracing_subscriber::fmt().with_env_filter(env_filter).init();
+        tracing_subscriber::fmt()
+            .log_internal_errors(false)
+            .with_env_filter(env_filter)
+            .init();
     } else {
-        tracing_subscriber::fmt().init();
+        // not reported with std's `eprintln!`, which panics when that output is dead too
+        tracing_subscriber::fmt().log_internal_errors(false).init();
     }
 }
 
@@ -561,14 +591,18 @@ const SESSION_ENVIRONMENT: &[(&str, &str)] =
 /// The plugin comes with Qt itself and reads the settings portal, as GTK apps do. A value the user set stays.
 const QT_THEME: (&str, &str) = ("QT_QPA_PLATFORMTHEME", "xdgdesktopportal");
 
+/// Where `ssh` finds the ssh-agent that keeps its keys.
+const SSH_AGENT: &str = "SSH_AUTH_SOCK";
+
 /// What the real session hands to the activation environments.
-const EXPORTED: [&str; 6] = [
+const EXPORTED: [&str; 7] = [
     "WAYLAND_DISPLAY",
     "DISPLAY",
     "XDG_SESSION_TYPE",
     "XDG_CURRENT_DESKTOP",
     QT_THEME.0,
     "KOEMA_COMP_SOCKET",
+    SSH_AGENT,
 ];
 
 /// A variable of the activation environments, `None` when it has no value.
@@ -600,19 +634,47 @@ fn activation_environment() -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// The value of `name` in `environment`, as [`activation_environment`] gives it.
+fn value_in(environment: &str, name: &str) -> Option<String> {
+    let value = environment
+        .lines()
+        .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))?;
+    // systemd prints one with spaces or quotes as `$'…'`
+    let quoted = value.strip_prefix("$'").and_then(|value| value.strip_suffix('\''));
+    let Some(quoted) = quoted else {
+        return Some(value.to_owned());
+    };
+    // shortcut: a control character (`\n`, `\033`) comes back as its letters; read them if a
+    // variable ever has one
+    let mut chars = quoted.chars();
+    let next = || match chars.next()? {
+        '\\' => chars.next(),
+        char => Some(char),
+    };
+    Some(std::iter::from_fn(next).collect())
+}
+
+/// The ssh agent of the session's programs: the one the user chose, in the login's environment
+/// (`own`) or in the user systemd's (`before`, where `environment.d` goes); or else the
+/// keyring's, which asks for the password of a key in the Koema's window, if it is listening.
+fn ssh_agent(own: Option<String>, before: &str, runtime_dir: Option<PathBuf>) -> Option<String> {
+    let keyring = runtime_dir.map(|dir| dir.join("gcr/ssh"));
+    // ours is nobody's choice: a session that crashed leaves it in the user's systemd
+    let mut chosen = (own.into_iter().chain(value_in(before, SSH_AGENT)))
+        .filter(|socket| !socket.is_empty() && keyring.as_deref() != Some(Path::new(socket)));
+    chosen.next().or_else(|| {
+        // shortcut: a stopped socket leaves its file, and `ssh` then finds nobody there; asking it
+        // would start the service at every login
+        keyring.filter(|socket| socket.exists())?.to_str().map(String::from)
+    })
+}
+
 /// What the activation environments go back to at quit: each variable Koema Comp exported with the
 /// value it had in `before` (see [`activation_environment`]), or none when it had none there.
 fn restored_environment(before: &str) -> Vec<Variable> {
     EXPORTED
         .iter()
-        .map(|&name| {
-            // shortcut: a value systemd quotes (`$'…'`, for spaces or quotes) comes back as printed;
-            // unquote it if one of these variables ever needs such a value
-            let value = before
-                .lines()
-                .find_map(|line| line.strip_prefix(name)?.strip_prefix('='));
-            (name, value.map(String::from))
-        })
+        .map(|&name| (name, value_in(before, name)))
         .collect()
 }
 
@@ -681,6 +743,56 @@ fn exit_code(client: &mut std::process::Child) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both outputs dead (a hung-up terminal, no journal): nothing said may bring Koema Comp down.
+    /// The test runs itself again, and that one puts both on a terminal whose other end is closed.
+    #[test]
+    fn a_print_that_fails_brings_nothing_down() {
+        use std::{io::Write as _, os::fd::AsRawFd as _};
+        if let Some(mark) = std::env::var_os("KOEMA_TEST_DEAD_OUTPUT") {
+            let (mut master, mut slave) = (0, 0);
+            // SAFETY: a plain pty; the master is closed at once, and the slave is put over 1 and 2
+            unsafe {
+                let null = std::ptr::null_mut();
+                assert_eq!(
+                    libc::openpty(&mut master, &mut slave, null, null.cast(), null.cast()),
+                    0
+                );
+                libc::close(master);
+                libc::dup2(slave, std::io::stdout().as_raw_fd());
+                libc::dup2(slave, std::io::stderr().as_raw_fd());
+            }
+            assert!(
+                std::io::stderr().write_all(b"x").is_err(),
+                "the terminal is not dead"
+            );
+            init_logging();
+            tracing::error!("a line of the log");
+            println!("a line");
+            println!();
+            eprintln!("an error: {}", 5);
+            // the message of a panic itself: std drops it when it cannot be written
+            assert!(std::panic::catch_unwind(|| panic!("said to nobody")).is_err());
+            std::fs::write(mark, "alive").unwrap();
+            // the test program's own report would fail to be written
+            std::process::exit(0);
+        }
+        let mark = std::env::temp_dir().join(format!("koema-comp-dead-output-{}", std::process::id()));
+        let _ = std::fs::remove_file(&mark);
+        let said = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::a_print_that_fails_brings_nothing_down",
+                "--nocapture",
+            ])
+            .env("KOEMA_TEST_DEAD_OUTPUT", &mark)
+            .env_remove("RUST_LOG")
+            .output()
+            .unwrap();
+        let alive = std::fs::read_to_string(&mark);
+        let _ = std::fs::remove_file(&mark);
+        assert!(said.status.success() && alive.is_ok(), "{}", said.status);
+    }
 
     fn parse(args: &[&str]) -> Result<Options, String> {
         parse_args(args.iter().map(OsString::from))
@@ -808,9 +920,35 @@ mod tests {
                     "KOEMA_COMP_SOCKET",
                     Some("/run/user/1000/koema-comp.wayland-1.7.sock".into())
                 ),
+                ("SSH_AUTH_SOCK", None),
             ]
         );
         assert!(restored_environment("").iter().all(|(_, value)| value.is_none()));
+    }
+
+    #[test]
+    fn the_keyrings_ssh_agent_is_the_sessions_unless_the_user_chose_another() {
+        let runtime_dir = std::env::temp_dir().join(format!("koema-ssh-{}", std::process::id()));
+        std::fs::create_dir_all(runtime_dir.join("gcr")).unwrap();
+        let picked = |own: Option<&str>, before| ssh_agent(own.map(String::from), before, Some(runtime_dir.clone()));
+        assert_eq!(picked(None, ""), None, "nobody listens there");
+
+        let keyring = runtime_dir.join("gcr/ssh");
+        let left = format!("SSH_AUTH_SOCK={}\n", keyring.display());
+        assert_eq!(picked(None, &left), None, "left by a session that crashed");
+        std::fs::write(&keyring, "").unwrap();
+        let keyring = keyring.to_str().map(String::from);
+        let chosen = "SSH_AUTH_SOCK=/run/user/1000/ssh-agent.socket\n";
+        assert_eq!(picked(None, ""), keyring);
+        assert_eq!(picked(Some(""), "SSH_AUTH_SOCK=\n"), keyring, "empty is none");
+        assert_eq!(picked(None, chosen).unwrap(), "/run/user/1000/ssh-agent.socket");
+        assert_eq!(picked(Some("/tmp/own"), chosen).unwrap(), "/tmp/own", "the login's comes first");
+        let ours = keyring.as_deref();
+        assert_eq!(picked(ours, chosen).unwrap(), "/run/user/1000/ssh-agent.socket", "ours is no choice");
+        let quoted = r"SSH_AUTH_SOCK=$'/tmp/Ana\'s keys/a\\b'";
+        assert_eq!(picked(None, quoted).unwrap(), r"/tmp/Ana's keys/a\b");
+        assert_eq!(ssh_agent(None, "", None), None);
+        std::fs::remove_dir_all(&runtime_dir).unwrap();
     }
 
     #[test]

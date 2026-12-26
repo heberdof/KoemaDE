@@ -264,6 +264,19 @@ impl PointerGrab<State> for ResizeSurfaceGrab {
     fn unset(&mut self, _data: &mut State) {}
 }
 
+/// `window` is no window any more, though its surface lives: a resize of it by the pointer ends
+/// here and asks its app for nothing, and its surface forgets the last one. Another window's goes on.
+pub(crate) fn end_resize_of(state: &mut State, window: &WindowElement) {
+    let pointer = state.seat.get_pointer().unwrap();
+    let its = |grab: &ResizeSurfaceGrab| grab.window == *window;
+    if pointer.with_grab(|_, grab| grab.downcast_ref().is_some_and(its)) == Some(true) {
+        state.end_grab();
+    }
+    if let Some(toplevel) = window.toplevel() {
+        ResizeSurfaceState::with(toplevel.wl_surface(), |state| *state = ResizeSurfaceState::Idle);
+    }
+}
+
 /// State of the resize operation.
 ///
 /// It is stored inside of WlSurface,

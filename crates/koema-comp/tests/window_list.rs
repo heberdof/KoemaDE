@@ -3,9 +3,13 @@
 
 mod common;
 
+use koema_comp::window::WindowElement;
 use smithay::input::keyboard::Keycode;
-use wayland_client::protocol::wl_seat::WlSeat;
-use wayland_protocols::xdg::shell::client::xdg_toplevel;
+use wayland_client::protocol::{wl_compositor, wl_seat::WlSeat, wl_surface::WlSurface};
+use wayland_protocols::xdg::{
+    dialog::v1::client::xdg_wm_dialog_v1::XdgWmDialogV1,
+    shell::client::{xdg_toplevel, xdg_wm_base::XdgWmBase},
+};
 use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
 
 use common::{foreign_toplevel::State, x11::XHeadless, *};
@@ -233,6 +237,263 @@ fn closing_maximising_and_minimising_from_the_list_work_and_can_be_undone() {
     assert!(app.client.events.close_requested);
 }
 
+/// A window of the app of `parent`, 200x100, titled "Pergunta": its child, `modal` or not.
+struct Child {
+    toplevel: xdg_toplevel::XdgToplevel,
+    surface: WlSurface,
+    window: WindowElement,
+}
+
+fn open_child(koema_comp: &mut Headless, parent: &mut App, modal: bool) -> Child {
+    let c = &parent.client;
+    let compositor: wl_compositor::WlCompositor = c.bind(6);
+    let wm_base: XdgWmBase = c.bind(6);
+    let surface = compositor.create_surface(&c.qh, ());
+    let xdg_surface = wm_base.get_xdg_surface(&surface, &c.qh, ());
+    let toplevel = xdg_surface.get_toplevel(&c.qh, ());
+    toplevel.set_title("Pergunta".into());
+    toplevel.set_parent(Some(&parent.toplevel));
+    if modal {
+        let manager: XdgWmDialogV1 = c.bind(1);
+        manager.get_xdg_dialog(&toplevel, &c.qh, ()).set_modal();
+    }
+    let before = koema_comp.stacking();
+    surface.commit();
+    koema_comp.roundtrip(&mut parent.client);
+    let window = koema_comp
+        .stacking()
+        .into_iter()
+        .find(|w| !before.contains(w))
+        .unwrap();
+    xdg_surface.ack_configure(*parent.client.events.xdg_configures.last().unwrap());
+    let buffer = parent.client.shm_buffer(&parent.shm, 200, 100);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    koema_comp.roundtrip(&mut parent.client);
+    Child {
+        toplevel,
+        surface,
+        window,
+    }
+}
+
+#[test]
+fn a_child_is_told_with_its_parent_until_the_parent_closes() {
+    let mut koema_comp = Headless::new();
+    let mut early = koema_comp.connect_toplevel_list();
+    let mut app = open_titled(&mut koema_comp, "Notas", "a");
+    let child = open_child(&mut koema_comp, &mut app, false);
+    // and to a list bound later
+    let mut late = koema_comp.connect_toplevel_list();
+    for list in [&mut early, &mut late] {
+        koema_comp.roundtrip(list);
+        assert_eq!(list.toplevel("Notas").parent, None);
+        let parent = list.toplevel("Notas").handle.clone();
+        assert_eq!(list.toplevel("Pergunta").parent, Some(parent));
+    }
+    // a list of the version before the event goes on as it was
+    let mut old = koema_comp.connect_shell();
+    let _: ZwlrForeignToplevelManagerV1 = old.bind(2);
+    koema_comp.roundtrip(&mut old);
+    assert_eq!(old.listed_titles(), ["Notas", "Pergunta"]);
+    assert_eq!(old.toplevel("Pergunta").parent, None);
+
+    child.toplevel.set_parent(None);
+    koema_comp.roundtrip(&mut app.client);
+    koema_comp.roundtrip(&mut early);
+    assert_eq!(early.toplevel("Pergunta").parent, None);
+    child.toplevel.set_parent(Some(&app.toplevel));
+    koema_comp.roundtrip(&mut app.client);
+    koema_comp.roundtrip(&mut early);
+    assert!(early.toplevel("Pergunta").parent.is_some());
+    app.toplevel.destroy();
+    app.xdg_surface.destroy();
+    app.surface.destroy();
+    koema_comp.roundtrip(&mut app.client);
+    koema_comp.roundtrip(&mut early);
+    assert_eq!(early.listed_titles(), ["Pergunta"]);
+    assert_eq!(early.toplevel("Pergunta").parent, None);
+}
+
+/// The user at a window of another program, over that of `app`, which has the child `modal` or not, and
+/// the Barra de Tarefas with its list.
+struct Closing {
+    koema_comp: Headless,
+    list: TestClient,
+    app: App,
+    child: Child,
+    other: App,
+}
+
+impl Closing {
+    fn new(modal: bool) -> Self {
+        let mut koema_comp = Headless::new();
+        let mut list = koema_comp.connect_toplevel_list();
+        open_bar(&mut koema_comp, &mut list);
+        let mut app = open_titled(&mut koema_comp, "Notas", "a");
+        koema_comp.place(&app, 50, 50);
+        let child = open_child(&mut koema_comp, &mut app, modal);
+        let mut other = open_titled(&mut koema_comp, "Outro", "b");
+        koema_comp.place(&other, 60, 60);
+        koema_comp.sync(&mut [&mut app, &mut other]);
+        assert!(has_focus(&other));
+        Self {
+            koema_comp,
+            list,
+            app,
+            child,
+            other,
+        }
+    }
+
+    /// Clicks the bar, as to choose an item of the menu of an icon.
+    fn click_the_bar(&mut self) {
+        self.koema_comp.click(300.0, f64::from(OUTPUT_SIZE.1) - 10.0);
+        self.koema_comp.roundtrip(&mut self.list);
+    }
+
+    fn close(&mut self) {
+        self.koema_comp.roundtrip(&mut self.list);
+        self.list.toplevel("Notas").handle.close();
+        self.koema_comp.roundtrip(&mut self.list);
+        self.koema_comp.sync(&mut [&mut self.app, &mut self.other]);
+        assert!(self.app.client.events.close_requested, "asked all the same");
+    }
+
+    /// The child only asks for attention: the keyboard and the front are still the other program's.
+    fn only_asks_for_attention(&mut self) {
+        assert!(has_focus(&self.other));
+        let other = self.koema_comp.window(&self.other);
+        assert_eq!(self.koema_comp.stacking().last(), Some(&other));
+        assert!(self.child.window.asks_attention());
+    }
+}
+
+#[test]
+fn a_window_asked_to_close_at_a_click_brings_its_modal_child_to_the_front_with_the_keyboard() {
+    let mut closing = Closing::new(true);
+    closing.click_the_bar();
+    closing.close();
+    let child = &closing.child;
+    assert_eq!(closing.koema_comp.stacking().last(), Some(&child.window));
+    assert_eq!(
+        closing.app.client.events.keyboard_focus.as_ref(),
+        Some(&child.surface)
+    );
+    assert!(!child.window.asks_attention());
+}
+
+#[test]
+fn the_modal_child_comes_back_from_minimised_and_its_parent_stays_so() {
+    let mut closing = Closing::new(true);
+    let parent = closing.koema_comp.window(&closing.app);
+    closing.koema_comp.state.minimize_window(&closing.child.window);
+    closing.koema_comp.state.minimize_window(&parent);
+    closing.click_the_bar();
+    closing.close();
+    let child = &closing.child;
+    assert_eq!(closing.koema_comp.stacking().last(), Some(&child.window));
+    assert_eq!(
+        closing.app.client.events.keyboard_focus.as_ref(),
+        Some(&child.surface)
+    );
+    assert!(closing.koema_comp.state.is_minimized(&parent));
+}
+
+#[test]
+fn of_two_modal_children_the_one_in_front_comes_or_the_one_in_sight() {
+    for minimised in [false, true] {
+        let mut closing = Closing::new(true);
+        let front = open_child(&mut closing.koema_comp, &mut closing.app, true);
+        if minimised {
+            closing.koema_comp.state.minimize_window(&front.window);
+        }
+        // back at the other program, on the corner nothing of the app covers
+        closing.koema_comp.click(440.0, 340.0);
+        closing
+            .koema_comp
+            .sync(&mut [&mut closing.app, &mut closing.other]);
+        assert!(has_focus(&closing.other));
+        closing.click_the_bar();
+        closing.close();
+        let comes = if minimised { &closing.child } else { &front };
+        assert_eq!(
+            closing.koema_comp.stacking().last(),
+            Some(&comes.window),
+            "{minimised}"
+        );
+        let keyboard = closing.app.client.events.keyboard_focus.as_ref();
+        assert_eq!(keyboard, Some(&comes.surface), "{minimised}");
+    }
+}
+
+#[test]
+fn the_modal_child_on_another_monitor_than_its_minimised_parent_gets_the_keyboard_there() {
+    let mut closing = Closing::new(true);
+    closing.koema_comp.add_output(OUTPUT_SIZE);
+    let parent = closing.koema_comp.window(&closing.app);
+    let there = (OUTPUT_SIZE.0 + 100, 100);
+    let child = closing.child.window.clone();
+    closing
+        .koema_comp
+        .state
+        .space
+        .map_element(child.clone(), there, false);
+    closing.koema_comp.state.minimize_window(&parent);
+    closing.click_the_bar();
+    closing.close();
+    assert_eq!(closing.koema_comp.stacking().last(), Some(&child));
+    let at = closing.koema_comp.state.space.element_location(&child).unwrap();
+    assert!(at.x >= OUTPUT_SIZE.0, "{at:?}");
+    let keyboard = closing.app.client.events.keyboard_focus.as_ref();
+    assert_eq!(keyboard, Some(&closing.child.surface));
+    assert!(closing.koema_comp.state.is_minimized(&parent));
+}
+
+#[test]
+fn a_child_that_is_not_modal_stays_where_it_is() {
+    let mut closing = Closing::new(false);
+    let before = closing.koema_comp.stacking();
+    closing.click_the_bar();
+    closing.close();
+    assert_eq!(closing.koema_comp.stacking(), before);
+    assert!(has_focus(&closing.other));
+    assert!(!closing.child.window.asks_attention());
+}
+
+/// Nobody clicked: a program that asks by itself takes the keyboard from nobody.
+#[test]
+fn asked_with_no_press_at_all_or_with_one_elsewhere_since_the_modal_child_only_asks_for_attention() {
+    let mut closing = Closing::new(true);
+    closing.close();
+    closing.only_asks_for_attention();
+
+    let mut closing = Closing::new(true);
+    closing.click_the_bar();
+    // back at what the user was typing
+    closing.koema_comp.chord(&[KEY_D]);
+    closing.close();
+    closing.only_asks_for_attention();
+}
+
+#[test]
+fn asked_for_a_window_of_a_hidden_area_the_modal_child_asks_for_attention_and_the_user_stays() {
+    for minimised in [false, true] {
+        let mut closing = Closing::new(true);
+        if minimised {
+            closing.koema_comp.state.minimize_window(&closing.child.window);
+        }
+        closing.koema_comp.chord(&NEW_WORKSPACE);
+        closing.click_the_bar();
+        closing.close();
+        let koema_comp = &closing.koema_comp;
+        assert_eq!(koema_comp.state.workspaces[&koema_comp.output].visible, 1);
+        assert!(koema_comp.stacking().is_empty());
+        assert_eq!(koema_comp.state.is_minimized(&closing.child.window), minimised);
+        assert!(closing.child.window.asks_attention());
+    }
+}
+
 #[test]
 fn activating_from_the_list_focuses_a_window_and_restores_a_minimised_one() {
     let mut koema_comp = Headless::new();
@@ -335,4 +596,51 @@ fn an_x11_window_is_listed_with_its_class_as_app_id() {
         list.listed_titles().contains(&"Janela X11")
     });
     assert_eq!(list.toplevel("Janela X11").app_id, "KoemaX11Test");
+}
+
+#[test]
+fn an_x11_window_asked_to_close_brings_its_modal_child_to_the_front_with_the_keyboard() {
+    use x11rb::{protocol::xproto::*, wrapper::ConnectionExt as _};
+    let mut koema_comp = XHeadless::new();
+    let mut list = koema_comp.connect_toplevel_list();
+    open_bar(&mut koema_comp, &mut list);
+    let parent = koema_comp.open_x11_app("Notas", true);
+    let parent_id = parent.window;
+    let child = koema_comp.open_x11_app_with("Pergunta", true, move |conn, window| {
+        let (state, modal) = (
+            x11::intern(conn, "_NET_WM_STATE"),
+            x11::intern(conn, "_NET_WM_STATE_MODAL"),
+        );
+        conn.change_property32(PropMode::REPLACE, window, state, AtomEnum::ATOM, &[modal])
+            .unwrap();
+        let transient_for = AtomEnum::WM_TRANSIENT_FOR;
+        conn.change_property32(
+            PropMode::REPLACE,
+            window,
+            transient_for,
+            AtomEnum::WINDOW,
+            &[parent_id],
+        )
+        .unwrap();
+    });
+    let child = koema_comp.x11_window(&child).unwrap();
+    let mut other = open_titled(&mut koema_comp, "Outro", "b");
+    koema_comp.sync(&mut [&mut other]);
+    assert!(has_focus(&other));
+    koema_comp.pump_until("the list to show both", |k| {
+        k.roundtrip(&mut list);
+        let titles = list.listed_titles();
+        ["Notas", "Pergunta"].iter().all(|title| titles.contains(title))
+    });
+    let of_child = list.toplevel("Pergunta").parent.clone();
+    assert_eq!(of_child.as_ref(), Some(&list.toplevel("Notas").handle));
+
+    koema_comp.click(300.0, f64::from(OUTPUT_SIZE.1) - 10.0);
+    koema_comp.roundtrip(&mut list);
+    list.toplevel("Notas").handle.close();
+    koema_comp.pump_until("the child with the keyboard", |k| {
+        k.roundtrip(&mut list);
+        k.state.focused_window().as_ref() == Some(&child)
+    });
+    assert_eq!(koema_comp.stacking().last(), Some(&child));
 }

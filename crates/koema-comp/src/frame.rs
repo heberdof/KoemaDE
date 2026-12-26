@@ -47,7 +47,7 @@ use smithay::{
 
 use crate::{
     BTN_LEFT, State, blur, failed, grabs::ResizeEdge, handlers::xdg_shell::window_for, render::OutputElement,
-    tiling::layout::Direction, window::WindowElement,
+    focus::By, tiling::layout::Direction, window::WindowElement,
 };
 
 // The measures of the frame, in logical pixels. Its colours and the radius of its corners are
@@ -119,6 +119,10 @@ impl XdgDecorationHandler for State {
         self.set_decoration_mode(&toplevel, None);
     }
 }
+
+/// The app has a decoration object, so a mode to be told.
+#[derive(Default)]
+struct Decorated(Cell<bool>);
 
 /// The app asked to draw its own frame.
 #[derive(Default)]
@@ -370,7 +374,7 @@ impl State {
                     return;
                 };
                 // the focus shows it (see `stack_follows_focus`)
-                self.focus_window(Some(tab.clone()), serial);
+                self.focus_window(Some(tab.clone()), serial, By::Click);
                 tab
             }
             _ => {
@@ -448,7 +452,26 @@ impl State {
         self.set_maximized(window, !window.is_maximized());
     }
 
+    /// `toplevel` was unmapped, which forgets its decoration mode, but its app keeps the
+    /// decoration object: it is told the mode again with the next configure.
+    pub(crate) fn decorate_again(&mut self, toplevel: &ToplevelSurface) {
+        let (decorated, own) = with_states(toplevel.wl_surface(), |states| {
+            let data = &states.data_map;
+            let decorated = data.get::<Decorated>().is_some_and(|d| d.0.get());
+            (decorated, data.get::<OwnFrame>().is_some_and(|own| own.0.get()))
+        });
+        let mode = match own {
+            true => DecorationMode::ClientSide,
+            false => DecorationMode::ServerSide,
+        };
+        toplevel.with_pending_state(|state| state.decoration_mode = decorated.then_some(mode));
+    }
+
     fn set_decoration_mode(&mut self, toplevel: &ToplevelSurface, mode: Option<DecorationMode>) {
+        with_states(toplevel.wl_surface(), |states| {
+            let decorated = states.data_map.get_or_insert(Decorated::default);
+            decorated.0.set(mode.is_some());
+        });
         toplevel.with_pending_state(|state| state.decoration_mode = mode);
         // a maximised window's content grows or shrinks by the title bar
         self.fit_maximized_windows();

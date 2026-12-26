@@ -201,7 +201,7 @@ impl Input {
         self.show();
     }
 
-    fn apply(&self, change: Change) {
+    fn apply(self: &Rc<Self>, change: Change) {
         let Some(painel) = self.painel.upgrade() else {
             return;
         };
@@ -211,14 +211,22 @@ impl Input {
         let Some(model) = self.model.borrow().clone() else {
             return;
         };
-        if let Err(error) = model.change(change) {
-            // shortcut: only logged, as `Painel::write` does; an error in the file dims the page
+        let place = painel.place_of(|setting| matches!(setting.control, Control::Island(_)));
+        if let Err(error) = painel.saving(place, || model.change(change)) {
             eprintln!(
                 "{} {error}",
                 gettext("Painel de Configurações: a Ilha não foi gravada:")
             );
-            // what a switch was turned to is not what the file says: shown again
-            *self.shown.borrow_mut() = None;
+            // what a switch was turned to is not what the file says: shown again, and not from inside its
+            // own signal, or it would end on that
+            let (weak, painel) = (Rc::downgrade(self), painel.clone());
+            glib::idle_add_local_once(move || {
+                if let Some(input) = weak.upgrade() {
+                    *input.shown.borrow_mut() = None;
+                }
+                painel.reload();
+            });
+            return;
         }
         painel.reload();
     }
@@ -1020,6 +1028,8 @@ impl Input {
         let pending: Rc<Cell<Option<glib::SourceId>>> = Rc::default();
         let weak = Rc::downgrade(self);
         spin.connect_value_changed(move |spin| {
+            // now, and not at the save, which comes later
+            super::used();
             if let Some(source) = pending.take() {
                 source.remove();
             }

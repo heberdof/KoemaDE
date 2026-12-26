@@ -236,10 +236,8 @@ fn a_laptop_with_two_cards_has_both_in_the_plan() {
             "libva-nvidia-driver"
         ]
     );
-    assert!(
-        packages32(&items).is_empty(),
-        "the 580 branch has no 32-bit package yet"
-    );
+    // not in the repositories yet; `instalar` leaves it aside while it is not
+    assert_eq!(packages32(&items), ["lib32-nvidia-580xx-utils"]);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -274,9 +272,8 @@ fn an_old_nvidia_card_and_a_broadcom_wifi() {
 fn koema_hw(sys: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let ids = sys.join("ids");
     // the machine's kernel is left out of the test: a list of modules that exists for the running
-    // kernel (a container has none), and `modprobe` told, by its own variable, to look in a root with
-    // no modules, where it knows none. A `modprobe` that knows them all, first in the `PATH`, is never
-    // the one that runs
+    // kernel (a container has none), and the only modalias of the tree is one no module claims. A
+    // `modprobe` that knows them all, first in the `PATH`, is never the one that runs
     let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap();
     files(
         &sys.join("modules").join(release.trim()),
@@ -289,10 +286,6 @@ fn koema_hw(sys: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_koema-hw"))
         .args(args)
         .env("PATH", path)
-        .env(
-            "MODPROBE_OPTIONS",
-            format!("--dirname={}", sys.join("no-modules").display()),
-        )
         .env("KOEMA_HW_MODULES", sys.join("modules"))
         .env("KOEMA_HW_SYS", sys)
         .env("KOEMA_HW_IDS", &ids)
@@ -359,5 +352,56 @@ fn a_machine_with_nothing_to_show_says_so() {
         out,
         "Nenhum dispositivo de vídeo, rede, som, Bluetooth ou câmera foi encontrado.\n"
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// It runs as root: whoever calls it does not choose the catalogue of what it says.
+#[test]
+fn the_program_reads_no_catalogue_from_a_folder_of_the_callers_choosing() {
+    let root = root("catalogue");
+    let messages = root.join("en/LC_MESSAGES");
+    fs::create_dir_all(&messages).unwrap();
+    let said = |locale_dir: Option<&Path>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_koema-hw"));
+        command
+            .arg("no-such-command")
+            // an empty tree: the machine's devices are not read
+            .env("KOEMA_HW_SYS", &root)
+            .env_remove("LC_ALL")
+            .env_remove("LC_MESSAGES")
+            .env_remove("LANGUAGE");
+        match locale_dir {
+            Some(dir) => command.env("KOEMA_LOCALE_DIR", dir).env("LANG", "en_US.UTF-8"),
+            None => command.env("LANG", "C"),
+        };
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    // the sentence as the program has it, whatever it is today
+    let sentence = said(None);
+    let po = format!(
+        "msgid \"\"\nmsgstr \"Content-Type: text/plain; charset=UTF-8\\n\"\n\n\
+         msgid \"{}\"\nmsgstr \"from the caller\"\n",
+        sentence.trim_end()
+    );
+    files(&root, &[("caller.po", &po)]);
+    let made = Command::new("msgfmt")
+        .arg(root.join("caller.po"))
+        .arg("-o")
+        .arg(messages.join("koema-hw.mo"))
+        .status()
+        .expect("msgfmt (GNU gettext)");
+    assert!(made.success());
+    // without this locale gettext looks at no catalogue, and the test would prove nothing
+    let locales = Command::new("locale").arg("-a").output().expect("locale -a");
+    assert!(
+        String::from_utf8_lossy(&locales.stdout)
+            .lines()
+            .any(|l| l == "en_US.utf8"),
+        "this machine has no en_US.UTF-8 locale: generate it (locale-gen)"
+    );
+    let said = said(Some(&root));
+    assert!(!said.contains("from the caller"), "{said}");
     fs::remove_dir_all(root).unwrap();
 }

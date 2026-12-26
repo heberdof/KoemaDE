@@ -5,7 +5,8 @@
 //! screen never touches the compositor of this machine: its Wayland connection is the end of a
 //! socket pair that Koema Comp, in this test, holds the other end of (`WAYLAND_SOCKET`), and its
 //! environment is cleared before the few variables it needs are set. The real `koema-lock`
-//! binary is never run by a test.
+//! binary never locks in a test (`dead_output.rs` runs it with an option, which it refuses
+//! before anything else).
 
 #[path = "../../koema-shell/tests/short_dir/mod.rs"]
 mod short_dir;
@@ -41,6 +42,9 @@ mod executable_file;
 #[path = "../../koema-shell/tests/private_accounts/mod.rs"]
 mod private_accounts;
 #[allow(dead_code)]
+#[path = "../../koema-shell/tests/private_logind/mod.rs"]
+mod private_logind;
+#[allow(dead_code)]
 #[path = "../../koema-shell/tests/private_objects/mod.rs"]
 mod private_objects;
 
@@ -62,8 +66,9 @@ struct KoemaComp {
     /// What draws the monitors: a locked session is told `locked` once each monitor drew a frame
     /// of it, which Koema Comp's own loop does and this one does here.
     cameras: Vec<(Output, camera::Screen)>,
-    /// The loop of a test that has Koema Comp start the lock screen and count the idle times.
-    _event_loop: Option<smithay::reexports::calloop::EventLoop<'static, State>>,
+    /// The loop of a test that has Koema Comp start the lock screen, count the idle times and hear
+    /// logind.
+    event_loop: Option<smithay::reexports::calloop::EventLoop<'static, State>>,
 }
 
 fn headless_output(state: &mut State, number: u32) -> Output {
@@ -93,12 +98,17 @@ impl KoemaComp {
             millis: 0,
             turns: 0,
             cameras: Vec::new(),
-            _event_loop: None,
+            event_loop: None,
         }
     }
 
     /// One turn of Koema Comp's loop, each a drawn frame.
     fn turn(&mut self) {
+        if let Some(event_loop) = &mut self.event_loop {
+            event_loop
+                .dispatch(Some(Duration::ZERO), &mut self.state)
+                .unwrap();
+        }
         self.state.dispatch_clients(&mut self.display).unwrap();
         self.state.after_dispatch();
         // once a second in the real session: the lock screen reaped
@@ -216,8 +226,7 @@ struct Session {
 }
 
 fn runtime_dir(name: &str) -> PathBuf {
-    let dir = short_dir::folder(&format!("runtime-lock-{name}"));
-    dir
+    short_dir::folder(&format!("runtime-lock-{name}"))
 }
 
 fn own_uid() -> u32 {
@@ -272,6 +281,11 @@ impl Session {
 
     /// Starts a lock screen on its own connection to Koema Comp.
     fn start_screen(&mut self) {
+        self.start_screen_saying_to(None);
+    }
+
+    /// With `dead`, both outputs of the lock screen are that file and not the log.
+    fn start_screen_saying_to(&mut self, dead: Option<&str>) {
         self.started += 1;
         let (server_end, client_end) = UnixStream::pair().unwrap();
         self.koema_comp
@@ -297,6 +311,10 @@ impl Session {
             .stdin(Stdio::from(OwnedFd::from(client_end)))
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&log).unwrap());
+        if let Some(dead) = dead {
+            let open = || std::fs::File::options().write(true).open(dead).unwrap();
+            command.stdout(open()).stderr(open());
+        }
         self.screens.push(LockScreen {
             child: command.spawn().unwrap(),
             ended: None,
@@ -349,12 +367,34 @@ impl Session {
         let koema_comp = &mut self.koema_comp;
         let event_loop = smithay::reexports::calloop::EventLoop::<State>::try_new().unwrap();
         koema_comp.state.set_loop_handle(event_loop.handle());
-        koema_comp._event_loop = Some(event_loop);
+        koema_comp.event_loop = Some(event_loop);
         koema_comp.state.set_locker(Some(program));
         let config = self.runtime_dir.join("koema-comp-config");
         std::fs::create_dir_all(&config).unwrap();
         std::fs::write(config.join("koema-comp.toml"), "[shortcuts]\nlock = \"Mod+F9\"\n").unwrap();
         koema_comp.state.load_config(&config);
+    }
+
+    /// The first lock screen Koema Comp starts hangs; the ones after it are good.
+    fn the_first_one_hangs(&self) {
+        let program = self.runtime_dir.join("lock-by-koema-comp.sh");
+        let good = std::fs::read_to_string(&program).unwrap();
+        let hung = self.runtime_dir.join("hung").display().to_string();
+        let first = format!("#!/bin/sh\n[ -e '{hung}' ] || {{ : > '{hung}'; exec sleep 600; }}\n");
+        executable_file::write_executable(&program, good.replacen("#!/bin/sh\n", &first, 1));
+    }
+
+    /// The first one hangs until after its time; nobody asks for the lock again.
+    fn the_hung_one_gives_way_to_a_good_one(&mut self) {
+        self.run_until("the first one started", |s| {
+            s.runtime_dir.join("hung").exists().then_some(())
+        });
+        assert!(!self.koema_comp.state.is_locked());
+        let late = koema_comp::animation::monotonic_now() + Duration::from_secs(11);
+        self.koema_comp.state.clock = koema_comp::animation::Clock::Fixed(late);
+        // the turn of every second
+        self.koema_comp.state.tick_session(Instant::now());
+        self.locked_with(1);
     }
 
     fn screen(&mut self) -> &mut LockScreen {
@@ -519,6 +559,84 @@ fn the_session_locks_a_wrong_password_keeps_it_locked_and_the_right_one_unlocks_
     s.never_said(PASSWORD);
 }
 
+/// Both outputs dead (every write to `/dev/full` fails) and something to say on the way to the
+/// lock, a configuration that cannot be read: a panic there, before the lock is asked for, would
+/// leave the session unlocked.
+#[test]
+fn a_lock_screen_that_cannot_write_still_locks_and_unlocks() {
+    let mut s = Session::new("sem-saida", "[");
+    s.start_screen_saying_to(Some("/dev/full"));
+    s.locked_with(1);
+    s.type_into(PASSWORD);
+    s.koema_comp.type_key(ENTER);
+    s.unlocks();
+}
+
+/// The password field is the screen's one control: Tab and Shift+Tab leave the keyboard in it.
+#[test]
+fn tab_leaves_the_keyboard_in_the_only_field() {
+    let mut s = Session::new("tab", "");
+    s.start_screen();
+    s.locked_with(1);
+    s.type_into("ab");
+    s.koema_comp.type_key(15);
+    s.koema_comp.type_text("c");
+    s.run_until("the letter after Tab in the field", |s| {
+        (field(&s.windows()).is_some() && s.field_text().chars().count() == 3).then_some(())
+    });
+    s.koema_comp.chord(&[42, 15]);
+    s.koema_comp.type_text("d");
+    s.run_until("the letter after Shift+Tab in the field", |s| {
+        (field(&s.windows()).is_some() && s.field_text().chars().count() == 4).then_some(())
+    });
+    // nor do the arrows up and down
+    for (arrow, count) in [(103, 5), (108, 6)] {
+        s.koema_comp.type_key(arrow);
+        s.koema_comp.type_text("e");
+        s.run_until("the letter after the arrow in the field", |s| {
+            (field(&s.windows()).is_some() && s.field_text().chars().count() == count).then_some(())
+        });
+    }
+}
+
+/// A refusal leaves the field of every monitor ready: the keyboard follows the pointer.
+#[test]
+fn after_a_wrong_password_the_field_of_the_other_monitor_takes_the_keys() {
+    let mut s = Session::new("dois-monitores", "");
+    s.start_screen();
+    s.locked_with(1);
+    let second = headless_output(&mut s.koema_comp.state, 2);
+    s.koema_comp.outputs.push(second);
+    // as in the test of a monitor plugged in
+    for _ in 0..60 {
+        s.koema_comp.wait_a_moment();
+    }
+    s.locked_with(2);
+    // how many letters each monitor's field holds
+    let held = |s: &Session| -> Vec<usize> {
+        let screen = s.windows();
+        (screen.nodes().iter())
+            .filter(|node| node.name == "Senha" && node.role != "label")
+            .map(|node| s.seen.text(node).chars().count())
+            .collect()
+    };
+    let point = |s: &mut Session, x: f64| {
+        let time = InputTime::from_millis(s.koema_comp.millis);
+        s.koema_comp.state.pointer_motion((x, 100.0).into(), time);
+        s.koema_comp.wait_a_moment();
+    };
+    point(&mut s, 100.0);
+    s.koema_comp.type_text("errada");
+    s.run_until("typed on the first monitor", |s| held(s).contains(&6).then_some(()));
+    s.koema_comp.type_key(ENTER);
+    s.says("Senha incorreta.");
+    // emptied first, so that what comes after is what is typed after
+    s.run_until("the fields emptied", |s| held(s).iter().all(|&letters| letters == 0).then_some(()));
+    point(&mut s, 1380.0);
+    s.koema_comp.type_text("ab");
+    s.run_until("the letters in the other monitor's field", |s| held(s).contains(&2).then_some(()));
+}
+
 #[test]
 fn a_monitor_plugged_in_while_locked_gets_its_own_lock_window() {
     let mut s = Session::new("monitor", "");
@@ -645,10 +763,9 @@ fn the_lock_shortcut_makes_koema_comp_start_the_lock_screen_and_the_right_passwo
     });
 }
 
-/// The lock screen died: the session stays locked and black, and the
-/// shortcut starts another, which unlocks.
+/// The lock screen died: the session stays locked, and another comes by itself, which unlocks.
 #[test]
-fn a_dead_lock_screen_is_replaced_by_the_shortcut() {
+fn a_dead_lock_screen_is_replaced_by_itself() {
     let mut s = Session::new("substituta", "");
     s.koema_comp_starts_the_lock_screen();
     s.koema_comp.chord(&[56, 67]);
@@ -664,19 +781,17 @@ fn a_dead_lock_screen_is_replaced_by_the_shortcut() {
         .status()
         .unwrap();
     assert!(status.success());
-    s.run_until("the dead lock screen reaped", |s| {
-        s.koema_comp.state.locker_pid().is_none().then_some(())
-    });
-    assert!(
-        s.koema_comp.state.is_locked(),
-        "a dead lock screen leaves the session locked"
-    );
-
-    s.koema_comp.chord(&[56, 67]);
+    let died = Instant::now();
     s.run_until("another lock screen", |s| {
-        s.koema_comp.state.locker_pid().is_some().then_some(())
+        assert!(s.koema_comp.state.is_locked(), "never unlocked by a death");
+        s.koema_comp
+            .state
+            .locker_pid()
+            .is_some_and(|new| new != pid)
+            .then_some(())
     });
     s.locked_with(1);
+    eprintln!("black for {:?}", died.elapsed());
     s.type_into(PASSWORD);
     s.koema_comp.type_key(ENTER);
     s.run_until("the session unlocked", |s| {
@@ -695,6 +810,56 @@ fn the_idle_time_starts_the_lock_screen_and_the_monitors_go_off() {
         .tick_session(Instant::now() + Duration::from_secs(301));
     s.locked_with(1);
     assert!(s.koema_comp.state.monitors_off());
+    s.type_into(PASSWORD);
+    s.koema_comp.type_key(ENTER);
+    s.run_until("the session unlocked", |s| {
+        (!s.koema_comp.state.is_locked()).then_some(())
+    });
+}
+
+/// The lock asked for once with the session unlocked, and a lock screen that hangs: another one
+/// locks the session, with nobody pressing the shortcut again.
+#[test]
+fn a_lock_screen_that_hangs_gives_way_to_another_that_locks() {
+    let mut s = Session::new("lenta", "");
+    s.koema_comp_starts_the_lock_screen();
+    s.the_first_one_hangs();
+    s.koema_comp.chord(&[56, 67]);
+    s.the_hung_one_gives_way_to_a_good_one();
+}
+
+/// The same when it is the idle time that locks, the monitors off and nobody there to see it.
+#[test]
+fn at_the_idle_time_a_lock_screen_that_hangs_gives_way_to_another_that_locks() {
+    let mut s = Session::new("ociosa-lenta", "");
+    s.koema_comp_starts_the_lock_screen();
+    s.the_first_one_hangs();
+    s.koema_comp
+        .state
+        .tick_session(Instant::now() + Duration::from_secs(301));
+    s.the_hung_one_gives_way_to_a_good_one();
+    assert!(s.koema_comp.state.monitors_off());
+}
+
+/// The computer sleeps with the lock screen hung: the user wakes to a locked session and to a lock
+/// screen that takes the password, without waiting for the hung one to run out of time.
+#[test]
+fn after_a_sleep_with_the_lock_screen_hung_the_user_unlocks_with_the_password() {
+    let mut s = Session::new("sono", "");
+    s.koema_comp_starts_the_lock_screen();
+    s.the_first_one_hangs();
+    let logind = private_logind::Logind::start(&s._system.address);
+    s.koema_comp.state.start_logind(Some(s._system.address.clone()));
+    let held = |count: usize| (logind.inhibitors_held() == count).then_some(());
+    s.run_until("the inhibitor", |_| held(1));
+    logind.prepare_for_sleep(true);
+    s.run_until("the sleep going on", |_| held(0));
+    assert!(s.koema_comp.state.is_locked());
+    assert!(s.runtime_dir.join("hung").exists());
+    let woke = Instant::now();
+    logind.prepare_for_sleep(false);
+    s.locked_with(1);
+    assert!(woke.elapsed() < Duration::from_secs(4), "{:?}", woke.elapsed());
     s.type_into(PASSWORD);
     s.koema_comp.type_key(ENTER);
     s.run_until("the session unlocked", |s| {
