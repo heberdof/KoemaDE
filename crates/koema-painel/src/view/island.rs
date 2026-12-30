@@ -74,8 +74,6 @@ pub(super) struct Input {
     /// The names of the controls the keyboard goes to, the first that can take it, once the
     /// parts are made again after a change.
     refocus: RefCell<Vec<String>>,
-    /// The Widget a move put somewhere: where it is is said once the keyboard is back on it.
-    announce: RefCell<Option<(usize, Spot)>>,
     /// The bar the Galeria and its gears change.
     selected: Cell<usize>,
     /// Set while the page puts its own state in the controls, which their handlers must not write.
@@ -105,7 +103,6 @@ impl Input {
             unanswered: query::Unanswered::default(),
             shown: RefCell::default(),
             refocus: RefCell::default(),
-            announce: RefCell::default(),
             selected: Cell::new(0),
             showing: Cell::new(false),
         });
@@ -279,7 +276,7 @@ impl Input {
             for bar in 0..bars {
                 let lines = self.bar(&model, now.2.as_deref(), bar);
                 for line in lines.iter() {
-                    line.set_sensitive(dimmed.is_none());
+                    set_usable(line.upcast_ref(), dimmed.is_none());
                     if dimmed.is_some() {
                         line.add_css_class("dimmed");
                     }
@@ -301,11 +298,8 @@ impl Input {
         let found =
             (wanted.iter()).find_map(|name| named.iter().filter(ready).find(|w| w.widget_name() == *name));
         if let Some(widget) = found {
+            // a Widget moved is said by this alone: its name is where it is now
             widget.grab_focus();
-            if let Some((bar, spot)) = self.announce.take() {
-                let said = model.where_is(bar, spot);
-                widget.announce(&said, gtk::AccessibleAnnouncementPriority::Medium);
-            }
         }
     }
 
@@ -668,6 +662,7 @@ impl Input {
     /// what it does, the gear when it has options and the switch.
     fn gallery_line(self: &Rc<Self>, entry: &gallery::Entry) -> (GalleryLine, gtk::Box) {
         let line = layout::line(Some(entry.icon), &entry.name, &entry.about);
+        line.root.add_css_class("island-line");
         if entry.outline {
             wear_the_outline(&line);
         }
@@ -855,15 +850,6 @@ impl Input {
             .find(|widget| widget.widget_name().ends_with(&suffix))
     }
 
-    /// The keyboard on the way out of an error in the file that the Galeria shows over its lines,
-    /// when it shows one: the lines are all off then, and there is nothing else on the page to take it.
-    pub(super) fn focus_reason(&self) {
-        let lead = &self.gallery.reason_lead;
-        if lead.is_visible() && lead.is_sensitive() {
-            lead.grab_focus();
-        }
-    }
-
     /// The Galeria for the bar `selected` of `model`, with `dimmed` if the file cannot be changed.
     fn show_gallery(self: &Rc<Self>, model: &Bars, selected: usize, dimmed: Option<&Dimmed>) {
         let gallery = &self.gallery;
@@ -880,7 +866,7 @@ impl Input {
             });
         }
         let editable = dimmed.is_none();
-        gallery.cards.set_sensitive(editable);
+        set_usable(gallery.cards.upcast_ref(), editable);
         gallery.names.set_sensitive(editable);
         // the choice of bar, when there is one to make
         gallery.selector.set_visible(bars > 1);
@@ -1025,30 +1011,22 @@ impl Input {
         };
         spin.set_tooltip_text(Some(&label));
         spin.update_property(&[gtk::accessible::Property::Label(&named)]);
-        let pending: Rc<Cell<Option<glib::SourceId>>> = Rc::default();
+        let pending: Cell<Option<u64>> = Cell::default();
         let weak = Rc::downgrade(self);
         spin.connect_value_changed(move |spin| {
             // now, and not at the save, which comes later
             super::used();
-            if let Some(source) = pending.take() {
-                source.remove();
-            }
-            let (weak, name, pending_now, max_length) =
-                (weak.clone(), name.clone(), pending.clone(), spin.value() as u32);
-            pending.set(Some(glib::timeout_add_local_once(
-                koema_config::SAVE_SETTLE,
-                move || {
-                    pending_now.set(None);
-                    if let Some(input) = weak.upgrade() {
-                        *input.refocus.borrow_mut() = vec![name];
-                        input.apply(Change::Options {
-                            bar,
-                            at,
-                            widget: Widget::WindowTitle { max_length },
-                        });
-                    }
-                },
-            )));
+            let (weak, name, max_length) = (weak.clone(), name.clone(), spin.value() as u32);
+            pending.set(Some(crate::saving::once_settled(pending.get(), move || {
+                if let Some(input) = weak.upgrade() {
+                    *input.refocus.borrow_mut() = vec![name];
+                    input.apply(Change::Options {
+                        bar,
+                        at,
+                        widget: Widget::WindowTitle { max_length },
+                    });
+                }
+            })));
         });
         // the letters are also how wide the Widget is, which keeps the ones beside it in place
         Self::option_line(&label, Some(&option.about), &spin)
@@ -1417,7 +1395,6 @@ impl Input {
             if let Some(to) = to {
                 *input.refocus.borrow_mut() =
                     vec![format!("island-{bar}-chip-{}-{}", to.zone as usize, to.position)];
-                *input.announce.borrow_mut() = Some((bar, to));
                 input.apply(Change::Move { bar, from: at, to });
             }
             glib::Propagation::Stop
@@ -1474,14 +1451,12 @@ impl Input {
             let on = place_among(&list, x as f32);
             let change = (input.model.borrow().as_ref()).and_then(|model| model.dropped(bar, from, zone, on));
             if let Some(change) = change {
-                // where it will be, said once the keyboard is on it again
                 if let Change::Move { to, .. } = &change {
-                    *input.announce.borrow_mut() = Some((bar, *to));
                     *input.refocus.borrow_mut() =
                         vec![format!("island-{bar}-chip-{}-{}", to.zone as usize, to.position)];
                 }
                 // written once the drop is over: the change makes these Zonas again
-                glib::idle_add_local_once(move || input.apply(change));
+                crate::saving::next_turn(move || input.apply(change));
             }
             true
         });
@@ -1723,6 +1698,21 @@ fn sample(widget: &Widget, model: &Bars) -> gtk::Widget {
                 floating: Some(false),
             };
             zones::island_tiling_control([*tiling, *monocle, *floating], Some(&shown), |_, _| {}).upcast()
+        }
+    }
+}
+
+/// Turns what is under `parent`, a line or boxes with lines in them, on or off, but no line: a line that
+/// is off is still where a search can leave the keyboard.
+fn set_usable(parent: &gtk::Widget, usable: bool) {
+    let on_a_line = parent.has_css_class(layout::LINE);
+    let mut child = parent.first_child();
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        if on_a_line || !widget.is::<gtk::Box>() {
+            widget.set_sensitive(usable);
+        } else {
+            set_usable(&widget, usable);
         }
     }
 }

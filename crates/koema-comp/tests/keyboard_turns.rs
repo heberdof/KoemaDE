@@ -230,6 +230,33 @@ fn of_two_windows_the_last_made_has_the_keyboard_whichever_draws_first() {
     }
 }
 
+/// Two first pictures read at once: the keyboard goes once, to the last. The other hears of no
+/// keyboard that only passes by, and is not told that it looks active for that moment.
+#[test]
+fn of_two_first_pictures_read_at_once_only_the_last_hears_of_the_keyboard() {
+    let mut koema_comp = Headless::new();
+    let mut seen = in_use(&mut koema_comp);
+    let mut app = undrawn(&mut koema_comp);
+    let second = second_window(&mut koema_comp, &mut app, None);
+    let first = koema_comp.window(&app);
+    let (entered, configures) = heard(&app);
+    let old = heard(&seen);
+
+    let serial = app.client.events.xdg_configures[0];
+    app.xdg_surface.ack_configure(serial);
+    let buffer = app.client.shm_buffer(&app.shm, 300, 200);
+    app.surface.attach(Some(&buffer), 0, 0);
+    app.surface.commit();
+    draw_second(&mut koema_comp, &mut app, &second);
+    koema_comp.roundtrip(&mut seen.client);
+
+    assert_eq!(koema_comp.state.focused_window().as_ref(), Some(&second.window));
+    assert!(second.window.is_activated() && !first.is_activated());
+    assert_eq!(&app.client.events.keyboard_entered[entered..], std::slice::from_ref(&second.surface));
+    assert_eq!(app.client.events.xdg_configures.len(), configures + 1, "the one with the keyboard");
+    assert_eq!(heard(&seen), (old.0, old.1 + 1), "the old window, active no more");
+}
+
 #[test]
 fn a_click_on_the_window_in_use_leaves_the_late_one_behind() {
     let mut koema_comp = Headless::new();
@@ -1306,6 +1333,60 @@ fn the_window_clicked_last_asks_for_attention_under_a_password_window() {
     assert!(koema_comp.window(&seen).asks_attention());
     close_bar(&mut koema_comp, &mut shell, prompt);
     assert_focused(&koema_comp, &seen);
+}
+
+/// So does a window the Koema Shell brings, launched again just before, and one that opens.
+#[test]
+fn a_window_brought_or_opened_under_a_password_window_asks_for_attention() {
+    let mut koema_comp = Headless::new();
+    let mut shell = koema_comp.connect_shell();
+    let mut again = koema_comp.open_app(300, 200);
+    let _seen = in_use(&mut koema_comp);
+    let token = launch(&mut koema_comp, &mut shell);
+    let exclusive = KeyboardInteractivity::Exclusive;
+    let prompt = open_panel(&mut koema_comp, &mut shell, Layer::Overlay, exclusive);
+
+    use_token(&mut koema_comp, &mut again, token);
+
+    assert_eq!(koema_comp.state.focused_window(), None, "the password window keeps it");
+    assert!(koema_comp.window(&again).asks_attention());
+    let mut opens = undrawn(&mut koema_comp);
+    draw(&mut koema_comp, &mut opens);
+    assert!(koema_comp.window(&opens).asks_attention());
+    close_bar(&mut koema_comp, &mut shell, prompt);
+    assert_focused(&koema_comp, &opens);
+    assert!(!koema_comp.window(&opens).asks_attention());
+    // the other one still asks, until the user goes to it
+    assert!(koema_comp.window(&again).asks_attention());
+    koema_comp.place(&opens, 600, 400);
+    koema_comp.place(&again, 100, 100);
+    click_on(&mut koema_comp, &mut again);
+    assert_focused(&koema_comp, &again);
+    assert!(!koema_comp.window(&again).asks_attention());
+}
+
+/// A Painel open since before the click takes nothing from it: the window that opens the link, the app's
+/// own or another's, has the keyboard, and asks for no attention. The app's own has it from the click
+/// already: that round proves only that the mark stays out, the other's proves both.
+#[test]
+fn a_link_clicked_beside_an_older_panel_gives_the_keyboard_and_no_mark() {
+    for own in [true, false] {
+        let mut koema_comp = Headless::new();
+        let mut shell = koema_comp.connect_shell();
+        let mut browser = koema_comp.open_app(300, 200);
+        koema_comp.place(&browser, 500, 100);
+        let mut seen = in_use(&mut koema_comp);
+        let _panel = open_menu_iniciar(&mut koema_comp, &mut shell);
+        assert_eq!(koema_comp.state.focused_window(), None, "the Painel has it before the click");
+        let token = click_a_link(&mut koema_comp, &mut seen);
+
+        let opens = if own { &mut seen } else { &mut browser };
+        use_token(&mut koema_comp, opens, token);
+
+        assert_focused(&koema_comp, opens);
+        assert!(!koema_comp.window(opens).asks_attention(), "own: {own}");
+        assert_eq!(typed_goes_to(&mut koema_comp, &mut [&mut seen, &mut browser]), [usize::from(!own)]);
+    }
 }
 
 /// The token of a link clicked in `app`, which another app opens.

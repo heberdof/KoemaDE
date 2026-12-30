@@ -299,10 +299,15 @@
 }
 
 /* a line that has the keyboard itself (an option that is off, with no way to unlock it, which the
- * search led to): GTK draws no ring on a box */
-.koema-painel .setting:focus-visible {
+ * search led to): GTK draws no ring on a box. `:focus` too, as GTK gives `:focus-visible` to every
+ * box above the control with the keyboard, which has its own ring */
+.koema-painel .setting:focus:focus-visible,
+.koema-painel .account-row:focus:focus-visible,
+.koema-painel .app-row:focus:focus-visible {
   outline: 2px solid alpha(@koema_accent, 0.9);
   outline-offset: -2px;
+  /* the card's, whose corners cut a square ring on the first line and on the last */
+  border-radius: 7px;
 }
 
 /* the line a search led to blinks once: the highlight is up in 167 ms, stays for 333 and is gone
@@ -364,6 +369,33 @@
 .koema-painel .found-still .card-description,
 .koema-painel .found-still .card-why {
   color: @koema_found_text;
+}
+
+/* a line of the Galeria and an option of a gear are found by the fill alone: a ring would sit
+ * beside the keyboard's on the control, or be a third outline inside the gear's block */
+@keyframes found-fill {
+  from {
+    background-color: alpha(@koema_found_fill, 0);
+  }
+  20% {
+    background-color: @koema_found_fill;
+  }
+  60% {
+    background-color: @koema_found_fill;
+  }
+  to {
+    background-color: alpha(@koema_found_fill, 0);
+  }
+}
+
+.koema-painel .setting.island-line.found,
+.koema-painel .island-option.found {
+  animation-name: found-fill;
+}
+
+.koema-painel .setting.island-line.found-still,
+.koema-painel .island-option.found-still {
+  box-shadow: none;
 }
 
 .koema-painel .setting.dimmed .card-icon,
@@ -580,6 +612,28 @@
   background: alpha(@koema_text, 0.12);
 }
 
+/* on, the switch has the colour of the ring, as the chosen one of a few and the edge of the chosen
+ * Tema do, and a button that shows a colour may: the background between the two tells them apart */
+.koema-painel switch:focus-visible,
+.koema-painel .segmented > button:checked:focus-visible,
+.koema-painel .theme-choice:checked:focus-visible,
+.koema-painel colorbutton > button:focus-visible {
+  outline-offset: 2px;
+}
+
+/* GTK draws a slider's ring around its trough, in a blue of its own */
+.koema-painel scale:focus-visible > trough {
+  outline-color: alpha(@koema_accent, 0.9);
+}
+
+/* an option that does nothing for now: dimmed, but not the ring of the keyboard, which its switch has */
+.koema-painel .setting.waits .card-icon,
+.koema-painel .setting.waits .card-name,
+.koema-painel .setting.waits .card-description,
+.koema-painel .setting.waits switch:not(:focus-visible) {
+  opacity: 0.5;
+}
+
 .koema-painel switch slider {
   border-radius: 999px;
   min-width: 18px;
@@ -661,11 +715,6 @@ tooltip label {
  * it was set against it */
 .koema-painel dropdown popover listview row box > image {
   margin-left: 16px;
-}
-
-/* a list of apps inside a card is the card's own colour */
-.koema-painel .app-switches {
-  background: none;
 }
 
 /* how far something is: the accent, as GTK's own blue is hard to see over a dark card */
@@ -771,8 +820,10 @@ tooltip label {
   font-size: 13px;
 }
 
+/* the ring of a row stands off its text and its last button, in the room around the list */
 .koema-painel .app-row {
-  padding: 2px 0;
+  padding: 4px 8px;
+  margin: -2px -8px;
 }
 
 /* a Zona's list while a Widget is dragged over it: its heading and rows framed in the accent,
@@ -958,7 +1009,9 @@ tooltip label {
   box-shadow: 0 0 0 2px @koema_accent;
 }
 .koema-painel .layout-picker .layout-card.chosen:focus-visible {
-  box-shadow: inset 0 0 0 2px @koema_accent, 0 0 0 2px @koema_accent;
+  box-shadow: inset 0 0 0 2px @koema_accent;
+  outline: 2px solid @koema_accent;
+  outline-offset: 2px;
 }
 .koema-painel .layout-picker .layout-card:disabled {
   opacity: 0.5;

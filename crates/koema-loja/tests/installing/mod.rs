@@ -96,9 +96,9 @@ fn installing_puts_the_progress_where_the_button_was_then_abrir_and_remover() {
     koema_comp.run_until(&mut loja, "the install runs", |_| fake(&world).updating());
     fake(&world).progress(8, 40, ID);
     let page = koema_comp.until(&mut loja, &world.seen, "the progress", |s| s.says("Instalando 40%") && s.find("button", "Cancelar").is_some());
-    // in place of the button; the keyboard went to Cancelar; and the sidebar has the Fila
+    // in place of the button; the keyboard rests on the line, not on Cancelar; and the sidebar has the Fila
     assert!(page.find("button", "Instalar").is_none(), "{}", page.dump());
-    assert!(page.find("button", "Cancelar").is_some_and(|b| b.focused), "{}", page.dump());
+    assert!(page.all("group").iter().any(|line| line.focused && line.name == "Compilador Fácil"), "{}", page.dump());
     assert!(first_with(&page, "list item", "Fila").name.contains("1 pedido"), "{}", page.dump());
     // the same state in the lists: the result of the search, behind the page
     fake(&world).finish();
@@ -222,7 +222,7 @@ fn what_makes_the_system_work_has_no_remover_and_says_so() {
 
 #[test]
 fn a_package_with_no_entry_has_its_own_small_page_with_instalar_or_remover() {
-    let (mut koema_comp, mut loja, world) = open("pacote", &setup());
+    let (mut koema_comp, mut loja, world) = open("app-pacote", &setup());
     koema_comp.chord(&mut loja, &[CTRL, F]);
     koema_comp.type_text(&mut loja, "htop");
     koema_comp.until(&mut loja, &world.seen, "the other packages", |s| s.find("list item", "htop").is_some());

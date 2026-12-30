@@ -42,7 +42,7 @@ fn pictures_of_the_animacoes_descriptions() {
     };
     for (name, size) in [("1280x800", (1280, 800)), ("1920x1080", (1920, 1080))] {
         let (mut koema_comp, mut painel, config, seen) =
-            open_sized(&format!("al-{}", &name[..4]), size, |runtime_dir| {
+            open_sized(&format!("fotos-al-{}", &name[..4]), size, |runtime_dir| {
                 std::fs::write(runtime_dir.join("motion-preview-at"), "700").unwrap();
             });
         let output = koema_comp.outputs[0].clone();

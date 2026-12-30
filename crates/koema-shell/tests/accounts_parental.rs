@@ -548,69 +548,54 @@ fn an_app_is_shown_as_flatpak_itself_checks_its_ratings_with_the_unrated_ones_as
     assert!(!child.allows_rating(Some(&ratings(&[("violence-cartoon", "mild")]))));
 }
 
-fn rated(entry: &str, pairs: &[(&str, &str)]) -> koema_shell::loja_index::Record {
-    koema_shell::loja_index::Record {
-        id: format!("org.example.{entry}"),
-        package: entry.into(),
-        name: entry.into(),
-        summary: String::new(),
-        words: String::new(),
-        icon: String::new(),
-        icon_name: String::new(),
-        flatpak: false,
-        rating: (!pairs.is_empty()).then(|| pairs.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect()),
-        entry: entry.into(),
+fn rated(id: &str, pairs: &[(&str, &str)]) -> koema_shell::loja_ages::Aged {
+    koema_shell::loja_ages::Aged {
+        id: id.into(),
+        levels: pairs.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect(),
     }
 }
 
 #[test]
-fn an_installed_app_above_the_age_is_not_allowed_and_one_the_index_does_not_know_or_rate_stays() {
+fn an_installed_app_above_the_age_is_not_allowed_and_one_with_no_known_age_stays() {
     let mild = [("sex-nudity", "mild")];
     koema_shell::accounts::parental::set_ages(&[
         rated("adulto", &mild),
         rated("livre", &[("sex-nudity", "none")]),
-        rated("semnota", &[]),
     ], &[]);
-    let (adult, free, unrated, unknown) = (
+    let (adult, free, unknown) = (
         desktop("adulto", "Exec=false"),
         desktop("livre", "Exec=true"),
-        desktop("semnota", "Exec=true"),
         desktop("desconhecido", "Exec=true"),
     );
     let mut limits = Limits::default();
-    // no age: the index is not even looked at
+    // no age: the apps' are not even looked at
     let free_for_all = Control::Limits(limits.clone());
     assert!(free_for_all.allows(&adult) && !free_for_all.has_age());
     limits.set_age(Some(10));
     let control = Control::Limits(limits.clone());
     assert!(control.has_age());
     assert!(!control.allows(&adult), "an app above the age stays in the Menu");
-    assert!(control.allows(&free) && control.allows(&unrated) && control.allows(&unknown));
-    // the strictest answer lets nothing through, whatever the index says
+    assert!(control.allows(&free) && control.allows(&unknown));
+    // the strictest answer lets nothing through, whatever the ages say
     assert!(!Control::Unreadable.allows(&free));
-    // blocked by name stays blocked with no index at all, and with an index that says it is fine
+    // blocked by name stays blocked with no ages at all, and with ages that say it is fine
     limits.block(&free);
     let blocked = Control::Limits(limits);
     koema_shell::accounts::parental::set_ages(&[], &[]);
-    assert!(!blocked.allows(&free) && blocked.allows(&adult), "no index hides nothing by age");
+    assert!(!blocked.allows(&free) && blocked.allows(&adult), "no ages hide nothing");
     koema_shell::accounts::parental::set_ages(&[rated("livre", &[("sex-nudity", "none")])], &[]);
     assert!(!blocked.allows(&free));
 }
 
 #[test]
 fn an_installed_flatpak_is_looked_up_by_its_flatpak_id_and_one_with_no_rating_follows_the_switch() {
-    use koema_shell::loja_index::Aged;
-    let aged = |id: &str, pairs: &[(&str, &str)]| Aged {
-        id: id.into(),
-        levels: pairs.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect(),
-    };
     // Arch has `0ad` under its own entry and a mild rating; Flathub has the app by its Flatpak id
     koema_shell::accounts::parental::set_ages(
-        &[rated("zeroad", &[("violence-realistic", "mild")]), rated("outro", &[("sex-nudity", "none")])],
+        &[rated("zeroad", &[("violence-realistic", "mild")]), rated("outro", &[("sex-nudity", "none")]), rated("xadrez", &[])],
         &[
-            aged("com.play0ad.zeroad", &[("violence-realistic", "intense")]),
-            aged("org.example.Livre", &[("sex-nudity", "none")]),
-            aged("org.example.Mild", &[("violence-realistic", "mild")]),
+            rated("com.play0ad.zeroad", &[("violence-realistic", "intense")]),
+            rated("org.example.Livre", &[("sex-nudity", "none")]),
+            rated("org.example.Mild", &[("violence-realistic", "mild")]),
         ],
     );
     let flat = |id: &str, entry: &str| desktop(entry, &format!("Exec=true\nX-Flatpak={id}"));
@@ -622,7 +607,8 @@ fn an_installed_flatpak_is_looked_up_by_its_flatpak_id_and_one_with_no_rating_fo
     );
     // the entry `zeroad` of Arch says mild, the Flatpak id of Flathub says intense: the severe one counts
     let both = flat("com.play0ad.zeroad", "zeroad");
-    let system_program = desktop("arquivos", "Exec=true");
+    let system_program = desktop("arquivos", "Exec=true\nCategories=System;FileManager;");
+    let system_game = desktop("jogo", "Exec=true\nCategories=Game;ActionGame;");
     let mut limits = Limits::default();
     limits.set_age(Some(10));
     let control = Control::Limits(limits.clone());
@@ -631,9 +617,13 @@ fn an_installed_flatpak_is_looked_up_by_its_flatpak_id_and_one_with_no_rating_fo
     assert!(control.allows(&free));
     assert!(!control.allows(&unknown), "no known rating: the switch is off");
     assert!(control.allows(&system_program), "a program of the system is not a Flatpak");
+    assert!(!control.allows(&system_game), "a game of the system with no known rating: the switch is off");
+    let chess = desktop("xadrez", "Exec=true\nCategories=Game;");
+    assert!(control.allows(&chess), "a rating with nothing in it is a rating");
     limits.show_unrated = true;
     let shown = Control::Limits(limits.clone());
     assert!(shown.allows(&unknown) && !shown.allows(&only_flathub));
+    assert!(shown.allows(&system_game) && shown.allows(&system_program));
     // an age that lets the mild one through but not the intense one
     limits.set_age(Some(18));
     assert!(Control::Limits(limits.clone()).allows(&mild));

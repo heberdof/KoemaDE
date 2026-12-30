@@ -248,6 +248,35 @@ fn the_drag_image_goes_away_when_the_drag_is_cancelled() {
     assert_eq!(px(&image, 300, 250), GREEN);
 }
 
+/// Dragged over another program and given up with Esc: the button let go there is a release of a press
+/// that program never had, whether it is read with the Esc or later.
+#[test]
+fn a_drag_given_up_with_esc_leaves_no_release_to_the_program_under_it() {
+    for at_once in [true, false] {
+        let mut koema_comp = Headless::new();
+        let mut other = koema_comp.open_app(300, 300);
+        koema_comp.place(&other, 700, 100);
+        let mut dragger = green_app(&mut koema_comp);
+        start_drag(&mut koema_comp, &mut dragger, None);
+        koema_comp.motion(800.0, 200.0);
+        koema_comp.sync(&mut [&mut other, &mut dragger.app]);
+        koema_comp.chord(&[smithay::input::keyboard::Keycode::new(1 + 8)]);
+        assert!(!koema_comp.state.seat.get_pointer().unwrap().is_grabbed(), "Esc ended it");
+        if !at_once {
+            koema_comp.sync(&mut [&mut other, &mut dragger.app]);
+            koema_comp.motion(810.0, 210.0);
+        }
+        koema_comp.release(BTN_LEFT);
+        koema_comp.roundtrip(&mut other.client);
+        assert_eq!(other.client.events.button_releases, 0, "at once: {at_once}");
+        // the next click is whole
+        koema_comp.click(810.0, 210.0);
+        koema_comp.roundtrip(&mut other.client);
+        let events = &other.client.events;
+        assert_eq!((events.button_presses.len(), events.button_releases), (1, 1));
+    }
+}
+
 #[test]
 fn the_drag_image_is_drawn_in_front_of_the_bar() {
     let mut renderer = software_renderer();

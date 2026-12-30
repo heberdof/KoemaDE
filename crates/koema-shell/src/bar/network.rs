@@ -214,6 +214,7 @@ impl Networks {
         if stacked {
             parts.stack_status();
         }
+        let parts = Rc::new(parts);
         let listed: Rc<RefCell<Listed>> = Rc::default();
         let field = Field::new();
         // below the list, above the error
@@ -222,7 +223,7 @@ impl Networks {
 
         // Conectar, and Enter: the password goes to the source, and the field goes
         let join = {
-            let (source, weak) = (self.source.clone(), Rc::downgrade(&field));
+            let (source, weak, parts) = (self.source.clone(), Rc::downgrade(&field), parts.clone());
             move || {
                 let Some(field) = weak.upgrade() else { return };
                 let Some((ssid, any_length)) = field.asked.borrow().clone() else {
@@ -230,6 +231,8 @@ impl Networks {
                 };
                 let password = field.entry.text();
                 if network::acceptable(&password, any_length) {
+                    // a second Enter presses nothing
+                    parts.hold();
                     field.close();
                     source.join(&ssid, &password);
                 }
@@ -269,6 +272,23 @@ impl Networks {
 
         let source = self.source.clone();
         let show = move |shown: &Shown| {
+            // the field closes when its network leaves, stops being new, or cannot be joined
+            let asked = field.asked.borrow().clone();
+            if let Some((ssid, _)) = asked {
+                let still =
+                    (shown.networks.iter()).any(|network| network.ssid == ssid && network.asks_password);
+                if !still {
+                    // before it goes, and before the row is off: the rest of the password would press the
+                    // button GTK hands the keyboard to
+                    if field.root.focus_child().is_some() {
+                        match shown.available {
+                            true => parts.hold(),
+                            false => (field.root.root()).into_iter().for_each(|root| root.set_focus(None::<&gtk::Widget>)),
+                        }
+                    }
+                    field.close();
+                }
+            }
             let alive = parts.show(&Head {
                 icons: &shown.icons,
                 status: &shown.status,
@@ -281,51 +301,30 @@ impl Networks {
             if !alive {
                 return false;
             }
-            // the field closes when its network leaves, stops being new, or cannot be joined
-            let asked = field.asked.borrow().clone();
-            if let Some((ssid, _)) = asked {
-                let still =
-                    (shown.networks.iter()).any(|network| network.ssid == ssid && network.asks_password);
-                if !still {
-                    field.close();
-                }
-            }
             let mut listed = listed.borrow_mut();
-            let same = listed.len() == shown.networks.len()
-                && (listed.iter().zip(&shown.networks))
-                    .all(|((key, _), network)| key.0 == network.ssid && key.1 == network.secured);
-            // made anew only when the list or its order changes; a button keeps its network
-            if !same {
-                while let Some(child) = parts.items.first_child() {
-                    parts.items.remove(&child);
-                }
-                *listed = (shown.networks.iter())
-                    .map(|network| {
-                        let button = quick_row::item();
-                        let key = (network.ssid.clone(), network.secured);
-                        let (source, clicked) = (source.clone(), key.clone());
-                        let field = Rc::downgrade(&field);
-                        button.connect_clicked(move |_| {
-                            let Some(field) = field.upgrade() else { return };
-                            // a new network with a password: asked here first
-                            let asks = (source.shown().networks.into_iter()).find(|network| {
-                                network.ssid == clicked.0
-                                    && network.secured == clicked.1
-                                    && network.asks_password
-                            });
-                            match asks {
-                                Some(network) => field.open(&network),
-                                None => {
-                                    field.close();
-                                    source.click(&clicked.0, clicked.1);
-                                }
-                            }
-                        });
-                        parts.items.append(&button);
-                        (key, button)
-                    })
-                    .collect();
-            }
+            let keys = (shown.networks.iter())
+                .map(|network| (network.ssid.clone(), network.secured))
+                .collect();
+            parts.list(&mut listed, keys, |key| {
+                let button = quick_row::item();
+                let (source, clicked) = (source.clone(), key.clone());
+                let field = Rc::downgrade(&field);
+                button.connect_clicked(move |_| {
+                    let Some(field) = field.upgrade() else { return };
+                    // a new network with a password: asked here first
+                    let asks = (source.shown().networks.into_iter()).find(|network| {
+                        network.ssid == clicked.0 && network.secured == clicked.1 && network.asks_password
+                    });
+                    match asks {
+                        Some(network) => field.open(&network),
+                        None => {
+                            field.close();
+                            source.click(&clicked.0, clicked.1);
+                        }
+                    }
+                });
+                button
+            });
             for ((_, button), network) in listed.iter().zip(&shown.networks) {
                 quick_row::show_item(
                     button,

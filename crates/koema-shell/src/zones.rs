@@ -268,6 +268,10 @@ fn clock_base_css(scale: f64) -> String {
     if scale > TIGHT_ABOVE {
         // GTK's `line-height` is a factor of the font's own: 0,9 of it is 42 px at 1,5 times
         css.push_str(".taskbar-clock-time, .taskbar-clock-date { line-height: 0.9; }\n");
+        // tight lines still keep apart, by what each bar has left (the small one has them side by side)
+        css.push_str(".taskbar-clock-date { margin-top: 1px; }\n");
+        css.push_str(".taskbar-large .taskbar-clock-date { margin-top: 2px; }\n");
+        css.push_str(".taskbar-small .taskbar-clock-date { margin-top: 0; }\n");
     }
     css
 }
@@ -1001,11 +1005,17 @@ pub fn lyric_letters(width: koema_config::media::Width) -> i32 {
 
 /// The colour of the sung line as Pango attributes, for a colour of the person's own.
 fn lyric_color(color: &koema_config::media::Color) -> Option<pango::AttrList> {
-    let koema_config::media::Color::Custom(hex) = color else { return None };
+    let koema_config::media::Color::Custom(hex) = color else {
+        return None;
+    };
     let rgba = gtk::gdk::RGBA::parse(hex.as_str()).ok()?;
     let part = |v: f32| (v.clamp(0.0, 1.0) * 65535.0) as u16;
     let list = pango::AttrList::new();
-    list.insert(pango::AttrColor::new_foreground(part(rgba.red()), part(rgba.green()), part(rgba.blue())));
+    list.insert(pango::AttrColor::new_foreground(
+        part(rgba.red()),
+        part(rgba.green()),
+        part(rgba.blue()),
+    ));
     Some(list)
 }
 
@@ -1045,7 +1055,10 @@ pub fn show_media(media: &gtk::Box, shown: Option<&crate::media::Shown>) {
         return;
     };
     // the sung line: in the place of the song's name, or beside the buttons
-    let sung = shown.lyrics.as_ref().and_then(|lyrics| Some((lyrics.sung(shown.playing)?, &lyrics.style)));
+    let sung = shown
+        .lyrics
+        .as_ref()
+        .and_then(|lyrics| Some((lyrics.sung(shown.playing)?, &lyrics.style)));
     let in_title = sung.is_some_and(|(_, style)| style.in_title);
     title.set_label(match sung {
         Some((line, _)) if in_title => line,

@@ -55,6 +55,7 @@ const XML: &str = r#"<node>
   <property name="RealName" type="s" access="read"/>
   <property name="IconFile" type="s" access="read"/>
   <property name="AccountType" type="i" access="read"/>
+  <property name="PasswordMode" type="i" access="read"/>
   <signal name="Changed"/>
 </interface>
 <interface name="com.endlessm.ParentalControls.AppFilter">
@@ -129,6 +130,7 @@ fn user_properties(uid: u32, user_name: &str, real_name: &str, administrator: bo
         ("RealName".to_owned(), real_name.to_variant()),
         ("IconFile".to_owned(), "".to_variant()),
         ("AccountType".to_owned(), i32::from(administrator).to_variant()),
+        ("PasswordMode".to_owned(), 0i32.to_variant()),
         ("Uid".to_owned(), u64::from(uid).to_variant()),
     ])
 }
@@ -499,6 +501,11 @@ impl Accounts {
             "AccountType",
             i32::from(administrator).to_variant(),
         );
+    }
+
+    /// The account is left without a password (2), or has one (0).
+    pub fn password_mode_elsewhere(&self, mode: i32) {
+        self.service.set(&self.path, USER, "PasswordMode", mode.to_variant());
     }
 
     /// Another program makes the account an administrator, or not.

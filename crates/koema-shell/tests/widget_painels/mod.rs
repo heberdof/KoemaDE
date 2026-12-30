@@ -694,6 +694,44 @@ fn the_ilha_sings_the_announced_line_and_the_painel_has_the_lyrics_with_no_reque
     assert_eq!(server.count(), 0, "nothing was asked of the network");
 }
 
+/// A verse and its translation at one time: the Ilha sings the verse, and the Painel de mídia, which has
+/// both, keeps the last of the two as the line sung now, larger than the other.
+#[test]
+fn of_a_verse_and_its_translation_the_ilha_sings_the_first_and_the_painel_marks_the_last() {
+    use crate::fake_player::{FakePlayer, song};
+    use glib::variant::ToVariant;
+    let runtime_dir = runtime_dir("letras-traducao");
+    pin(&runtime_dir, &[]);
+    island(&runtime_dir, "[[bar]]\nname = \"main\"\nright = [\"media\"]\n");
+    std::fs::write(runtime_dir.join("config/koema/media.toml"), "lyrics = true\n").unwrap();
+    let bus = Bus::start("letras-traducao");
+    let mut state = song("Faixa Inventada", &["Ana Inventada"], "Playing");
+    state.metadata.insert("mpris:length".to_owned(), 400_000_000i64.to_variant());
+    state.position_us = 1_000_000;
+    state.metadata.insert(
+        "xesam:asText".to_owned(),
+        "[00:00.00]verso inventado\n[00:00.00]invented verse\n[05:00.00]outro".to_variant(),
+    );
+    let _player = FakePlayer::start(&bus.address, "org.mpris.MediaPlayer2.fake", state);
+    let seen = Seen::start("shell-letras-traducao");
+    let mut koema_comp = KoemaComp::new();
+    koema_comp.add_monitor("1", SIZE);
+    let mut shell = real_shell(&runtime_dir, None, Some(&bus), Some(&seen));
+    let widget = widget(&mut koema_comp, &mut shell, &seen, "Faixa Inventada – Ana Inventada");
+    koema_comp.run_until(&mut shell, "the verse on the Ilha", |_, _| {
+        island_window(&seen.screen(), "main", "headless-1").says("verso inventado").then_some(())
+    });
+    seen.click(&widget);
+    koema_comp.run_until(&mut shell, "the Painel", |k, s| k.panel_with_the_keyboard(s));
+    let height = |line: &str| {
+        let painel = window(&seen, "Mídia");
+        painel.find("label", line).map(|label| seen.extents(label).3)
+    };
+    koema_comp.run_until(&mut shell, "the translation marked, not the verse", |_, _| {
+        (height("invented verse")? > height("verso inventado")?).then_some(())
+    });
+}
+
 /// A synced lyric of `count` made-up lines, one every ten seconds from the first second.
 fn long_lyrics(count: usize) -> String {
     (0..count)
@@ -861,4 +899,168 @@ fn the_line_sung_stays_in_the_middle_of_a_long_lyric() {
         let (_, line_top, _, line_height) = seen.place(screen.find("label", "Verso 21 de uma canção inventada")?)?;
         (((top + height / 2) - (line_top + line_height / 2)).abs() <= 2).then_some(())
     });
+}
+
+/// Enter pressed twice on what dismisses one Notificação of the Histórico: the others stay.
+#[test]
+fn a_second_enter_after_dismissing_a_notification_leaves_the_others() {
+    for at_once in [true, false] {
+        let runtime_dir = runtime_dir(&format!("painel-dispensar-{at_once}"));
+        pin(&runtime_dir, &[]);
+        island(&runtime_dir, "[[bar]]\nname = \"main\"\nleft = [\"notifications\"]\n");
+        let bus = Bus::start(&format!("with-koema-comp-painel-dispensar-{at_once}"));
+        let probe = bus.connect();
+        let seen = Seen::start(&format!("shell-painel-dispensar-{at_once}"));
+        let mut koema_comp = KoemaComp::new();
+        koema_comp.add_monitor("1", SIZE);
+        let mut shell = real_shell(&runtime_dir, None, Some(&bus), Some(&seen));
+        koema_comp.run_until(&mut shell, "the shell answering", |k, s| {
+            k.islands(s, 1)
+                .filter(|_| owner(&probe, "org.freedesktop.Notifications").is_some())
+        });
+        for summary in ["uma", "duas", "tres"] {
+            notify(&bus, summary, 500, 1);
+            koema_comp.run_until(&mut shell, "its Aviso", |k, _| k.avisos_when(1));
+            koema_comp.run_until(&mut shell, "its Aviso gone", |k, _| k.avisos_when(0));
+        }
+        let count = widget(&mut koema_comp, &mut shell, &seen, "Notificações");
+        seen.click(&count);
+        let painel = || window(&seen, "Notificações");
+        let left = || painel().all("button").iter().filter(|button| button.name == "Dispensar").count();
+        koema_comp.run_until(&mut shell, "the three", |k, s| {
+            k.panel_with_the_keyboard(s)?;
+            (left() == 3).then_some(())
+        });
+        koema_comp.idle(&mut shell);
+        tab_to(&mut koema_comp, &mut shell, &seen, "Notificações", "button", "Dispensar");
+        koema_comp.type_key(KEY_ENTER);
+        if !at_once {
+            koema_comp.run_until(&mut shell, "one gone", |_, _| (left() == 2).then_some(()));
+        }
+        koema_comp.type_key(KEY_ENTER);
+        koema_comp.idle(&mut shell);
+        thread::sleep(Duration::from_millis(500));
+        koema_comp.idle(&mut shell);
+        assert_eq!(left(), 2, "at once: {at_once}\n{}", painel().dump());
+        let on = || {
+            (painel().nodes().iter().filter(|node| node.focused))
+                .map(|node| format!("{} {}", node.role, node.name))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(on(), ["group Teste, duas"], "at once: {at_once}");
+        // the next one is a Tab away, and Limpar, back from it, leaves the keyboard on what it says
+        tab_to(&mut koema_comp, &mut shell, &seen, "Notificações", "button", "Dispensar");
+        tab_to(&mut koema_comp, &mut shell, &seen, "Notificações", "button", "Limpar");
+        for _ in 0..2 {
+            koema_comp.type_key(KEY_ENTER);
+            koema_comp.run_until(&mut shell, "empty", |_, _| {
+                painel().says("Nenhuma notificação").then_some(())
+            });
+        }
+        koema_comp.idle(&mut shell);
+        assert_eq!(on(), ["group Nenhuma notificação"], "at once: {at_once}");
+        assert!(!painel().find("switch", "Não perturbe").unwrap().chosen);
+        // one that comes takes that line's place: the keyboard is on it, not on a button of it
+        notify(&bus, "nova", 500, 1);
+        koema_comp.run_until(&mut shell, "the new one", |_, _| (left() == 1).then_some(()));
+        koema_comp.idle(&mut shell);
+        assert_eq!(on(), ["group Teste, nova"], "at once: {at_once}");
+    }
+}
+
+/// Not compared: pictures of the ring on a Notificação of the Histórico and on the line that says that
+/// there is none, in the four looks. Run with the folder for the PNGs in `KOEMA_PICTURES`.
+#[test]
+#[ignore]
+fn pictures_of_the_ring_in_the_historico() {
+    let Some(mut camera) = camera::Camera::new() else { return };
+    let runtime_dir = runtime_dir("fotos-anel-historico");
+    pin(&runtime_dir, &[]);
+    island(&runtime_dir, "[[bar]]\nname = \"main\"\nleft = [\"notifications\"]\n");
+    let bus = Bus::start("fotos-anel-historico");
+    let probe = bus.connect();
+    let seen = Seen::start("fotos-anel-historico");
+    let mut koema_comp = KoemaComp::new();
+    koema_comp.add_monitor("1", SIZE);
+    let mut shell = real_shell(&runtime_dir, None, Some(&bus), Some(&seen));
+    koema_comp.run_until(&mut shell, "the shell answering", |k, s| {
+        k.islands(s, 1)
+            .filter(|_| owner(&probe, "org.freedesktop.Notifications").is_some())
+    });
+    for summary in ["uma", "duas", "tres"] {
+        notify(&bus, summary, 500, 1);
+        koema_comp.run_until(&mut shell, "its Aviso", |k, _| k.avisos_when(1));
+        koema_comp.run_until(&mut shell, "its Aviso gone", |k, _| k.avisos_when(0));
+    }
+    let count = widget(&mut koema_comp, &mut shell, &seen, "Notificações");
+    seen.click(&count);
+    koema_comp.run_until(&mut shell, "the Painel", |k, s| k.panel_with_the_keyboard(s));
+    koema_comp.idle(&mut shell);
+    let config = runtime_dir.join("config/koema");
+    for (button, picture) in [("Dispensar", "notificacao"), ("Limpar", "notificacao-nenhuma")] {
+        tab_to(&mut koema_comp, &mut shell, &seen, "Notificações", "button", button);
+        koema_comp.type_key(KEY_ENTER);
+        for (look, appearance, theme) in [
+            ("escuro", "", ""),
+            ("claro", "", "theme = \"Koema Claro\"\n"),
+            ("texto-grande", "[accessibility]\ntext_scale = 1.5\n", ""),
+            ("alto-contraste", "[accessibility]\nhigh_contrast = true\n", ""),
+        ] {
+            std::fs::write(config.join("appearance.toml"), appearance).unwrap();
+            std::fs::write(config.join("shell.toml"), theme).unwrap();
+            koema_comp.state.load_config(&config);
+            for _ in 0..3 {
+                thread::sleep(Duration::from_millis(500));
+                koema_comp.idle(&mut shell);
+            }
+            let output = koema_comp.outputs[0].clone();
+            camera.take(&mut koema_comp.state, &output, &format!("anel-{picture}-{look}"));
+        }
+    }
+}
+
+/// Enter pressed twice on a network's password: no other network is joined, left or asked about.
+#[test]
+fn a_second_enter_after_a_networks_password_touches_no_other() {
+    use crate::private_nm::{Nm, ap};
+    for at_once in [true, false] {
+        let runtime_dir = runtime_dir(&format!("painel-rede-senha-{at_once}"));
+        pin(&runtime_dir, &[]);
+        island(&runtime_dir, "[[bar]]\nname = \"main\"\nright = [\"network\"]\n");
+        let system = Bus::system(&runtime_dir);
+        let aps = vec![ap(b"Nova", 90, true), ap(b"Mercado", 30, false)];
+        let nm = Nm::start(&system.address, Some(true), false, aps, &[]);
+        nm.script.lock().unwrap().password = "senhacerta";
+        let seen = Seen::start(&format!("shell-painel-rede-senha-{at_once}"));
+        let mut koema_comp = KoemaComp::new();
+        koema_comp.add_monitor("1", SIZE);
+        let mut shell = real_shell(&runtime_dir, None, None, Some(&seen));
+        let widget = widget(&mut koema_comp, &mut shell, &seen, "Rede");
+        koema_comp.idle(&mut shell);
+        seen.click(&widget);
+        koema_comp.run_until(&mut shell, "the Painel", |k, s| k.panel_with_the_keyboard(s));
+        let painel = || window(&seen, "Rede");
+        let nova = koema_comp.run_until(&mut shell, "the networks", |_, _| {
+            painel().find("button", "Nova").filter(|b| b.sensitive).cloned()
+        });
+        seen.click(&nova);
+        let asked = || painel().find("button", "Conectar").is_some();
+        koema_comp.run_until(&mut shell, "the field", |_, _| asked().then_some(()));
+        koema_comp.idle(&mut shell);
+        koema_comp.type_text("senhacerta");
+        koema_comp.idle(&mut shell);
+        koema_comp.type_key(KEY_ENTER);
+        if !at_once {
+            koema_comp.run_until(&mut shell, "the field gone", |_, _| (!asked()).then_some(()));
+        }
+        koema_comp.type_key(KEY_ENTER);
+        koema_comp.idle(&mut shell);
+        thread::sleep(Duration::from_millis(700));
+        koema_comp.idle(&mut shell);
+        let calls: Vec<_> = (nm.service.calls().into_iter())
+            .filter(|call| call.contains("ctivate"))
+            .collect();
+        assert_eq!(calls.len(), 1, "at once: {at_once}, {calls:?}\n{}", painel().dump());
+        assert!(nm.wifi_enabled());
+    }
 }

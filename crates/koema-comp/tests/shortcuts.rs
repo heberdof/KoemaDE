@@ -837,3 +837,126 @@ fn koema_comp_knows_the_painel_by_the_executable_beside_its_own() {
         "another program"
     );
 }
+
+/// The process of a copy of `cat` at `path`, running.
+fn running_copy(path: &Path) -> std::process::Child {
+    use std::{
+        io::{Read, Write},
+        process::Stdio,
+    };
+    // by another process: one written by this one may still be open in a child of another test
+    let copy = Command::new("cp").args(["--remove-destination", "/usr/bin/cat"]).arg(path).status();
+    assert!(copy.unwrap().success());
+    let mut child = (Command::new(path).env_clear())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // it has answered, so it is the copy that runs and no longer this program's fork
+    child.stdin.as_mut().unwrap().write_all(b"x").unwrap();
+    child.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
+    child
+}
+
+/// An update puts another file in the place of the program that runs: it is still the Painel, or the
+/// portal. Of a file only named as the kernel names a replaced one, nothing is granted.
+#[test]
+fn the_painel_and_the_portal_replaced_by_an_update_are_still_known() {
+    let dir = Path::new(TMP).join("replaced-by-an-update");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::fs::canonicalize(dir).unwrap();
+    let painel = dir.join("koema-painel");
+    // as pacman does: the new file is written beside it and takes its name
+    let update = || {
+        std::fs::write(dir.join("new"), "the new version").unwrap();
+        std::fs::rename(dir.join("new"), &painel).unwrap();
+    };
+    // the same file as the Painel beside Koema Comp and as the portal
+    let known = |child: &std::process::Child| {
+        let pid = child.id() as i32;
+        (
+            koema_comp::shell::runs_painel(pid, &dir.join("koema-comp")),
+            koema_comp::shell::runs_screencast_portal(pid, &painel),
+        )
+    };
+    let mut seen = Vec::new();
+
+    let mut running = running_copy(&painel);
+    seen.push(("running", known(&running)));
+    update();
+    seen.push(("replaced", known(&running)));
+    std::fs::remove_file(&painel).unwrap();
+    seen.push(("replaced, and none installed", known(&running)));
+    running.kill().unwrap();
+    running.wait().unwrap();
+    update();
+    seen.push(("ended", known(&running)));
+
+    // the mark is only text: a file may have it in its name
+    let named = dir.join("koema-painel (deleted)");
+    let mut posing = running_copy(&named);
+    seen.push(("named so", known(&posing)));
+    std::fs::remove_file(&named).unwrap();
+    seen.push(("named so, and removed", known(&posing)));
+    posing.kill().unwrap();
+    posing.wait().unwrap();
+
+    // replaced, but with another name left: not what an update leaves
+    let mut linked = running_copy(&painel);
+    std::fs::hard_link(&painel, dir.join("another name")).unwrap();
+    update();
+    seen.push(("with another name", known(&linked)));
+    linked.kill().unwrap();
+    linked.wait().unwrap();
+
+    let expected = [
+        ("running", true),
+        ("replaced", true),
+        ("replaced, and none installed", false),
+        ("ended", false),
+        ("named so", false),
+        ("named so, and removed", false),
+        ("with another name", false),
+    ];
+    assert_eq!(seen, expected.map(|(when, is)| (when, (is, is))));
+}
+
+/// A process that turns from a program with no file left into one only named as a replaced one, and back,
+/// as fast as it can: what is known of the first is not taken for the second.
+#[test]
+fn a_program_that_changes_while_it_is_looked_at_is_not_the_painel() {
+    use std::time::{Duration, Instant};
+    let dir = Path::new(TMP).join("changes-while-looked-at");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::fs::canonicalize(dir).unwrap();
+    let painel = dir.join("koema-painel");
+    std::fs::write(&painel, "the Painel installed").unwrap();
+    let (gone, named) = (dir.join("gone"), dir.join("koema-painel (deleted)"));
+    for copy in [&gone, &named] {
+        assert!(Command::new("cp").arg("/usr/bin/bash").arg(copy).status().unwrap().success());
+    }
+    // the file without a name is started again by the descriptor it is kept open with
+    let turns = r#"if [ "$0" = gone ]; then exec "$NAMED" -c "$TURNS" named; else exec /proc/self/fd/3 -c "$TURNS" gone; fi"#;
+    let mut turning = (Command::new("/usr/bin/bash").env_clear())
+        .args(["-c", r#"exec 3<"$GONE"; /usr/bin/rm "$GONE"; exec "$NAMED" -c "$TURNS" named"#])
+        .envs([("GONE", gone.as_os_str()), ("NAMED", named.as_os_str()), ("TURNS", turns.as_ref())])
+        .spawn()
+        .unwrap();
+    let pid = turning.id() as i32;
+    let (mut taken, mut as_gone, mut as_named) = (0, 0, 0);
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end {
+        taken += u32::from(koema_comp::shell::runs_screencast_portal(pid, &painel));
+        match std::fs::read_link(format!("/proc/{pid}/exe")) {
+            Ok(program) if program == named => as_named += 1,
+            Ok(program) if program.starts_with(&dir) => as_gone += 1,
+            _ => {}
+        }
+    }
+    turning.kill().unwrap();
+    turning.wait().unwrap();
+    assert!(as_gone > 0 && as_named > 0, "it changed: {as_gone} and {as_named}");
+    assert_eq!(taken, 0, "of {}", as_gone + as_named);
+}

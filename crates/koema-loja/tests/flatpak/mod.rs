@@ -522,6 +522,10 @@ fn turning_it_off_removes_nothing_says_what_stays_and_asks_before_removing() {
     koema_comp.wait(&mut loja, Duration::from_secs(1));
     assert!(world::calls_of(&world.flat, "Plan").is_empty() && world::calls_of(&world.flat, "Run").is_empty());
     // the person asks: each app asks before it goes
+    // coming back to it with Esc does not put the keyboard on the button that removes them
+    enter_twice::search_and_come_back(&mut koema_comp, &mut loja, &world, "the question again", |s| s.find("button", "Remover esses aplicativos").is_some());
+    let page = koema_comp.read(&mut loja, &world.seen);
+    assert!(page.all("group").iter().any(|group| group.focused && group.name == "Configurações"), "{}", page.dump());
     press(&mut koema_comp, &mut loja, &world, "Remover esses aplicativos");
     // in the Fila, each with its own question
     koema_comp.chord(&mut loja, &[CTRL, F]);
@@ -873,7 +877,7 @@ fn the_categories_take_the_joined_catalogue() {
 }
 
 /// The Fila's page, reached from the search by the keyboard.
-fn open_the_fila(koema_comp: &mut KoemaComp, loja: &mut Loja, world: &World) {
+pub fn open_the_fila(koema_comp: &mut KoemaComp, loja: &mut Loja, world: &World) {
     koema_comp.chord(loja, &[CTRL, F]);
     koema_comp.chord(loja, &[SHIFT, TAB]);
     if !koema_comp.read(loja, &world.seen).all("list item").iter().any(|row| row.focused && row.name.starts_with("Fila")) {
@@ -922,7 +926,8 @@ fn a_removal_whose_plan_changed_is_shown_and_asked_again() {
 #[test]
 fn when_the_catalogue_changes_the_page_the_card_with_the_keyboard_keeps_it() {
     let mut slow = setup();
-    slow.flatpak.files = vec![("delay-State", "4".to_owned())];
+    // time for the page and the keys before Flathub's cards come, on a busy machine too
+    slow.flatpak.files = vec![("delay-State", "10".to_owned())];
     let (mut koema_comp, mut loja, world) = open("fonte-foco", &slow);
     pictures::section(&mut koema_comp, &mut loja, &world, "Utilitários");
     koema_comp.until(&mut loja, &world.seen, "the category", |s| s.all("grid cell").iter().any(|cell| !cell.name.is_empty()));
@@ -932,8 +937,10 @@ fn when_the_catalogue_changes_the_page_the_card_with_the_keyboard_keeps_it() {
     let before = koema_comp.until(&mut loja, &world.seen, "a card with the keyboard", |s| s.all("grid cell").iter().any(|cell| cell.focused));
     let card = before.all("grid cell").iter().find(|cell| cell.focused).unwrap().name.clone();
     // Flathub's cards come, the page is built again with them, and the keyboard is on the same card
-    let after = koema_comp.until(&mut loja, &world.seen, "the catalogue joined", |s| s.find("grid cell", "Zimbro").is_some());
-    assert!(after.all("grid cell").iter().any(|cell| cell.focused && cell.name == card), "{card}: {}", after.dump());
+    // (it goes there a moment after the page is shown)
+    koema_comp.until(&mut loja, &world.seen, &format!("the catalogue joined, the keyboard on {card}"), |s| {
+        s.find("grid cell", "Zimbro").is_some() && s.all("grid cell").iter().any(|cell| cell.focused && cell.name == card)
+    });
 }
 
 #[test]
@@ -962,4 +969,118 @@ fn a_flatpakref_opens_the_page_of_its_app_with_flatpak_chosen_and_installs_nothi
     assert!(page.find("radio", FLATPAK_RADIO).is_some_and(|radio| radio.chosen), "{}", page.dump());
     koema_comp.wait(&mut loja, Duration::from_secs(1));
     assert!(world::calls_of(&world.flat, "Plan").is_empty(), "{:?}", world::calls(&world.flat));
+}
+
+#[test]
+fn a_page_of_a_flatpak_that_is_left_leaves_no_widget_alive() {
+    let (setup, sobras) = counting_what_is_left("sobras-flatpak-conta", setup());
+    let (mut koema_comp, mut loja, world) = open("sobras-flatpak", &setup);
+    for _ in 0..3 {
+        // in both places, with the choice of where from; and installed, only of Flathub. What Flathub and the
+        // reviews answer later than the size is not waited for: a leak made by those lines is not seen here
+        for (query, name) in [("faisca", "Faísca"), ("chama", "Chama")] {
+            open_card(&mut koema_comp, &mut loja, &world, query, name);
+            koema_comp.until(&mut loja, &world.seen, "a size", |s| has(s, "\u{a0}MB"));
+            koema_comp.type_key(&mut loja, ESC);
+            koema_comp.type_key(&mut loja, ESC);
+            koema_comp.until(&mut loja, &world.seen, "the Início again", |s| s.find("heading", "Destaques").is_some() && !s.says("Resultados para"));
+        }
+    }
+    pictures::section(&mut koema_comp, &mut loja, &world, "Configurações");
+    nothing_is_left(&mut koema_comp, &mut loja, &world, &sobras);
+}
+
+/// "Instalar" of Zimbro cancelled in the Fila after `bases` (id and name) came in: the page then, and what a screen
+/// reader heard of it. `words` are "Instalar", "Fila" and "Cancelar" in the language of the Loja.
+fn cancelled_after(name: &str, setup: Setup, words: [&str; 3], bases: &[(&str, &str)]) -> (KoemaComp, Loja, World, seen::Screen, Vec<String>) {
+    let [install, queue, cancel] = words;
+    let (mut koema_comp, mut loja, world) = open(name, &setup);
+    let installation = world.flat.join("installation");
+    let base = |id: &str, name: &str| koema_flatpak::Installed {
+        id: id.into(),
+        name: name.into(),
+        kind: koema_flatpak::Kind::Runtime,
+        ..world::state(&installation, true, Hub::Real, &[Inst { id: "x", name: "x", size: 900_000_000, eol: None }]).installed.remove(0)
+    };
+    // one more base comes along, and one that no part of this installing was there before
+    let mut plan = world::operations("org.lagoa.Faisca", koema_flatpak::Action::Install, world::METADATA, true);
+    plan.insert(1, koema_flatpak::Operation { id: "org.x.Codecs".into(), ..plan[0].clone() });
+    world::write(&world.flat, "plan-install.json", &world::plan_json(plan));
+    let mut state = world::state(&installation, true, Hub::Real, &setup.flatpak.installed);
+    state.installed.push(base("org.y.Older", "Older Platform"));
+    let reply = |state: &koema_flatpak::State| serde_json::to_string(&koema_flatpak::protocol::Reply::State(state.clone())).unwrap();
+    world::write(&world.flat, "state.json", &reply(&state));
+    state.installed.extend(bases.iter().map(|(id, name)| base(id, name)));
+    std::fs::create_dir_all(world.flat.join("after-cancel")).unwrap();
+    world::write(&world.flat, "after-cancel/state.json", &reply(&state));
+
+    // `open_card` waits for the words of the page in Portuguese
+    koema_comp.chord(&mut loja, &[CTRL, F]);
+    koema_comp.type_text(&mut loja, "zimbro");
+    koema_comp.until(&mut loja, &world.seen, "the result", |s| s.find("list item", "Zimbro").is_some());
+    koema_comp.type_key(&mut loja, DOWN);
+    koema_comp.type_key(&mut loja, ENTER);
+    koema_comp.until(&mut loja, &world.seen, "Instalar", |s| s.find("button", install).is_some_and(|b| b.sensitive));
+    press(&mut koema_comp, &mut loja, &world, install);
+    koema_comp.until(&mut loja, &world.seen, "the question", |s| s.find("button", cancel).is_some());
+    answer_yes(&mut koema_comp, &mut loja, &world, install);
+    koema_comp.until(&mut loja, &world.seen, "the progress", |s| s.nodes().iter().any(|n| n.name.ends_with('%')));
+    koema_comp.chord(&mut loja, &[CTRL, F]);
+    koema_comp.chord(&mut loja, &[SHIFT, TAB]);
+    if !koema_comp.read(&mut loja, &world.seen).all("list item").iter().any(|row| row.focused && row.name.starts_with(queue)) {
+        koema_comp.type_key(&mut loja, UP);
+    }
+    koema_comp.type_key(&mut loja, ENTER);
+    koema_comp.until(&mut loja, &world.seen, "the Fila", |s| s.find("group", queue).is_some() && s.find("button", cancel).is_some());
+    let said = world.seen.announcements();
+    press(&mut koema_comp, &mut loja, &world, cancel);
+    koema_comp.until(&mut loja, &world.seen, "the end", |s| s.find("button", cancel).is_none());
+    koema_comp.wait(&mut loja, Duration::from_millis(1500));
+    let page = koema_comp.read(&mut loja, &world.seen);
+    let said = said.take();
+    (koema_comp, loja, world, page, said)
+}
+
+const IN_PORTUGUESE: [&str; 3] = ["Instalar", "Fila", "Cancelar"];
+
+#[test]
+fn a_cancel_after_the_base_came_in_says_that_the_base_stayed() {
+    let (_koema_comp, _loja, _world, page, said) = cancelled_after("base-ficou", setup(), IN_PORTUGUESE, &[("org.x.Platform", "Base Comum")]);
+    assert!(has(&page, "O que veio antes ficou instalado: Base Comum.") && has(&page, "Foi cancelado. Nada ficou pela metade."), "{}", page.dump());
+    assert_eq!(said, ["Zimbro. O que veio antes ficou instalado: Base Comum. Foi cancelado. Nada ficou pela metade."]);
+}
+
+#[test]
+fn a_cancel_after_two_bases_came_in_names_both() {
+    let bases = [("org.x.Platform", "Base Comum"), ("org.x.Codecs", "org.x.Codecs")];
+    let (_koema_comp, _loja, _world, page, said) = cancelled_after("bases-ficaram", setup(), IN_PORTUGUESE, &bases);
+    assert!(has(&page, "O que veio antes ficou instalado: Base Comum, org.x.Codecs."), "{}", page.dump());
+    assert_eq!(said, ["Zimbro. O que veio antes ficou instalado: Base Comum, org.x.Codecs. Foi cancelado. Nada ficou pela metade."]);
+}
+
+#[test]
+fn a_cancel_before_anything_came_in_says_only_that_nothing_is_half_done() {
+    let (_koema_comp, _loja, _world, page, said) = cancelled_after("nada-ficou", setup(), IN_PORTUGUESE, &[]);
+    assert!(has(&page, "Foi cancelado. Nada ficou pela metade.") && !has(&page, "ficou instalado"), "{}", page.dump());
+    assert_eq!(said, ["Zimbro. Foi cancelado. Nada ficou pela metade."]);
+}
+
+/// Pictures for a person to look at, not compared.
+#[test]
+#[ignore = "pictures"]
+fn pictures_of_a_cancel_that_left_the_base() {
+    let mut camera = pictures::camera();
+    for (language, words) in [("pt", IN_PORTUGUESE), ("en", ["Install", "Queue", "Cancel"]), ("es", ["Instalar", "Cola", "Cancelar"])] {
+        for (theme, shell) in [("escuro", pictures::DARK), ("claro", pictures::LIGHT)] {
+            let setup = Setup {
+                locale: if language == "pt" { Setup::default().locale } else { "en_US.UTF-8" },
+                language: (language != "pt").then_some(language),
+                files: vec![("store.toml", ON), ("shell.toml", shell)],
+                ..setup()
+            };
+            let bases = [("org.x.Platform", "GNOME Application Platform version 50"), ("org.x.Codecs", "Codecs Extra Extension")];
+            let (mut koema_comp, mut loja, ..) = cancelled_after(&format!("foto-base-{language}-{theme}"), setup, words, &bases);
+            pictures::shoot(&mut koema_comp, &mut loja, &mut camera, &format!("{language}-{theme}"));
+        }
+    }
 }

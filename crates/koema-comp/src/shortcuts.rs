@@ -113,6 +113,25 @@ impl State {
                 shortcut.filter(|s| matches!(s, Shortcut::Action(Action::Quit) | Shortcut::SwitchVt(_)));
             tap = None;
         }
+        // the Koema Shell asks a password: nothing opens behind its window. The key of a shortcut
+        // locked here goes nowhere, or the Enter or Esc of a chord would be the window's; but with no
+        // Ctrl, Alt nor Super, Esc, Enter, Tab and what types a character are. What still works is
+        // another TTY and the lock, the ways out, the layout, to type the password, the screen reader,
+        // and the volume, brightness and media keys; locked, the lock has its own rule
+        if !self.is_locked() && self.password_window_up() {
+            let its_own = !(mods.ctrl || mods.alt || mods.logo)
+                && keysym.raw_syms().iter().any(|sym| sym.key_char().is_some());
+            shortcut = match shortcut {
+                Some(Shortcut::SwitchVt(_)) => shortcut,
+                Some(Shortcut::Action(Action::Lock | Action::SwitchLayout | Action::ToggleScreenReader)) => {
+                    shortcut
+                }
+                Some(Shortcut::Action(action)) if action.is_media_key() => shortcut,
+                Some(_) if !its_own => Some(Shortcut::Ignore),
+                _ => None,
+            };
+            tap = None;
+        }
         // the area of a screenshot is being chosen: the keyboard is its alone, but for Esc, which
         // cancels, and the ways out
         if self.choosing_area() {
@@ -205,6 +224,11 @@ impl State {
                 )
             });
             tap = None;
+        }
+        // typed on, as a window told to close came: the shortcuts run, and the rest is for nobody
+        let modifier = keysym.raw_syms().iter().any(|sym| sym.is_modifier_key());
+        if shortcut.is_none() && !modifier && self.typed_for_another() {
+            shortcut = Some(Shortcut::Ignore);
         }
         self.super_tap = tap;
         match shortcut {
@@ -306,7 +330,7 @@ impl State {
         match (action, active) {
             (Action::OpenTerminal, _) => self.open_terminal(),
             (Action::OpenBrowser, _) => self.open_browser(),
-            (Action::CloseWindow, Some(window)) => window.close(),
+            (Action::CloseWindow, Some(window)) => self.ask_to_close(&window, false),
             (Action::MaximizeWindow, Some(window)) => self.set_maximized(&window, true),
             (Action::RestoreWindow, Some(window)) => self.set_maximized(&window, false),
             (Action::UnminimizeWindow, _) => self.unminimize_last(),

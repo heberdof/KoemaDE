@@ -19,7 +19,7 @@ use fake_player::{FakePlayer, State, song};
 use glib::variant::ToVariant;
 use koema_config::media::{Color, Options, Size, Width};
 use koema_shell::media::{
-    LyricsState, Player, Shown,
+    LyricsShown, LyricsState, Player, Shown,
     dbus::Source,
     lyrics::{self, Found, Request},
     net::Net,
@@ -81,13 +81,7 @@ fn rig(server: &Server, options: Options, state: State, tweak: impl FnOnce(&mut 
     let player = FakePlayer::start(&bus.address, "org.mpris.MediaPlayer2.fake", state);
     let mut net = Net::to(&server.target());
     tweak(&mut net);
-    let connection = gio::DBusConnection::for_address_sync(
-        &bus.address,
-        gio::DBusConnectionFlags::AUTHENTICATION_CLIENT | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
-        None,
-        None::<&gio::Cancellable>,
-    )
-    .unwrap();
+    let connection = bus.connect();
     let told = std::rc::Rc::new(std::cell::RefCell::new((0, None)));
     let teller = told.clone();
     let source = Source::start_with(&connection, net, options, move |source| {
@@ -112,6 +106,50 @@ fn json(text: &str) -> Reply {
 const GOT: &str = r#"{"trackName":"Canção Inventada","artistName":"Ana Inventada","duration":200,"instrumental":false,"plainLyrics":"um\ndois","syncedLyrics":"[00:01.00] um\n[00:03.50] dois"}"#;
 
 // ---- the text, the rules ----
+
+/// As Onda reads it: milliseconds, a positive one bringing the words forward.
+#[test]
+fn the_offset_of_a_file_moves_every_time_in_it() {
+    let at_two = |tag: &str| {
+        let lyrics = lyrics::parse(&format!("[00:00.00]um\n{tag}\n[00:02.00]dois")).unwrap();
+        (lyrics.lines.iter().map(|l| l.at.unwrap()).collect::<Vec<_>>(), lyrics.line_at(1.7))
+    };
+    assert_eq!(at_two("[offset:+500]"), (vec![-0.5, 1.5], Some(1)));
+    assert_eq!(at_two("[offset:-500]"), (vec![0.5, 2.5], Some(0)));
+    assert_eq!(at_two("[OFFSET: 500]"), (vec![-0.5, 1.5], Some(1)));
+    assert_eq!(at_two("[offset:soon]"), (vec![0.0, 2.0], Some(0)));
+    // after another tag of the file, and after a space
+    assert_eq!(at_two("[ar:Ana][offset:+500]"), (vec![-0.5, 1.5], Some(1)));
+    assert_eq!(at_two("[by: Ana] [offset:+500]"), (vec![-0.5, 1.5], Some(1)));
+    let spaced = lyrics::parse("[00:01.00] [00:03.00] [au:Ana] coro\n[00:05.00] [Refrão: Ana]").unwrap();
+    let read: Vec<(f64, &str)> = spaced.lines.iter().map(|l| (l.at.unwrap(), l.text.as_str())).collect();
+    assert_eq!(read, [(1.0, "coro"), (3.0, "coro"), (5.0, "[Refrão: Ana]")]);
+}
+
+/// A verse and its translation at one time: the Ilha has one line, the first of the two in the file.
+#[test]
+fn of_the_lines_with_one_time_the_ilha_has_the_first_with_words() {
+    let sung = |text: &str, seconds: f64| {
+        let lyrics = std::sync::Arc::new(lyrics::parse(text).unwrap());
+        let shown = LyricsShown {
+            state: LyricsState::Found,
+            current: lyrics.line_at(seconds),
+            lyrics: Some(lyrics),
+            from_service: false,
+            style: Default::default(),
+        };
+        shown.sung(true).map(str::to_owned)
+    };
+    let two = "[00:01.00]verso\n[00:01.00]translation\n[00:03.00]outro\n[00:03.00]other";
+    let times = [0.5, 1.0, 2.9, 3.0, 9.0].map(|seconds| sung(two, seconds));
+    assert_eq!(times.each_ref().map(Option::as_deref), [None, Some("verso"), Some("verso"), Some("outro"), Some("outro")]);
+    let at_one = |lines: [&str; 3]| sung(&lines.map(|words| format!("[00:01.00]{words}")).join("\n"), 1.0);
+    assert_eq!(at_one(["um", "dois", "três"]).as_deref(), Some("um"));
+    // one without words is passed over, before or after, and all without words are a pause
+    assert_eq!(at_one(["", "verso", "translation"]).as_deref(), Some("verso"));
+    assert_eq!(at_one(["verso", "", ""]).as_deref(), Some("verso"));
+    assert_eq!(sung("[00:00.00]verso\n[00:01.00]\n[00:01.00]", 1.0), None);
+}
 
 #[test]
 fn synchronised_lyrics_are_read_with_every_time_of_a_line_sorted_and_cut_at_the_limits() {

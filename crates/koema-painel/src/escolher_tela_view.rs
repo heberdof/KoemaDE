@@ -6,12 +6,18 @@
 //! single instance: each request has its own window. The pace is told to Koema Comp, which only
 //! hears the Painel on it, before the line is printed.
 
-use std::{cell::RefCell, io::Read, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    io::Read,
+    rc::Rc,
+};
 
 use gettextrs::gettext;
 use gtk4::{self as gtk, gio, glib, prelude::*};
 use koema_config::appearance::{Appearance, ColorScheme};
 use koema_painel::escolher_tela::{Choice, Kind, parse};
+
+use crate::unread::Unread;
 
 /// The window's app id: Koema Comp keeps this window out of the list of windows it offers.
 const APP_ID: &str = "org.koema.EscolherTela";
@@ -191,6 +197,15 @@ fn window(app: &gtk::Application, choices: &Rc<Vec<Choice>>, chosen: &Chosen) {
     window.add_css_class("koema-painel");
     look(&window);
     window.set_default_widget(Some(&share));
+    // the second Enter of whoever pressed the application's own button shares nothing. From when it first has
+    // the keyboard, which on a slow machine is long after it is made
+    let (unread, first) = (Unread::new(&window), Cell::new(true));
+    unread.deaf_to_writing();
+    window.connect_is_active_notify(move |window| {
+        if window.is_active() && first.replace(false) {
+            unread.asked();
+        }
+    });
 
     let choose = glib::clone!(
         #[strong]

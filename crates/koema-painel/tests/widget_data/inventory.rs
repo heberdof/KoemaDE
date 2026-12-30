@@ -7,11 +7,11 @@ use std::fmt::Write;
 
 use koema_painel::pages_with;
 
-use super::config_dir;
+use super::short_dir;
 
 /// What every page shows with no file and no Koema Comp: one line for each option.
 fn inventory() -> String {
-    let mut pages = pages_with(&config_dir("inventory"), None);
+    let mut pages = pages_with(&short_dir::fresh("widget-data-inventory"), None);
     pages.sort_by_key(|page| page.id);
     let mut out = String::new();
     for page in &pages {

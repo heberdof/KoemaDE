@@ -20,11 +20,13 @@ use std::{
 use gettextrs::gettext;
 use gtk4::{self as gtk, gio, glib, pango, prelude::*};
 use koema_shell::bluetooth::{Asking, DeviceShown, NearbyShown, Question, Shown, dbus::Source};
+use koema_shell::in_view::keep_in_view;
 
 use crate::{
     layout::{self, Group, Line},
     network_view::{escape, note, secret_line},
-    service::{self, ServiceLine},
+    service::{self, ServiceLine, hold, holding, say},
+    unread::Unread,
 };
 
 struct View {
@@ -72,6 +74,8 @@ struct Ask {
     cancel: gtk::Button,
     /// What is asked now, to change the question only when it is another.
     asking: RefCell<Option<Asking>>,
+    /// Deaf to an Enter that nobody meant for it.
+    unread: Unread,
 }
 
 /// A device in the list: its name and details, and the buttons.
@@ -168,6 +172,9 @@ impl View {
         ));
         self.line.switch(&self.switch);
         self.line.line.text.append(&self.error);
+        // it takes the keyboard when the device that had it goes
+        holding(self.line.root());
+        (self.line.root()).update_property(&[gtk::accessible::Property::Label(&name)]);
         group.append(self.line.root());
         // what BlueZ asks of the user, under the switch
         self.ask.build(self);
@@ -176,6 +183,9 @@ impl View {
 
         let group = &self.devices.1;
         self.nothing.root.set_visible(false);
+        holding(&self.nothing.root);
+        let none = self.nothing.name.label();
+        (self.nothing.root).update_property(&[gtk::accessible::Property::Label(&none)]);
         group.append(&self.nothing.root);
         // the question about forgetting is under the card
         self.forget.build(self);
@@ -191,6 +201,8 @@ impl View {
 
     /// Shows what the source has now.
     fn refresh(self: &Rc<Self>) {
+        // the paired devices are above the found ones, and push them down
+        keep_in_view(&self.nearby.1.root);
         self.show(&self.source.shown());
         self.show_nearby(&self.source.nearby());
         self.show_asking(self.source.asking());
@@ -221,16 +233,16 @@ impl View {
         if let Some((_, path, on_line)) = held
             && !listed(&path)
         {
-            // paired: its line among the paired ones. Else from the line only the switch, and from
-            // Parear the next device, or the one before it
+            // paired: its line among the paired ones. Else from the line only the switch's line, where
+            // Enter turns nothing off, and from Parear the line of the next device, or the one before it
             if let Some(line) = self.paired(&path) {
                 hold(&line);
             } else if let Some(next) = rows.get(at).or_else(|| rows.last())
                 && !on_line
             {
-                next.pair.grab_focus();
+                hold(&next.root);
             } else {
-                self.switch.grab_focus();
+                hold(self.line.root());
             }
         }
         for device in nearby {
@@ -287,8 +299,9 @@ impl View {
         }
     }
 
-    /// The keyboard, if the question that went had it: on the button of the device it was
-    /// about, or on the switch.
+    /// The keyboard, if the question that went had it: on the line of the device it was about, which
+    /// says which it is, or on the switch's line. Never on a button: the Enter that refused, hit twice
+    /// or held, or meant for a question the device took back, would ask to pair or turn Bluetooth off.
     fn after_question(&self, was: Option<(String, bool)>) {
         let Some((path, had_the_keyboard)) = was else {
             return;
@@ -303,15 +316,8 @@ impl View {
         }
         let rows = self.nearby_rows.borrow();
         match rows.iter().find(|row| row.path == path) {
-            Some(row) if row.pair.is_sensitive() => {
-                row.pair.grab_focus();
-            }
-            // greyed while it pairs: the device's line takes the keyboard, and says which
-            // device it is; an Enter there turns nothing off, as one on the switch would
             Some(row) => hold(&row.root),
-            None => {
-                self.switch.grab_focus();
-            }
+            None => hold(self.line.root()),
         }
     }
 
@@ -351,6 +357,7 @@ impl View {
             .update_property(&[gtk::accessible::Property::Description(why.unwrap_or_default())]);
         note(&self.error, shown.error.as_deref());
         self.devices.0.set_visible(shown.on);
+        let on_nothing = self.nothing.root.is_focus();
         self.nothing
             .root
             .set_visible(shown.on && shown.devices.is_empty());
@@ -370,6 +377,14 @@ impl View {
             self.forget.close();
         }
         self.show_devices(&shown.devices, left);
+        if on_nothing {
+            // one came: its line, and not a button of it
+            if let Some(row) = self.rows.borrow().first() {
+                hold(&row.root);
+            } else if !shown.on {
+                self.switch.grab_focus();
+            }
+        }
     }
 
     /// The paired devices: made anew only when the devices change, so that a button keeps the
@@ -412,9 +427,11 @@ impl View {
                 row.forget.grab_focus();
             }
             Some(row) => hold(&row.root),
-            // its device went: the next one's line, or the one before it, or the switch
+            // its device went: the next one's line, or the one before it, or the one that says that
+            // there is none, or the switch once Bluetooth is off
             None => match rows.get(at).or_else(|| rows.last()) {
                 Some(next) => hold(&next.root),
+                None if self.nothing.root.is_visible() => hold(&self.nothing.root),
                 None => {
                     self.switch.grab_focus();
                 }
@@ -476,9 +493,12 @@ impl View {
     /// Esquecer, in the question: the source removes the device.
     fn forget(&self) {
         let Some(path) = self.forget.close() else { return };
+        // the device's row goes, and the keyboard with it to the next one's: not to the switch, where
+        // a second Enter would turn off the mouse and the keyboard in use
+        if let Some(row) = self.rows.borrow().iter().find(|row| row.path == path) {
+            hold(&row.root);
+        }
         self.source.forget(&path);
-        // the device's row goes: the keyboard to the switch, which stays
-        self.switch.grab_focus();
     }
 
     /// Cancelar, and Esc, in the question: the keyboard back on the Esquecer of its device.
@@ -488,47 +508,6 @@ impl View {
             row.forget.grab_focus();
         }
     }
-}
-
-/// Gives the keyboard to a device's line.
-fn hold(line: &gtk::Box) {
-    line.set_focusable(true);
-    line.grab_focus();
-}
-
-/// A line that may hold the keyboard: focusable only while it does (no stop for Tab), and Enter and
-/// Space do nothing on it, not even start a search.
-fn holding(line: &gtk::Box) {
-    let focus = gtk::EventControllerFocus::new();
-    focus.connect_leave(|focus| {
-        if let Some(line) = focus.widget() {
-            line.set_focusable(false);
-        }
-    });
-    line.add_controller(focus);
-    let keys = gtk::EventControllerKey::new();
-    keys.connect_key_pressed(|keys, key, _, _| {
-        use gtk::gdk::Key;
-        let on_line = keys.widget().is_some_and(|line| line.is_focus());
-        let presses = [
-            Key::space,
-            Key::KP_Space,
-            Key::Return,
-            Key::KP_Enter,
-            Key::ISO_Enter,
-        ];
-        match on_line && presses.contains(&key) {
-            true => glib::Propagation::Stop,
-            false => glib::Propagation::Proceed,
-        }
-    });
-    line.add_controller(keys);
-}
-
-/// What a line says when it has the keyboard.
-fn say(line: &gtk::Box, name: &str, more: &str) {
-    let said = format!("{name}, {more}");
-    line.update_property(&[gtk::accessible::Property::Label(&said)]);
 }
 
 impl NearbyRow {
@@ -718,6 +697,7 @@ impl Ask {
         root.append(&typed);
         root.append(&buttons);
         Self {
+            unread: Unread::new(&root),
             root,
             text,
             typed,
@@ -793,19 +773,25 @@ impl Ask {
             .update_property(&[gtk::accessible::Property::Description(said)]);
     }
 
-    /// Shows the question, with the keyboard on it: on the field when it is for typing, on Parear
-    /// when the user began the pairing and has only to compare, on Cancelar when another device
-    /// did, or when there is nothing to answer.
+    /// Shows the question, with the keyboard on it: on the field when it is for typing, or else on
+    /// Cancelar, since an Enter that nobody meant for it must not say that a code is the same.
     fn open(&self, asking: &Asking) {
         self.entry.set_text("");
         self.reveal.set_active(false);
         let name = asking.text();
         self.text.set_label(&name);
         *self.asking.borrow_mut() = Some(asking.clone());
+        match asking.typed() {
+            true => self.unread.typed(),
+            false => self.unread.asked(),
+        }
         self.typed.set_visible(asking.typed());
         self.pair.set_visible(asking.answerable());
         self.entry
             .update_property(&[gtk::accessible::Property::Label(&name)]);
+        // the button alone would not say what it cancels
+        self.cancel
+            .update_property(&[gtk::accessible::Property::Description(&name)]);
         let (hint, purpose, longest) = match asking.question {
             Question::Pin => (gettext("De 1 a 16 caracteres"), gtk::InputPurpose::Password, 16),
             _ => (gettext("De 0 a 999999"), gtk::InputPurpose::Digits, 6),
@@ -817,7 +803,6 @@ impl Ask {
         self.root.set_visible(true);
         match asking.question {
             Question::Pin | Question::Passkey => self.entry.grab_focus(),
-            Question::Confirm(_) => self.pair.grab_focus(),
             _ => self.cancel.grab_focus(),
         };
     }

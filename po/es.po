@@ -1284,8 +1284,8 @@ msgstr "Iniciar sesión"
 msgid "Usuário"
 msgstr "Usuario"
 
-msgid "Vídeo seguro: o último início não chegou à tela, e o KoemaOS voltou sozinho para este modo. O driver da placa de vídeo não foi carregado. Para consertar, entre, abra um terminal e rode: sudo koema-hw instalar"
-msgstr "Video seguro: el último inicio no llegó a la pantalla, y KoemaOS volvió solo a este modo. El controlador de la tarjeta de video no se cargó. Para arreglarlo, entra, abre una terminal y ejecuta: sudo koema-hw instalar"
+msgid "Vídeo seguro: o último início não chegou à tela, e o KoemaOS voltou sozinho para este modo. O driver da placa de vídeo não foi carregado. Para tentar de novo o mesmo driver, entre, abra um terminal e rode: sudo koema-hw instalar. Se a tela não aparecer outra vez, use este modo até sair uma versão nova do driver."
+msgstr "Video seguro: el último inicio no llegó a la pantalla, y KoemaOS volvió solo a este modo. El controlador de la tarjeta de video no se cargó. Para probar otra vez el mismo controlador, entra, abre una terminal y ejecuta: sudo koema-hw instalar. Si la pantalla tampoco aparece, usa este modo hasta que salga una versión nueva del controlador."
 
 msgid "Vídeo seguro: depois de uma atualização faltou o driver da placa de vídeo para o kernel novo. Para consertar, entre, abra um terminal e rode: sudo koema-hw instalar"
 msgstr "Video seguro: tras una actualización faltó el controlador de la tarjeta de video para el kernel nuevo. Para arreglarlo, entra, abre una terminal y ejecuta: sudo koema-hw instalar"
@@ -3561,6 +3561,22 @@ msgstr "Hay otra solicitud de contraseña en espera."
 msgid "Pedido feito por um programa. Não é o pedido de administrador do KoemaOS."
 msgstr "Solicitud hecha por un programa. No es la solicitud de administrador de KoemaOS."
 
+#. TRANSLATORS: a button, in the window of a password request of a program that insists
+msgid "Parar os pedidos por 5 minutos"
+msgstr "Detener las solicitudes durante 5 minutos"
+
+#. TRANSLATORS: under the button "Parar os pedidos por 5 minutos"
+msgid "Nenhum programa poderá pedir uma senha nesse tempo. Os pedidos de administrador continuam."
+msgstr "Ningún programa podrá pedir una contraseña en ese tiempo. Las solicitudes de administrador siguen apareciendo."
+
+#. TRANSLATORS: an Aviso; {hora} is a time of the day, as 14:35
+msgid "Pedidos de senha parados até as {hora}"
+msgstr "Solicitudes de contraseña detenidas hasta las {hora}"
+
+#. TRANSLATORS: a button of the Aviso of the stopped password requests
+msgid "Voltar a receber"
+msgstr "Volver a recibir"
+
 #, rust-format
 msgid "O pacman.conf bloqueia {} e o serviço de atualizações não respeita esse bloqueio. Atualize pelo terminal, com sudo pacman -Syu."
 msgstr "pacman.conf bloquea {} y el servicio de actualizaciones no respeta ese bloqueo. Actualiza desde la terminal, con sudo pacman -Syu."
@@ -5600,8 +5616,11 @@ msgstr "AUR"
 msgid "Não precisa de nada de outras receitas do AUR."
 msgstr "No necesita nada de otras recetas del AUR."
 
-msgid "Precisa de pacotes do AUR, e você já aceitou as receitas deles."
-msgstr "Necesita paquetes del AUR, y ya aceptaste sus recetas."
+msgid "Do AUR, com receitas que você já aceitou, a Loja vai montar antes: {}."
+msgstr "Del AUR, con recetas que ya aceptaste, la Tienda construirá antes: {}."
+
+msgid "Nada foi instalado. Esta é a lista atual do que este programa precisa: confira antes de aceitar."
+msgstr "No se instaló nada. Esta es la lista actual de lo que este programa necesita: revísala antes de aceptar."
 
 #, rust-format
 msgid "Precisa de {} pacote do AUR além deste: {}. A Loja vai mostrar a receita dele para você ler e aceitar antes de montar qualquer coisa. Pode haver outras depois dessa."
@@ -8172,6 +8191,11 @@ msgstr "Redes guardadas"
 msgid "Detalhes do cabo"
 msgstr "Detalles del cable"
 
+#. TRANSLATORS: why the form that asked a Wi-Fi network's password closed, {network} its name
+#, rust-format
+msgid "A rede {network} saiu do alcance."
+msgstr "La red {network} está fuera de alcance."
+
 #. TRANSLATORS: the button that forgets a saved Wi-Fi network, {network} its name
 #, rust-format
 msgid "Esquecer {network}"
@@ -8330,8 +8354,8 @@ msgstr "Desactívalo para que {nome} solo use lo que ya está instalado."
 msgid "Mostrar aplicativos sem classificação"
 msgstr "Mostrar aplicaciones sin clasificación"
 
-msgid "Alguns aplicativos não dizem para que idade servem. Por segurança ficam escondidos na Loja e, se forem Flatpaks, também no Menu Iniciar, a menos que você ligue isto. Os programas do próprio sistema, como os Arquivos, não dizem a idade e continuam aparecendo no Menu Iniciar."
-msgstr "Algunas aplicaciones no dicen para qué edad sirven. Por seguridad quedan ocultas en la Tienda y, si son Flatpaks, también en el Menú Inicio, a menos que actives esto. Los programas del propio sistema, como Archivos, no dicen la edad y siguen apareciendo en el Menú Inicio."
+msgid "Alguns aplicativos não dizem para que idade servem. Por segurança ficam escondidos na Loja e, se forem Flatpaks ou jogos, também no Menu Iniciar, a menos que você ligue isto. Os outros programas do próprio sistema, como os Arquivos, não dizem a idade e continuam aparecendo no Menu Iniciar."
+msgstr "Algunas aplicaciones no dicen para qué edad sirven. Por seguridad quedan ocultas en la Tienda y, si son Flatpaks o juegos, también en el Menú Inicio, a menos que actives esto. Los demás programas del propio sistema, como Archivos, no dicen la edad y siguen apareciendo en el Menú Inicio."
 
 #, rust-format
 msgid "Marque os aplicativos que {nome} não pode abrir."
@@ -8955,8 +8979,8 @@ msgstr "El archivo de configuración de greetd no es un archivo común y no se m
 msgid "Não foi possível gravar a configuração do login automático."
 msgstr "No se pudo guardar la configuración del inicio de sesión automático."
 
-msgid "Isto não é uma barreira contra o terminal nem contra o navegador: quem sabe usá-los ainda consegue abrir ou instalar programas por eles. O controle serve para o dia a dia, não para impedir quem está decidido a dar a volta."
-msgstr "Esto no es una barrera contra el terminal ni contra el navegador: quien sabe usarlos aún puede abrir o instalar programas por ellos. El control sirve para el día a día, no para impedir a quien está decidido a darle la vuelta."
+msgid "Isto não é uma barreira contra o terminal, o navegador nem o gerenciador de arquivos: quem sabe usá-los ainda consegue abrir ou instalar programas por eles. O controle serve para o dia a dia, não para impedir quem está decidido a dar a volta."
+msgstr "Esto no es una barrera contra el terminal, el navegador ni el administrador de archivos: quien sabe usarlos aún puede abrir o instalar programas por ellos. El control sirve para el día a día, no para impedir a quien está decidido a darle la vuelta."
 
 msgid "O controle parental precisa do pacote malcontent, que não está instalado neste computador."
 msgstr "El control parental necesita el paquete malcontent, que no está instalado en este equipo."

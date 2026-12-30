@@ -632,6 +632,44 @@ fn a_reader_that_hangs_with_the_whole_keyboard_leaves_every_way_out() {
     assert_eq!(desk.app_got(), typed(H));
 }
 
+/// While the Koema Shell asks a password the reader turns off and on by its shortcut, and one that has
+/// the whole keyboard leaves its ways out, but for the end of the session.
+#[test]
+fn with_the_password_window_up_the_reader_turns_on_and_off_and_the_lock_works() {
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+    };
+    let mut desk = Desk::new("password");
+    let asked = Rc::new(Cell::new(0));
+    let counted = asked.clone();
+    let count = move || counted.set(counted.get() + 1);
+    desk.koema_comp.state.set_lock_request(Some(Box::new(count)));
+    let mut shell = desk.koema_comp.connect_shell();
+    let seat: wayland_client::protocol::wl_seat::WlSeat = shell.bind(9);
+    seat.get_keyboard(&shell.qh, ());
+    let exclusive = KeyboardInteractivity::Exclusive;
+    let _prompt = open_panel(&mut desk.koema_comp, &mut shell, Layer::Overlay, exclusive);
+    let reader = [LEFTMETA, LEFTALT, S];
+    for wanted in [false, true] {
+        desk.chord(&reader);
+        assert_eq!(desk.reader().wanted(), wanted);
+    }
+    desk.until("the reader is up again", |desk| desk.lines("said").len() == 2);
+    desk.asks("GrabKeyboard");
+    desk.chord(&[LEFTMETA, ESC]);
+    assert_eq!(asked.get(), 1, "the lock is asked for");
+    desk.chord(&[LEFTMETA, LEFTSHIFT, KEY_E.raw() - 8]);
+    assert!(!desk.koema_comp.state.quit_requested, "the session does not end");
+    desk.chord(&reader);
+    assert!(!desk.reader().wanted());
+    // no shortcut's key is typed in the password; a letter is
+    desk.chord(&[KEY_A]);
+    desk.koema_comp.roundtrip(&mut shell);
+    let keys = &shell.events.keys;
+    assert!(keys.ends_with(&[KEY_A]), "{keys:?}");
+    assert!(![S, ESC].iter().any(|key| keys.contains(key)), "{keys:?}");
+}
+
 /// The keyboard is away from a window that opened, for the reader to hear of it, when the reader's
 /// key and Shift go up; then another window takes the keyboard.
 #[test]

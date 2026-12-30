@@ -11,9 +11,11 @@
 //! asker's but the buttons' and never out of sight, says that it is not the administrator's; and so does the
 //! window's description, for a screen reader.
 
+use crate::bar;
 use koema_shell::accessibility::icon_follows_text;
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
     time::Duration,
 };
@@ -22,6 +24,8 @@ use gettextrs::gettext;
 use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use koema_shell::{
+    clock,
+    notifications::dbus::{NAME, PATH},
     polkit::{
         account,
         dbus::{Asking, Environment, Source, wipe},
@@ -37,6 +41,9 @@ const GENERIC_ICON: &str = "system-lock-screen-symbolic";
 /// Of a password that is not the administrator's: a key, in both too.
 const KEY_ICON: &str = "dialog-password-symbolic";
 
+/// The key of the Aviso's button that lets the requests in again.
+const RESUME: &str = "voltar";
+
 /// Under every Tema: one written before this window existed still leaves it legible.
 const FALLBACK_CSS: &str = ".password-backdrop { background: rgba(0, 0, 0, 0.45); } \
     .password-window { padding: 18px; border-radius: 12px; background: rgb(26, 31, 39); color: rgb(241, 244, 248); }";
@@ -46,6 +53,9 @@ const FALLBACK_CSS: &str = ".password-backdrop { background: rgba(0, 0, 0, 0.45)
 struct Sources {
     polkit: Source,
     session: prompter::Source,
+    /// Where the Aviso of the stopped requests goes, and the last one's id.
+    bus: Option<gio::DBusConnection>,
+    aviso: Rc<Cell<u32>>,
 }
 
 /// Which request a window is for.
@@ -103,7 +113,60 @@ impl Sources {
             Key::Session(_) => self.session.cancel(),
         }
     }
+
+    /// The person stops the session's requests for a while: an Aviso says until when, with the
+    /// way back.
+    fn stop(&self) {
+        self.session.stop();
+        let Some(bus) = self.bus.clone() else { return };
+        let until = glib::DateTime::now_local()
+            .and_then(|now| now.add_seconds(prompter::PAUSE.as_secs_f64()))
+            .map(|until| clock::text(&until, bar::clock::format()))
+            .unwrap_or_default();
+        // the format may have the date in a second line
+        let until = until.lines().next().unwrap_or_default();
+        // TRANSLATORS: an Aviso; {hora} is a time of the day, as 14:35
+        let summary = gettext("Pedidos de senha parados até as {hora}").replace("{hora}", until);
+        // TRANSLATORS: a button of the Aviso of the stopped password requests
+        let actions = vec![RESUME.to_owned(), gettext("Voltar a receber")];
+        let hints = HashMap::<String, glib::Variant>::new();
+        let args = ("Koema Shell", 0u32, KEY_ICON, summary, "", actions, hints, -1i32).to_variant();
+        let aviso = self.aviso.clone();
+        glib::spawn_future_local(async move {
+            let flags = gio::DBusCallFlags::NO_AUTO_START;
+            let told = bus.call_future(Some(NAME), PATH, NAME, "Notify", Some(&args), None, flags, 2000);
+            match told.await.map(|reply| reply.get::<(u32,)>()) {
+                Ok(id) => aviso.set(id.map_or(0, |(id,)| id)),
+                Err(error) => eprintln!("Koema Shell: Notify: {error}"),
+            }
+        });
+    }
+
+    /// Hears the way back of the last Aviso, for as long as the Shell runs. Only the Avisos' own
+    /// server is heard: a program that insists must not undo the stop.
+    fn hear_resume(&self) {
+        let Some(bus) = &self.bus else { return };
+        let (session, aviso) = (self.session.clone(), self.aviso.clone());
+        std::mem::forget(bus.subscribe_to_signal(
+            Some(NAME),
+            Some(NAME),
+            Some("ActionInvoked"),
+            Some(PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                let pressed = signal.parameters.get::<(u32, String)>();
+                if pressed.is_some_and(|(id, key)| id != 0 && id == aviso.get() && key == RESUME) {
+                    session.resume();
+                }
+            },
+        ));
+    }
 }
+
+/// How long after its window comes the button that stops the requests takes no press: the second
+/// click of a double click comes in half a second at most.
+const TOO_SOON: std::time::Duration = std::time::Duration::from_secs(1);
 
 struct Shown {
     window: gtk::ApplicationWindow,
@@ -121,8 +184,8 @@ struct Shown {
     over: Cell<bool>,
     /// It has said that another request waits: they may come and go in a loop behind it.
     said_another: Cell<bool>,
-    /// The administrator's answer was sent, and what came of it was not said yet.
-    unsaid: Cell<bool>,
+    /// The try whose words the administrator's window said last.
+    said_in: Cell<u32>,
 }
 
 /// What only one of the two cards has.
@@ -171,8 +234,14 @@ pub fn start(
     let polkit = Source::start(system_bus, environment, helper, move |_| follow(&of), report);
     let of = app.clone();
     let session = session_bus.map(|bus| prompter::Source::start(bus, move || follow(&of)));
-    let session = session.unwrap_or_default();
-    SOURCES.set(Some(Sources { polkit, session }));
+    let sources = Sources {
+        polkit,
+        session: session.unwrap_or_default(),
+        bus: session_bus.cloned(),
+        aviso: Rc::default(),
+    };
+    sources.hear_resume();
+    SOURCES.set(Some(sources));
 }
 
 /// Brings the window to what is asked now. One whose request its asker ended by itself stays
@@ -280,12 +349,14 @@ fn stay(shown: &Shown, sources: &Sources) {
     shown.message.set_visible(true);
     koema_shell::accessibility::say(&said);
     say_another(shown, sources);
-    // no key reaches the entry any more: only a test makes it answer, for what it would answer
+    // no key reaches the entry any more: only a test makes it answer, with a letter in it (empty, it
+    // answers nothing for that alone), for what it would answer
     #[cfg(feature = "test-server")]
     if std::env::var_os("KOEMA_TEST_CANCELLED_ANSWERS").is_some() {
         let entry = shown.entry.downgrade();
         glib::timeout_add_local(Duration::from_millis(50), move || match entry.upgrade() {
             Some(entry) => {
+                entry.set_text("x");
                 entry.emit_activate();
                 glib::ControlFlow::Continue
             }
@@ -306,6 +377,9 @@ fn say_another(shown: &Shown, sources: &Sources) {
 /// The window whose request is over goes, and the next request, if any, is shown.
 fn leave(app: &gtk::Application, sources: &Sources) {
     let current = SHOWN.take();
+    if matches!(current.as_deref(), Some(Shown { key: Key::Session(_), .. })) {
+        sources.session.left_withdrawn();
+    }
     show(app, sources, current);
 }
 
@@ -331,8 +405,10 @@ fn surface(app: &gtk::Application, title: &str) -> gtk::ApplicationWindow {
     window
 }
 
-/// Puts `children` in the card in the middle of `window`.
-fn fill(window: &gtk::ApplicationWindow, children: &[&gtk::Widget]) -> gtk::Box {
+/// Puts `children` in the card in the middle of `window`, and `last` below them. What is above `last`
+/// is where it is without it, or the least away there is room for: under a pointer that was pressing
+/// Cancelar over and over there would be another button.
+fn fill(window: &gtk::ApplicationWindow, children: &[&gtk::Widget], last: Option<&gtk::Box>) -> gtk::Box {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
     card.add_css_class(CARD);
     card.set_halign(gtk::Align::Center);
@@ -342,9 +418,30 @@ fn fill(window: &gtk::ApplicationWindow, children: &[&gtk::Widget]) -> gtk::Box 
     for child in children {
         card.append(*child);
     }
-    let backdrop = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    if let Some(last) = last {
+        card.append(last);
+    }
+    let backdrop = gtk::Overlay::new();
     backdrop.add_css_class(BACKDROP);
-    backdrop.append(&card);
+    backdrop.add_overlay(&card);
+    let last = last.map(|last| last.downgrade());
+    backdrop.connect_get_child_position(move |backdrop, card| {
+        use gtk::Orientation::{Horizontal, Vertical};
+        let card = card.downcast_ref::<gtk::Box>()?;
+        let last = last.as_ref().and_then(glib::WeakRef::upgrade).filter(|last| last.is_visible());
+        let from = last.map_or(0, |last| {
+            let children = std::iter::successors(card.first_child(), |child| child.next_sibling());
+            let widths = children
+                .filter(|child| child.is_visible())
+                .map(|child| child.measure(Horizontal, -1).1);
+            let more = last.measure(Vertical, widths.max().unwrap_or(-1)).1 + card.spacing();
+            let height = card.measure(Vertical, card.measure(Horizontal, -1).1).1;
+            more.min(backdrop.height() - height).max(0)
+        });
+        // the card is in the middle of what it is given
+        let (width, height) = (backdrop.width(), backdrop.height() - from);
+        Some(gdk::Rectangle::new(0, from, width, height))
+    });
     window.set_child(Some(&backdrop));
     card
 }
@@ -403,7 +500,7 @@ fn can_be_left(
     cancel.connect_clicked(move |_| again());
     let escape = gtk::EventControllerKey::new();
     escape.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let leaving = cancel.downgrade();
+    let of = window.downgrade();
     escape.connect_key_pressed(move |_, key, _, _| {
         use gdk::Key;
         match key {
@@ -412,11 +509,13 @@ fn can_be_left(
                 glib::Propagation::Stop
             }
             _ if !is_over() => glib::Propagation::Proceed,
-            // to Cancelar, and back to the entry
+            // to the buttons, and back to the entry
             Key::Tab | Key::ISO_Left_Tab | Key::KP_Tab => glib::Propagation::Proceed,
             // of the password they were typing, the message still unread, unless they went there
             Key::space | Key::KP_Space | Key::Return | Key::KP_Enter | Key::ISO_Enter
-                if leaving.upgrade().is_some_and(|cancel| cancel.has_focus()) =>
+                if of.upgrade().is_some_and(|window| {
+                    GtkWindowExt::focus(&window).is_some_and(|focus| focus.is::<gtk::Button>())
+                }) =>
             {
                 glib::Propagation::Proceed
             }
@@ -494,6 +593,7 @@ fn build(app: &gtk::Application, sources: &Sources, asking: &Asking) -> Shown {
             another.upcast_ref(),
             buttons.upcast_ref(),
         ],
+        None,
     );
 
     // the password leaves the entry only here, and the entry is emptied after it
@@ -506,10 +606,13 @@ fn build(app: &gtk::Application, sources: &Sources, asking: &Asking) -> Shown {
         request.cookie,
         move || {
             // it would answer the next request
-            if source
-                .asking()
-                .is_none_or(|asking| asking.request.cookie != cookie)
-            {
+            let Some(asking) = source.asking().filter(|asking| asking.request.cookie == cookie) else {
+                return;
+            };
+            // an empty password is no answer, and PAM would count it as a wrong one: Enter held down gave
+            // one at each question, and three lock the account
+            if entry.text_length() == 0 && asking.prompt.is_some_and(|prompt| !prompt.echo) {
+                entry.grab_focus();
                 return;
             }
             let mut typed = typed(&entry);
@@ -543,7 +646,7 @@ fn build(app: &gtk::Application, sources: &Sources, asking: &Asking) -> Shown {
         card: Card::Admin { users, uids },
         over: Cell::new(false),
         said_another: Cell::new(false),
-        unsaid: Cell::new(false),
+        said_in: Cell::default(),
     }
 }
 
@@ -636,6 +739,51 @@ fn build_session(app: &gtk::Application, sources: &Sources, asking: &prompter::A
     buttons.set_homogeneous(true);
     buttons.append(&cancel);
     buttons.append(&authenticate);
+    // after the others: no letter, space or Enter meant for the password falls on it
+    // TRANSLATORS: a button, in the window of a password request of a program that insists
+    let stop = gtk::Button::with_label(&gettext("Parar os pedidos por 5 minutos"));
+    if let Some(label) = stop.child().and_downcast::<gtk::Label>() {
+        label.set_wrap(true);
+        label.set_justify(gtk::Justification::Center);
+    }
+    // it comes by itself, under a pointer that may be pressing what was there
+    stop.set_can_target(false);
+    let what_stops = line("password-notice");
+    // TRANSLATORS: under the button "Parar os pedidos por 5 minutos"
+    what_stops.set_label(&gettext(
+        "Nenhum programa poderá pedir uma senha nesse tempo. Os pedidos de administrador continuam.",
+    ));
+    let (stopping, of) = (sources.clone(), app.clone());
+    stop.connect_clicked(move |_| {
+        stopping.stop();
+        if is_over() {
+            leave(&of, &stopping);
+        }
+    });
+    let way_out = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    way_out.append(&stop);
+    way_out.append(&what_stops);
+    way_out.set_visible(asking.can_stop);
+    if asking.can_stop {
+        let (of, says) = (stop.downgrade(), what_stops.downgrade());
+        let drawn = Cell::new(false);
+        // the second frame is asked for once the first was on the monitor, not behind the lock screen
+        window.add_tick_callback(move |_, _| {
+            if !drawn.replace(true) {
+                return glib::ControlFlow::Continue;
+            }
+            let (of, says) = (of.clone(), says.clone());
+            glib::timeout_add_local_once(TOO_SOON, move || {
+                if let (Some(stop), Some(says)) = (of.upgrade(), says.upgrade()) {
+                    stop.set_can_target(true);
+                    // by now a screen reader has said the window, which would cut it
+                    let name = stop.label().unwrap_or_default();
+                    koema_shell::accessibility::say(&format!("{name}. {}", says.label()));
+                }
+            });
+            glib::ControlFlow::Break
+        });
+    }
     fill(
         &window,
         &[
@@ -646,6 +794,7 @@ fn build_session(app: &gtk::Application, sources: &Sources, asking: &prompter::A
             origin.upcast_ref(),
             buttons.upcast_ref(),
         ],
+        Some(&way_out),
     )
     .add_css_class("session-password");
 
@@ -668,6 +817,11 @@ fn build_session(app: &gtk::Application, sources: &Sources, asking: &prompter::A
             let Some(asking) = source.asking().filter(|asking| asking.id == id && asking.pending) else {
                 return;
             };
+            // no password is a choice for a new one, by the button; to unlock, it is no answer
+            if asking.password && !asking.new && entry.text_length() == 0 {
+                entry.grab_focus();
+                return;
+            }
             let mut password = typed(&entry);
             let mut again = typed(&repeat);
             let same = !asking.new || password == again;
@@ -686,19 +840,25 @@ fn build_session(app: &gtk::Application, sources: &Sources, asking: &prompter::A
             }
         }
     );
-    // Enter in the first of two goes to the second
+    // Enter in the first of two goes to the second. In an empty one it does nothing: held down, or pressed
+    // twice, it answered with no password
     entry.connect_activate(glib::clone!(
         #[strong]
         submit,
         #[weak]
         repeat,
-        move |_| match WidgetExt::is_visible(&repeat) {
+        move |entry| match WidgetExt::is_visible(&repeat) {
+            _ if entry.text_length() == 0 => {}
             true => _ = repeat.grab_focus(),
             false => submit(),
         }
     ));
     let again = submit.clone();
-    repeat.connect_activate(move |_| again());
+    repeat.connect_activate(move |repeat| {
+        if repeat.text_length() > 0 {
+            again();
+        }
+    });
     authenticate.connect_clicked(move |_| submit());
     let key = Key::Session(asking.id);
     can_be_left(&window, &cancel, app, sources, key.clone());
@@ -722,7 +882,7 @@ fn build_session(app: &gtk::Application, sources: &Sources, asking: &prompter::A
         },
         over: Cell::new(false),
         said_another: Cell::new(false),
-        unsaid: Cell::new(false),
+        said_in: Cell::default(),
     }
 }
 
@@ -764,6 +924,7 @@ fn update_session(shown: &Shown, asking: &prompter::Asking) {
         label.set_label(said);
         label.set_visible(!said.is_empty());
     }
+    description.set_attributes(whole_from_the_root(&asking.description).as_ref());
     shown.prompt.set_visible(asking.password);
     shown.entry.set_visible(asking.password);
     repeat_prompt.set_visible(asking.new);
@@ -827,18 +988,14 @@ fn update(shown: &Shown, asking: &Asking) {
     }
     let asked = asking.prompt.is_some();
     let was_asked = shown.entry.is_sensitive();
-    if was_asked && !asked {
-        shown.unsaid.set(true);
-    }
     let message = asking.message.as_deref().unwrap_or_default();
     let before = shown.message.label();
-    // the line stays while the next answer is checked: one equal to it is known by the question's return
-    if !message.is_empty() && (message != before || (asked && !was_asked && shown.unsaid.get())) {
-        // PAM's lines come one by one, each with those before it
-        let new = message.strip_prefix(before.as_str()).filter(|new| !new.is_empty() && !shown.unsaid.get());
-        koema_shell::accessibility::say(new.unwrap_or(message).trim());
-        shown.unsaid.set(false);
-    }
+    // PAM's lines of one try come one by one, each with those before it; the same words of
+    // another try are said again
+    let news = match shown.said_in.replace(asking.said_in) == asking.said_in {
+        true => message.strip_prefix(before.as_str()).unwrap_or(message).trim(),
+        false => message,
+    };
     shown.message.set_label(message);
     shown.message.set_visible(asking.message.is_some());
     shown.entry.set_sensitive(asked);
@@ -847,6 +1004,10 @@ fn update(shown: &Shown, asking: &Asking) {
     if asked && !was_asked {
         shown.entry.set_text("");
         shown.entry.grab_focus();
+    }
+    // after the keyboard has its place, as the other window does
+    if !news.is_empty() {
+        koema_shell::accessibility::say(news);
     }
 }
 
@@ -862,4 +1023,37 @@ fn typed(entry: &gtk::Entry) -> String {
     let mut typed = String::with_capacity(bytes.count_bytes());
     typed.push_str(std::str::from_utf8(bytes.to_bytes()).unwrap_or_default());
     typed
+}
+
+/// `text` drawn with no line that ends in its first `/`: a path would begin alone at the end of one,
+/// `“/`. The text itself is as it was. The letter after it must be in this too, and no more of the
+/// path, which may be longer than a line.
+fn whole_from_the_root(text: &str) -> Option<gtk::pango::AttrList> {
+    let start = text.find('/')?;
+    let end = start + 1 + text[start + 1..].chars().next()?.len_utf8();
+    let mut together = gtk::pango::AttrInt::new_allow_breaks(false);
+    together.set_start_index(start as u32);
+    together.set_end_index(end as u32);
+    let all = gtk::pango::AttrList::new();
+    all.insert(together);
+    Some(all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_first_slash_and_the_letter_after_it_are_kept_together() {
+        let kept = |text: &str| {
+            let of = whole_from_the_root(text)?.attributes();
+            assert_eq!(of.len(), 1, "{text}");
+            Some(text[of[0].start_index() as usize..of[0].end_index() as usize].to_owned())
+        };
+        assert_eq!(kept("a chave “/home/maria/.ssh/id”, mas"), Some("/h".into()));
+        assert_eq!(kept("«/época/a»"), Some("/é".into()));
+        assert_eq!(kept("sem caminho"), None);
+        assert_eq!(kept("no fim /"), None);
+        assert_eq!(kept(""), None);
+    }
 }

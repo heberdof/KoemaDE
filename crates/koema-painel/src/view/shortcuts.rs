@@ -26,7 +26,8 @@ use koema_painel::{
     shortcuts::{self, Change, Recorded, Target},
 };
 
-use super::{Painel, Write, clear};
+use super::{Painel, Write};
+use crate::service::{self, hold};
 
 impl Painel {
     /// The run mode of the files as last read, which the Atalhos page's buttons act for: never
@@ -202,7 +203,7 @@ fn start(button: &gtk::Button, mode: Modifier, done: impl Fn(Keys) + 'static) {
         // not inside the handler of the controller it takes away; a key repeated meanwhile
         // finds it stopped
         let done = done.clone();
-        glib::idle_add_local_once(move || {
+        crate::saving::next_turn(move || {
             if stop()
                 && let Some(keys) = pressed
             {
@@ -432,10 +433,11 @@ impl Input {
                 }
             }
             (Self::Commands { rows, painel, .. }, Control::Commands { rows: shown, mode }) => {
-                clear(rows);
-                for (index, (keys, command)) in shown.iter().enumerate() {
-                    rows.append(&command_row(painel, *mode, index, keys, command));
-                }
+                service::make_again(rows, &service::Refocus::default(), || {
+                    for (index, (keys, command)) in shown.iter().enumerate() {
+                        rows.append(&command_row(painel, *mode, index, keys, command));
+                    }
+                });
             }
             (Self::ResetShortcuts(button), Control::ResetShortcuts { changed, .. }) => {
                 button.set_sensitive(*changed);
@@ -446,8 +448,8 @@ impl Input {
 }
 
 fn command_row(painel: &Weak<Painel>, mode: Modifier, index: usize, keys: &str, command: &str) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    row.add_css_class("app-row");
+    let name = format!("{command}, {keys}");
+    let row = service::row(&name);
     let keys_label = gtk::Label::builder()
         .label(keys)
         .xalign(0.0)
@@ -471,11 +473,12 @@ fn command_row(painel: &Weak<Painel>, mode: Modifier, index: usize, keys: &str, 
         button.add_css_class("flat");
         button.set_tooltip_text(Some(&label));
         button.update_property(&[gtk::accessible::Property::Label(&format!("{label}: {command}"))]);
-        let painel = painel.clone();
+        let (painel, line) = (painel.clone(), row.downgrade());
         button.connect_clicked(move |_| {
             let Some(painel) = painel.upgrade() else { return };
             match delete {
                 true => {
+                    line.upgrade().iter().for_each(hold);
                     let in_force = shortcuts::in_force(&painel.dir, Some(mode));
                     painel.apply(mode, &shortcuts::delete_custom(&in_force, index));
                 }

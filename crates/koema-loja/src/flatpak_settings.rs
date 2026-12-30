@@ -86,7 +86,7 @@ impl Loja {
         // under the line: the task that turns it on, or the question of what stays after it is off
         let shown: Rc<RefCell<String>> = Rc::default();
         let fill = {
-            let (weak, strip, switch) = (Rc::downgrade(self), line.strip.downgrade(), switch.downgrade());
+            let (weak, strip, switch, root) = (Rc::downgrade(self), line.strip.downgrade(), switch.downgrade(), line.root.downgrade());
             move || -> bool {
                 let (Some(loja), Some(strip), Some(switch)) = (weak.upgrade(), strip.upgrade(), switch.upgrade()) else { return false };
                 let task = loja.queue.of(ENABLE_KEY);
@@ -100,6 +100,10 @@ impl Loja {
                     return true;
                 }
                 *shown.borrow_mut() = now;
+                // what had the keyboard goes: it rests on the line, not on the next switch
+                if let Some(root) = root.upgrade().filter(|_| had_focus) {
+                    crate::actions::rest_on(&root);
+                }
                 while let Some(child) = strip.first_child() {
                     strip.remove(&child);
                 }
@@ -113,6 +117,7 @@ impl Loja {
                 true
             }
         };
+        crate::actions::line_may_rest(&line);
         fill();
         self.watch_page(fill);
         group.append(&line.root);

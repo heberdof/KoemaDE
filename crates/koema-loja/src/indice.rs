@@ -4,7 +4,10 @@
 
 use std::path::Path;
 
-use koema_shell::loja_index::{self, Aged, Record};
+use koema_shell::{
+    loja_ages::{Aged, Ages},
+    loja_index::{self, Record},
+};
 
 use koema_loja::catalog::{self, App};
 
@@ -34,19 +37,39 @@ fn record(app: &App, dir: &Path) -> Record {
     }
 }
 
-/// The ages Flathub's catalogue says, when it is on this machine and can be read: only the apps
-/// that have a rating, by Flatpak id. A catalogue that is not there or is broken gives none.
-fn flathub_ages() -> Vec<Aged> {
-    let Some(dir) = loja_index::flatpak_catalogue_dir() else { return Vec::new() };
-    let Ok(catalogue) = catalog::read_flatpak(&dir, &catalog::session_languages()) else { return Vec::new() };
+/// The apps of `catalogue` that have a rating, each by the name `id` gives it.
+fn aged(catalogue: &catalog::Catalog, id: impl Fn(&App) -> String) -> Vec<Aged> {
     catalogue
         .apps
         .iter()
         .filter_map(|app| {
             let levels = app.rating.as_ref().filter(|r| koema_loja::policy::is_oars(r))?.levels.clone();
-            Some(Aged { id: loja_index::key(&app.id).to_owned(), levels })
+            Some(Aged { id: loja_index::key(&id(app)).to_owned(), levels })
         })
         .collect()
+}
+
+/// `koema-loja --idades`: the ages the system's two catalogues say (`koema_shell::loja_ages`), read
+/// from nowhere the account can write; the reason in a sentence when the repositories' cannot be read.
+/// Flathub's may not be on this machine; a file that is there and is broken, of either, makes the ages
+/// of no catalogue, and they are asked for again.
+pub fn ages() -> Result<Ages, String> {
+    let dir = loja_index::catalogue_dir();
+    // from before the reading, as in `write`
+    let mut stamp = loja_index::stamp(&dir);
+    let (system, whole) = catalog::read_telling(&dir, &[]).map_err(|why| format!("{why:?}"))?;
+    if !whole {
+        stamp = 0;
+    }
+    let flathub = match loja_index::flatpak_catalogue_dir().map(|dir| catalog::read_flatpak(&dir, &[])) {
+        Some(Ok(catalogue)) => aged(&catalogue, |app| app.id.clone()),
+        Some(Err(catalog::Error::Unreadable(_))) => {
+            stamp = 0;
+            Vec::new()
+        }
+        Some(Err(catalog::Error::Missing)) | None => Vec::new(),
+    };
+    Ok(Ages { stamp, system: aged(&system, App::desktop_id), flathub })
 }
 
 /// Writes the index of the catalogue in `dir` to `file`; the reason in a sentence when it cannot.
@@ -56,6 +79,6 @@ pub fn write(dir: &Path, file: &Path) -> Result<usize, String> {
     let apps = catalog::read(dir, &catalog::session_languages()).map_err(|why| format!("{why:?}"))?.apps;
     let records: Vec<Record> = apps.iter().map(|app| record(app, dir)).collect();
     // the stamp from before the reading: a catalogue changed meanwhile makes the index stale at once
-    loja_index::write_with_ages(file, &before, &records, &flathub_ages()).map_err(|why| why.to_string())?;
+    loja_index::write(file, &before, &records).map_err(|why| why.to_string())?;
     Ok(records.len())
 }

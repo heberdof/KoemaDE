@@ -151,7 +151,7 @@ fn dies(way: Way, label: &str) {
         })
         .collect();
     // the proof is empty if these did not come up
-    for wanted in ["dbus-daemon", "at-spi2-regist", "pipewire", "pipewire-pulse", "pacat"] {
+    for wanted in ["dbus-daemon", "at-spi2-regist", "pipewire", "pipewire-pulse", "pw-cat"] {
         assert!(
             started.iter().any(|process| process.comm.starts_with(wanted)),
             "{wanted} was not started: {started:?}"

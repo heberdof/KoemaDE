@@ -5,6 +5,7 @@
 //! `org.gnome.desktop.a11y.interface high-contrast`), written as claro ou escuro's `color-scheme`
 //! is.
 
+use glib::translate::{ToGlibPtr, from_glib_full};
 use gtk4::{self as gtk, gio, glib, prelude::*};
 use koema_config::appearance::{Accessibility, ColorScheme, Motion};
 
@@ -469,6 +470,32 @@ pub fn publish(
         check(a11y.set_boolean("high-contrast", accessibility.high_contrast));
     }
     failed
+}
+
+/// Has the screen reader say `text`, which came with nobody going to look for it, for `from`, in a window
+/// that is no layer surface: what the Koema Shell shows is said with [`say`], and by one of the two only,
+/// or it is heard twice. GTK's own `announce` is called nowhere but here.
+///
+/// It is said by the window of `from`: GTK drops, in silence, what is announced from something nobody has
+/// asked about yet, as a line that was hidden. And only through the accessibility bus: without one, GTK
+/// gives a widget the context of its own tests, which has nothing to announce with, and GTK 4.24 calls it
+/// all the same, which ends the program.
+pub fn announce(from: &impl IsA<gtk::Widget>, text: &str) {
+    let Some(window) = from.root() else { return };
+    if context(&window).is_some_and(|context| context.type_().name() == "GtkAtSpiContext") {
+        window.announce(text, gtk::AccessibleAnnouncementPriority::Medium);
+    }
+}
+
+/// What GTK talks to the screen reader through for `of`. Not the bindings' `at_context()`, which takes it
+/// for granted: with `GTK_A11Y=none` there is none.
+fn context(of: &impl IsA<gtk::Accessible>) -> Option<gtk::ATContext> {
+    // SAFETY: `of` is a live accessible, and the call gives a new reference or null
+    unsafe {
+        from_glib_full(gtk::ffi::gtk_accessible_get_at_context(
+            of.as_ref().to_glib_none().0,
+        ))
+    }
 }
 
 /// Orca's D-Bus service: its name, object and interface (Orca 51).

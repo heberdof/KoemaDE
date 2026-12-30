@@ -781,9 +781,8 @@ impl Editor {
             self.answers.append(&chosen);
         }
         self.footer.set_visible_child_name("ask");
-        if let Some(first) = self.answers.last_child() {
-            first.grab_focus();
-        }
+        // on Cancelar: an Enter pressed twice would answer before the question is read
+        cancel.grab_focus();
     }
 
     fn write(&self, scope: Scope) {

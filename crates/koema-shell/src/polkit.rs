@@ -128,12 +128,16 @@ pub fn in_koema(desktops: Option<&str>) -> bool {
 }
 
 /// `text` from outside as one line of plain text: control characters and line ends become spaces,
-/// the marks that turn a text round go, the ends are trimmed, and it is cut to `most` letters.
+/// the marks that turn a text round and what has no width go, the ends are trimmed, and it is cut to
+/// `most` letters.
 pub(crate) fn plain(text: &str, most: usize) -> String {
     // turned round, it could read as a sentence of the window's own
     let turns = |letter: &char| matches!(letter, '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    // seen by nobody, it would still be in what is read aloud and compared: all of it goes, even what
+    // some scripts are not written right without, but for the marks that choose how an emoji is drawn
+    let no_width = |letter: &char| matches!(letter, '\u{AD}' | '\u{34F}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}' | '\u{13430}'..='\u{1343F}' | '\u{13441}' | '\u{13442}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}');
     let line: String = (text.chars())
-        .filter(|letter| !turns(letter))
+        .filter(|letter| !turns(letter) && !no_width(letter))
         .map(|letter| match letter {
             '\u{2028}' | '\u{2029}' => ' ',
             _ if letter.is_control() => ' ',
@@ -300,6 +304,16 @@ mod tests {
                 "{mark:?}"
             );
         }
+        // nor does it hold what has no width or is a blank letter, seen by nobody
+        let unseen = "\u{AD}\u{34F}\u{180E}\u{200B}\u{200C}\u{200D}\u{2060}\u{2061}\u{2064}\u{FEFF}\u{E0001}\u{E007F}\
+            \u{206A}\u{206F}\u{FFF9}\u{FFFA}\u{FFFB}\u{1D173}\u{1D17A}\u{E0100}\u{E01EF}\
+            \u{115F}\u{1160}\u{3164}\u{FFA0}\
+            \u{17B4}\u{17B5}\u{1BCA0}\u{1BCA3}\u{13430}\u{1343F}\u{2065}\u{FFF0}\u{E0FFF}\
+            \u{180B}\u{180C}\u{180D}\u{180F}\u{2800}\u{13441}\u{13442}";
+        let stay = |mark: &char| plain(&format!("{mark}/a{mark}b{mark}"), 80) != "/ab";
+        let left: Vec<char> = unseen.chars().filter(stay).collect();
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(plain("\u{3164}\u{115F}", 80), "", "it does not pass for a text");
         // they neither count as letters nor hide a space at the ends
         assert_eq!(plain("\u{202E} \u{202E}um", 2), "um");
     }

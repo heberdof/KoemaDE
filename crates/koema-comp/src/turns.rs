@@ -18,12 +18,13 @@ use smithay::{
     output::Output,
     reexports::wayland_server::{Resource, backend::ClientId, protocol::wl_surface::WlSurface},
     utils::{IsAlive, SERIAL_COUNTER, Serial},
-    wayland::compositor::with_states,
+    wayland::{compositor::with_states, seat::WaylandFocus},
 };
 
 use crate::{
     State,
     focus::{By, KeyboardFocusTarget},
+    pointer_focus::PointerFocusTarget,
     tiling::Area,
     window::WindowElement,
 };
@@ -55,6 +56,17 @@ pub(crate) struct Turns {
     /// The last menu opened, and the serial of its grabs, which outlive it until the next event.
     menu: Option<(Serial, PopupGrab<State>)>,
     opened: Option<Opened>,
+    /// The keyboard is about to move more than once: it goes at the end, once (see
+    /// [`State::hold_the_keyboard`]).
+    pub(crate) held: Option<Held>,
+}
+
+/// Where the keyboard goes once it is let go: nowhere else, if nobody asked.
+#[derive(Default)]
+pub(crate) struct Held {
+    pub(crate) to: Option<(Option<KeyboardFocusTarget>, Serial)>,
+    /// The windows are to be told which one looks active.
+    pub(crate) look: bool,
 }
 
 /// The last window that took the keyboard at its first picture, and what was so before it.
@@ -116,9 +128,10 @@ fn client_of(window: &WindowElement) -> Option<ClientId> {
 }
 
 impl WindowElement {
-    /// Its app drew it. An X11 window counts as drawn.
-    // shortcut: an X11 app may map a window long before it draws it; ask its surface too if one
-    // that takes the keyboard unseen shows
+    /// There is something to see of it. An X11 window counts as drawn: XWayland shows it by itself,
+    /// black where its app drew nothing yet.
+    // shortcut: one with no title bar and a see-through background is unseen till its app draws; look
+    // at its pixels or wait for its first damage if one that takes the keyboard unseen shows
     pub(crate) fn has_picture(&self) -> bool {
         self.toplevel().is_none_or(|toplevel| {
             with_renderer_surface_state(toplevel.wl_surface(), |s| s.buffer().is_some()).unwrap_or(false)
@@ -203,10 +216,25 @@ impl State {
         self.turns.menu = Some((serial, grab));
     }
 
+    /// The menu whose grab has the pointer, ended or not: one closed by Esc has it still, until
+    /// the pointer is said to be somewhere again.
+    pub(crate) fn menu_with_the_pointer(&self) -> Option<&PopupGrab<State>> {
+        let (serial, menu) = self.turns.menu.as_ref()?;
+        (self.seat.get_pointer()?.has_grab(*serial)).then_some(menu)
+    }
+
+    /// Whether `target` is of the program of the menu that last had the pointer.
+    pub(crate) fn of_the_menus_program(&self, target: &PointerFocusTarget) -> bool {
+        (self.turns.menu.as_ref())
+            .and_then(|(_, menu)| menu.current_grab())
+            .and_then(|of| of.wl_surface().map(|surface| surface.id()))
+            .is_some_and(|of| target.same_client_as(&of))
+    }
+
     /// The keyboard is not to move now: a drag or a button held, a menu, the choice of a
     /// screenshot's area, the window switcher; or a new window that has ended a monóculo and is not
     /// seen yet.
-    fn keyboard_held(&self) -> bool {
+    pub(crate) fn keyboard_held(&self) -> bool {
         let closed = self
             .turns
             .menu
@@ -254,6 +282,12 @@ impl State {
     /// After each dispatch: the windows that drew first since the last one take the keyboard or
     /// not, and one that waited for the end of what held it gets it.
     pub(crate) fn settle_turns(&mut self) {
+        self.hold_the_keyboard();
+        self.judge_turns();
+        self.let_the_keyboard_go();
+    }
+
+    fn judge_turns(&mut self) {
         for window in std::mem::take(&mut self.turns.drawn) {
             // sent to another Área by a rule, or gone
             if self.has_in_sight(&window) {
@@ -286,8 +320,28 @@ impl State {
         }
     }
 
+    /// From here to [`let_the_keyboard_go`](Self::let_the_keyboard_go) the keyboard only looks given:
+    /// no app hears of one that passes by.
+    pub(crate) fn hold_the_keyboard(&mut self) {
+        self.turns.held.get_or_insert_default();
+    }
+
+    /// The keyboard goes to the last one it was given to since it was held, if it was.
+    pub(crate) fn let_the_keyboard_go(&mut self) {
+        let Some(held) = self.turns.held.take() else {
+            return;
+        };
+        if held.look {
+            self.tell_who_looks_active();
+        }
+        if let Some((target, serial)) = held.to {
+            self.keyboard().set_focus(self, target, serial);
+            self.sync_pointer_constraint();
+        }
+    }
+
     /// The window that gets the keyboard once what holds it ends, unless the user went elsewhere.
-    fn noted(&self) -> Option<WindowElement> {
+    pub(crate) fn noted(&self) -> Option<WindowElement> {
         let (window, floor) = self.turns.noted.clone()?;
         (floor == self.turns.floor && self.has_in_sight(&window)).then_some(window)
     }
@@ -318,7 +372,8 @@ impl State {
 
     /// `window`, on screen, has its first picture.
     fn opens(&mut self, window: &WindowElement) {
-        if !self.may_take(window, self.noted_or_in_use().as_ref()) {
+        let behind = !self.may_take(window, self.noted_or_in_use().as_ref());
+        if self.question_opens(window, behind) {
             return self.left_behind(window);
         }
         let in_use = self.in_use();
@@ -359,7 +414,7 @@ impl State {
     /// `window` came too late: it opens right behind the window in use, or to be, whichever is in
     /// front, and asks for attention. The modal dialog of that one opens in front of it, and so does
     /// a window kept on top.
-    fn left_behind(&mut self, window: &WindowElement) {
+    pub(crate) fn left_behind(&mut self, window: &WindowElement) {
         let used = self.window_in_use();
         let front = [self.noted(), used.clone()]
             .into_iter()

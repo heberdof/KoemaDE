@@ -32,7 +32,7 @@ use std::{
 
 use gettextrs::gettext;
 use serde::de::DeserializeOwned;
-pub use later::{Written, anything_to_write, changes, write_later, write_next};
+pub use later::{Written, anything_to_write, changes, files_to_write, write_later, write_next};
 pub use toml_edit;
 use toml_edit::{DocumentMut, Item, TableLike};
 
@@ -590,7 +590,8 @@ fn write(file: &Path, text: &str) -> Result<(), FileError> {
 /// Why `error` keeps `file` from being saved, for whoever asked; what the system said goes to the log.
 pub fn refused(file: &Path, error: &std::io::Error) -> FileError {
     use std::io::ErrorKind::{PermissionDenied, QuotaExceeded, ReadOnlyFilesystem, StorageFull};
-    eprintln!("{}: {error}", file.display());
+    // not `eprintln!`, which panics with nobody reading: a program at its end has more to save
+    let _ = writeln!(std::io::stderr(), "{}: {error}", file.display());
     FileError {
         file: file.to_owned(),
         line: None,

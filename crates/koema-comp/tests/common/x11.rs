@@ -12,7 +12,8 @@ use std::{
 
 use koema_comp::{State, window::WindowElement};
 use smithay::{
-    backend::renderer::utils::with_renderer_surface_state, reexports::calloop::EventLoop,
+    backend::renderer::utils::with_renderer_surface_state,
+    reexports::calloop::{EventLoop, LoopHandle},
     wayland::seat::WaylandFocus,
 };
 use x11rb::{
@@ -66,13 +67,23 @@ pub fn assert_xwayland_installed() {
 
 impl XHeadless {
     pub fn new() -> Self {
+        Self::started(|state, handle| state.start_xwayland(handle))
+    }
+
+    /// With more arguments for XWayland.
+    #[cfg(debug_assertions)]
+    pub fn with_args(args: &[&str]) -> Self {
+        Self::started(|state, handle| state.start_xwayland_with(handle, args))
+    }
+
+    fn started(start: impl FnOnce(&mut State, LoopHandle<'static, State>)) -> Self {
         assert_xwayland_installed();
         let mut koema_comp = Self {
             headless: Headless::new(),
             event_loop: EventLoop::try_new().unwrap(),
         };
         let handle = koema_comp.event_loop.handle();
-        koema_comp.state.start_xwayland(handle);
+        start(&mut koema_comp.state, handle);
         koema_comp.pump_until("XWayland to be ready", |k| k.state.xwm.is_some());
         koema_comp
     }

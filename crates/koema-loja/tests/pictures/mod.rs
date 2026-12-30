@@ -26,9 +26,17 @@ pub fn shoot(koema_comp: &mut KoemaComp, loja: &mut Loja, camera: &mut camera::C
 }
 
 pub fn look(koema_comp: &mut KoemaComp, loja: &mut Loja, world: &World, shell: &str, appearance: &str) {
-    std::fs::write(world.config.join("shell.toml"), shell).unwrap();
-    std::fs::write(world.config.join("appearance.toml"), appearance).unwrap();
-    koema_comp.wait(loja, Duration::from_millis(600));
+    for (file, now) in [("shell.toml", shell), ("appearance.toml", appearance)] {
+        let file = world.config.join(file);
+        let changes = std::fs::read_to_string(&file).unwrap_or_default() != now;
+        let before = koema_comp.loja_pictures();
+        std::fs::write(&file, now).unwrap();
+        if changes {
+            koema_comp.run_until(loja, &format!("a picture after {} changed", file.display()), |k| k.loja_pictures() != before);
+        }
+        // and what is left of it, which is not the next one's
+        koema_comp.wait(loja, Duration::from_millis(600));
+    }
 }
 
 /// The sections of the sidebar, in its order.
@@ -675,4 +683,71 @@ fn pictures_of_a_suspension_of_the_aur() {
             }
         }
     }
+}
+
+/// The keyboard on the switch and on the button of a line, and on the chosen one of a few: the Loja
+/// has the Painel's look, its rings included.
+#[test]
+#[ignore = "pictures"]
+fn pictures_of_the_keyboard_on_a_control() {
+    use flatpak::{focus, setup};
+    let mut camera = camera();
+    let (mut koema_comp, mut loja, world) = open("foto-teclado", &setup());
+    let (k, l, c) = (&mut koema_comp, &mut loja, &mut camera);
+    for (shell, name) in [(DARK, "escuro"), (LIGHT, "claro")] {
+        look(k, l, &world, shell, "");
+        section(k, l, &world, "Configurações");
+        k.until(l, &world.seen, "Configurações", |s| s.find("switch", "Flatpak").is_some());
+        focus(k, l, &world, "switch", "Flatpak");
+        shoot(k, l, c, &format!("teclado-chave-{name}"));
+        section(k, l, &world, "Instalados");
+        k.until(l, &world.seen, "Instalados", |s| s.find("toggle button", "Tamanho").is_some());
+        focus(k, l, &world, "toggle button", "Nome");
+        shoot(k, l, c, &format!("teclado-escolhida-{name}"));
+    }
+}
+
+/// The Loja has the Painel's rings: around the chosen of a few, which is filled with the ring's own
+/// colour, and around a switch, in each look.
+#[test]
+fn the_keyboard_is_seen_on_a_switch_and_on_the_chosen_of_a_few() {
+    use flatpak::{focus, setup};
+    use ring::{AROUND, a_ring, cut};
+    let (mut koema_comp, mut loja, world) = open("anel-do-teclado", &setup());
+    let (k, l) = (&mut koema_comp, &mut loja);
+    let output = k.outputs[0].clone();
+    let width = output.current_mode().unwrap().size.w as usize;
+    let mut screen = camera::Screen::new(&output);
+    let mut wrong = Vec::new();
+    for (shell, appearance, name) in [(DARK, "", "escuro"), (LIGHT, "", "claro"), (DARK, CONTRAST, "alto contraste")] {
+        look(k, l, &world, shell, appearance);
+        // with what the tree's places leave out in each page: the paddings of what is around the control
+        for (page, role, control, inset) in [
+            ("Configurações", "switch", "Flatpak", (49, 45)),
+            ("Instalados", "toggle button", "Nome", (34, 34)),
+        ] {
+            section(k, l, &world, page);
+            k.until(l, &world.seen, page, |s| s.find(role, control).is_some());
+            focus(k, l, &world, role, control);
+            // the ring has come, and the page has scrolled to it
+            k.wait(l, Duration::from_millis(600));
+            let shown = k.read(l, &world.seen);
+            let (x, y, w, h) = world.seen.extents(shown.find(role, control).unwrap());
+            let window = k.state.space.elements().next().unwrap();
+            let at = k.state.space.element_location(window).unwrap();
+            let place = (at.x + x + inset.0, at.y + window.title_bar_height() + y + inset.1, w, h);
+            let with = cut(&screen.frame(&mut k.state, true), width, place);
+            // past the others of the few, whose own rings are beside it
+            for _ in 0..4 {
+                k.type_key(l, TAB);
+            }
+            k.until(l, &world.seen, "the keyboard elsewhere", |s| s.find(role, control).is_some_and(|node| !node.focused));
+            k.wait(l, Duration::from_millis(600));
+            let without = cut(&screen.frame(&mut k.state, true), width, place);
+            if let Err(why) = a_ring(&with, &without, (w + 2 * AROUND) as usize, 4) {
+                wrong.push(format!("{name}, {control}: {why}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "no ring: {wrong:#?}");
 }

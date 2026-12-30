@@ -22,7 +22,10 @@ use std::{
 
 use koema_comp::{ClientState, State};
 use smithay::{
-    backend::input::{InputTime, KeyState},
+    backend::{
+        input::{InputTime, KeyState},
+        renderer::utils::{CommitCounter, with_renderer_surface_state},
+    },
     input::keyboard::Keycode,
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::wayland_server::Display,
@@ -31,10 +34,12 @@ use smithay::{
 
 mod appimages;
 mod aur;
+mod enter_twice;
 mod fixture;
 mod flatpak;
 mod flatpak_world;
 mod installing;
+mod keyboard_elsewhere;
 mod parental;
 mod pictures;
 mod reviews;
@@ -47,6 +52,9 @@ mod server;
 #[allow(dead_code)]
 #[path = "../../koema-painel/tests/seen/mod.rs"]
 mod seen;
+
+#[path = "../../koema-painel/tests/ring/mod.rs"]
+mod ring;
 #[allow(dead_code)]
 #[path = "../../koema-shell/tests/private_objects/mod.rs"]
 mod private_objects;
@@ -98,6 +106,8 @@ pub struct KoemaComp {
 
 impl KoemaComp {
     fn new(size: (i32, i32)) -> Self {
+        // the tests share one process: together they go past the 1024 files a program starts with
+        koema_comp::spawn::raise_open_files();
         let display = Display::<State>::new().unwrap();
         let mut state = State::new(&display.handle());
         let properties = PhysicalProperties {
@@ -143,6 +153,13 @@ impl KoemaComp {
             );
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// How many pictures the Loja's window has committed so far.
+    fn loja_pictures(&self) -> Option<CommitCounter> {
+        let window = self.state.space.elements().next()?;
+        let surface = window.toplevel()?.wl_surface().clone();
+        with_renderer_surface_state(&surface, |state| state.current_commit())
     }
 
     fn time(&mut self) -> InputTime {
@@ -228,11 +245,23 @@ impl KoemaComp {
 
     /// Runs Koema Comp until the Loja shows what `done` wants on two readings in a row, and gives it.
     fn until(&mut self, loja: &mut Loja, seen: &Seen, what: &str, done: impl Fn(&seen::Screen) -> bool) -> seen::Screen {
+        self.until_read(loja, seen, what, true, done)
+    }
+
+    /// The same on one reading: for a screen that never stands still, as one with a progress on it.
+    fn until_once(&mut self, loja: &mut Loja, seen: &Seen, what: &str, done: impl Fn(&seen::Screen) -> bool) -> seen::Screen {
+        self.until_read(loja, seen, what, false, done)
+    }
+
+    fn until_read(&mut self, loja: &mut Loja, seen: &Seen, what: &str, twice: bool, done: impl Fn(&seen::Screen) -> bool) -> seen::Screen {
         let deadline = Instant::now() + TIMEOUT;
         for tries in 1.. {
             self.wait(loja, Duration::from_millis(200));
             let screen = self.read(loja, seen);
             if done(&screen) {
+                if !twice {
+                    return screen;
+                }
                 let again = self.read(loja, seen);
                 if again.dump() == screen.dump() && done(&again) {
                     return again;
@@ -449,6 +478,9 @@ pub struct World {
     pub config: PathBuf,
     /// The made-up Flatpak's folder: its helper's files and `calls.log`.
     pub flat: PathBuf,
+    /// Where the Loja writes its count of what is left, if it was told to: the folder of a name asked for
+    /// again is another one.
+    pub sobras: Option<PathBuf>,
     pub runtime_dir: PathBuf,
     // last: the bus outlives the service on it
     pub system_bus: seen::private_bus::Bus,
@@ -592,6 +624,7 @@ pub fn open(name: &str, setup: &Setup) -> (KoemaComp, Loja, World) {
         session_bus,
         config,
         flat,
+        sobras: setup.extra_env.iter().find(|(key, _)| *key == "KOEMA_LOJA_SOBRAS").map(|(_, file)| file.into()),
         runtime_dir,
         system_bus: bus,
     };
@@ -685,11 +718,9 @@ fn start_loja(koema_comp: &mut KoemaComp, runtime_dir: &Path, catalog: &Path, ca
     args.push(env!("CARGO_BIN_EXE_koema-loja").to_owned());
     args.push(log.display().to_string());
     args.extend(setup.args.iter().cloned());
-    let child = Command::new("env")
-        .args(args)
-        .stdin(Stdio::from(OwnedFd::from(client_end)))
-        .spawn()
-        .unwrap();
+    let mut command = Command::new("env");
+    command.args(args).stdin(Stdio::from(OwnedFd::from(client_end)));
+    let child = koema_comp::spawn::own_open_files(&mut command).spawn().unwrap();
     Loja {
         child,
         ended: None,
@@ -1152,10 +1183,11 @@ fn rss_kb(pid: u32) -> u64 {
     status.lines().find_map(|line| line.strip_prefix("VmRSS:")?.trim().strip_suffix("kB")?.trim().parse().ok()).unwrap()
 }
 
-/// The proportional memory of the process `pid` in KB (`Pss`): what it holds counting only its share of what it shares.
-fn pss_kb(pid: u32) -> u64 {
+/// A line of `smaps_rollup` of the process `pid`, in KB: `Pss:`, what it holds counting only its share of what it
+/// shares, or `SwapPss:`, what of it a machine short of memory moved out (without it a growth looks like a fall).
+fn rollup_kb(pid: u32, line_of: &str) -> u64 {
     let rollup = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).unwrap();
-    rollup.lines().find_map(|line| line.strip_prefix("Pss:")?.trim().strip_suffix("kB")?.trim().parse().ok()).unwrap()
+    rollup.lines().find_map(|line| line.strip_prefix(line_of)?.trim().strip_suffix("kB")?.trim().parse().ok()).unwrap()
 }
 
 /// What the memory of `pid` is made of, in MB of PSS: the heap, the anonymous mappings (the allocator's
@@ -1208,7 +1240,13 @@ fn open_pages_and_come_back(koema_comp: &mut KoemaComp, loja: &mut Loja, world: 
         // the memory is given back two seconds after the last page
         koema_comp.wait(loja, Duration::from_secs(3));
         let allocator = dump.as_deref().and_then(|dump| allocator(pid, dump)).unwrap_or_default();
-        eprintln!("MEASURE {label}: rss {} MB, pss {} MB; {}; {allocator}", rss_kb(pid) / 1024, pss_kb(pid) / 1024, pss_by_kind(pid));
+        eprintln!(
+            "MEASURE {label}: rss {} MB, pss {} MB, swapped {} MB; {}; {allocator}",
+            rss_kb(pid) / 1024,
+            rollup_kb(pid, "Pss:") / 1024,
+            rollup_kb(pid, "SwapPss:") / 1024,
+            pss_by_kind(pid)
+        );
     };
     report("start", koema_comp, loja);
     for (done, name) in names.iter().enumerate() {
@@ -1244,6 +1282,93 @@ fn open_pages_and_come_back(koema_comp: &mut KoemaComp, loja: &mut Loja, world: 
     seen_rss
 }
 
+/// A page that is left is freed whole, however many times it is opened: the memory of the Loja does not grow
+/// with the pages seen. What is counted is widgets (the Loja's own count, see `memory.rs`), not megabytes.
+#[test]
+fn a_page_that_is_left_leaves_no_widget_alive() {
+    let (setup, sobras) = counting_what_is_left("sobras-conta", Setup::default());
+    let (mut koema_comp, mut loja, world) = open("sobras", &setup);
+    koema_comp.until(&mut loja, &world.seen, "the Início", |s| s.find("heading", "Destaques").is_some());
+    for _ in 0..3 {
+        koema_comp.chord(&mut loja, &[CTRL, F]);
+        koema_comp.type_text(&mut loja, "cantiga");
+        koema_comp.until(&mut loja, &world.seen, "the result", |s| s.find("list item", "Cantiga").is_some());
+        koema_comp.type_key(&mut loja, DOWN);
+        koema_comp.type_key(&mut loja, ENTER);
+        koema_comp.until(&mut loja, &world.seen, "the page", |s| s.says("Informações") && s.find("heading", "Cantiga").is_some());
+        koema_comp.type_key(&mut loja, ESC);
+        koema_comp.until(&mut loja, &world.seen, "the results again", |s| s.says("Resultados para «cantiga»"));
+        koema_comp.type_key(&mut loja, ESC);
+        koema_comp.until(&mut loja, &world.seen, "the Início again", |s| s.find("heading", "Destaques").is_some() && !s.says("Resultados para"));
+    }
+    pictures::section(&mut koema_comp, &mut loja, &world, "Configurações");
+    nothing_is_left(&mut koema_comp, &mut loja, &world, &sobras);
+}
+
+/// The same for the pages of the sidebar: Instalados in both orders, the Fila with a request that runs, one that
+/// failed and one that ended, Configurações.
+#[test]
+fn the_pages_of_the_sidebar_leave_no_widget_alive_either() {
+    let (setup, sobras) = counting_what_is_left("sobras-lado-conta", Setup::default());
+    let (mut koema_comp, mut loja, world) = open("sobras-lado", &setup);
+    flatpak::open_card(&mut koema_comp, &mut loja, &world, "compilador", "Compilador Fácil");
+    flatpak::press(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.run_until(&mut loja, "the installation runs", |_| world.packagekit.as_ref().unwrap().updating());
+    let packagekit = world.packagekit.as_ref().unwrap();
+    for state in ["runs", "failed", "ended"] {
+        match state {
+            "runs" => {}
+            "failed" => packagekit.fail(4, "made up"),
+            _ => {
+                flatpak::open_card(&mut koema_comp, &mut loja, &world, "compilador", "Compilador Fácil");
+                flatpak::press(&mut koema_comp, &mut loja, &world, "Fechar");
+                flatpak::press(&mut koema_comp, &mut loja, &world, "Instalar");
+                koema_comp.run_until(&mut loja, "the installation runs again", |_| packagekit.updating());
+                packagekit.finish();
+                // the page's buttons change at this moment and the keyboard may be given back to them: this waits for
+                // it to be over, and so says nothing of what happens to a key pressed meanwhile
+                koema_comp.until(&mut loja, &world.seen, "installed", |s| s.find("button", "Remover").is_some());
+            }
+        }
+        pictures::section(&mut koema_comp, &mut loja, &world, "Instalados");
+        let page = koema_comp.until(&mut loja, &world.seen, "Instalados", |s| s.find("toggle button", "Tamanho").is_some());
+        // the rows by name are thrown away here, before the page is left, and are not counted: those by size are
+        seen_click(&world, &page, "toggle button", "Tamanho");
+        koema_comp.until(&mut loja, &world.seen, "by size", |s| s.find("toggle button", "Tamanho").is_some_and(|b| b.chosen));
+        flatpak::open_the_fila(&mut koema_comp, &mut loja, &world);
+        koema_comp.until(&mut loja, &world.seen, "the Fila", |s| {
+            let said = match state {
+                "runs" => s.find("button", "Cancelar").is_some(),
+                "failed" => s.says("Nem tudo deu certo."),
+                _ => s.find("button", "Limpar os que terminaram").is_some() && !s.says("Nem tudo deu certo."),
+            };
+            said && s.find("button", "Voltar").is_none()
+        });
+        // Configurações is the row under the Fila's
+        koema_comp.type_key(&mut loja, DOWN);
+        koema_comp.type_key(&mut loja, ENTER);
+        koema_comp.until(&mut loja, &world.seen, "Configurações", |s| s.find("switch", "Flatpak").is_some());
+    }
+    nothing_is_left(&mut koema_comp, &mut loja, &world, &sobras);
+}
+
+/// `setup` with the Loja's count of the widgets left alive, and the file it writes it in.
+fn counting_what_is_left(name: &str, mut setup: Setup) -> (Setup, PathBuf) {
+    let sobras = runtime_dir(name).join("sobras");
+    setup.extra_env.push(("KOEMA_LOJA_SOBRAS", sobras.display().to_string()));
+    (setup, sobras)
+}
+
+/// The counts of the pages just left are written, then one more page is left and only its count is read.
+fn nothing_is_left(koema_comp: &mut KoemaComp, loja: &mut Loja, world: &World, sobras: &Path) {
+    koema_comp.wait(loja, Duration::from_secs(1));
+    let _ = std::fs::remove_file(sobras);
+    pictures::section(koema_comp, loja, world, "Início");
+    koema_comp.run_until(loja, "the count of what is left", |_| std::fs::read_to_string(sobras).is_ok_and(|text| text.ends_with('\n')));
+    let left = std::fs::read_to_string(sobras).unwrap();
+    assert!(left.starts_with("0 "), "widgets of pages already left are alive: {left}");
+}
+
 /// By hand: the memory of the Loja across ten app pages with big pictures.
 #[test]
 #[ignore = "a measurement by hand"]
@@ -1264,18 +1389,16 @@ fn measure_the_memory_across_ten_pages() {
         setup.renderer = Some(Box::leak(renderer.into_boxed_str()));
     }
     let (mut koema_comp, mut loja, world) = open("memoria", &setup);
-    let names: Vec<&str> = fixture::names_with_screenshots().into_iter().filter(|name| pages > 42 || name.is_ascii()).take(pages).collect();
+    // `KOEMA_MEDIDA_REPETIR=10`: only 10 different ones, again and again (what grows with each page, or with each new one?)
+    let different = std::env::var("KOEMA_MEDIDA_REPETIR").ok().and_then(|n| n.parse().ok()).unwrap_or(pages);
+    let names: Vec<&str> = fixture::names_with_screenshots().into_iter().filter(|name| pages > 42 || name.is_ascii()).take(different).collect();
     // `KOEMA_MEDIDA_SEM_FIGURAS=1`: the apps that have no screenshots at all
     let names: Vec<&str> = match std::env::var_os("KOEMA_MEDIDA_SEM_FIGURAS") {
-        Some(_) => fixture::names().into_iter().filter(|name| name.is_ascii() && !fixture::names_with_screenshots().contains(name)).take(pages).collect(),
+        Some(_) => fixture::names().into_iter().filter(|name| name.is_ascii() && !fixture::names_with_screenshots().contains(name)).take(different).collect(),
         None => names,
     };
-    assert_eq!(names.len(), pages, "not enough different pages with pictures: KOEMA_MEDIDA_TODAS=1 gives every app some");
-    // `KOEMA_MEDIDA_REPETIR=10`: only the first 10 of them, again and again (what grows with each page, or with each new one?)
-    let names: Vec<&str> = match std::env::var("KOEMA_MEDIDA_REPETIR").ok().and_then(|n| n.parse::<usize>().ok()) {
-        Some(few) => (0..pages).map(|at| names[at % few]).collect(),
-        None => names,
-    };
+    assert_eq!(names.len(), different, "not enough different pages with pictures: KOEMA_MEDIDA_TODAS=1 gives every app some");
+    let names: Vec<&str> = names.into_iter().cycle().take(pages).collect();
     let rss = open_pages_and_come_back(&mut koema_comp, &mut loja, &world, &names);
     eprintln!("MEASURE rss (MB) start, after each page, at the end: {:?}", rss.iter().map(|kb| kb / 1024).collect::<Vec<_>>());
     // after ten pages and back at the Início: no more than 60 MB above the start

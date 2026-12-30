@@ -163,6 +163,8 @@ fn with_rig(
     let context = MainContext::default();
     context
         .with_thread_default(|| {
+            // made before the rig, so it drains after it is gone, also when the test fails
+            let _after = Drained(context.clone());
             let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("weather-service-{name}"));
             let _ = fs::remove_dir_all(&folder);
             let (config, cache) = (folder.join("config"), folder.join("cache/koema/weather.json"));
@@ -197,10 +199,27 @@ fn with_rig(
                 context: context.clone(),
             };
             test(&mut rig);
-            drop(rig);
-            drain(&context);
         })
         .expect("the default context is ours");
+}
+
+/// [`drain`]s the context when it goes.
+struct Drained(MainContext);
+
+impl Drop for Drained {
+    fn drop(&mut self) {
+        drain(&self.0);
+    }
+}
+
+/// Aborts the task when it goes, also when the test fails before its end: an endless one would
+/// outlast [`drain`].
+struct Aborted(glib::JoinHandle<()>);
+
+impl Drop for Aborted {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// What a test left on the default context (an ended request's last word, a task) runs now,
@@ -752,16 +771,18 @@ fn a_server_that_hangs_does_not_hold_the_loop() {
             *rig.forecast.lock().unwrap() = Reply::Slow(Duration::from_secs(5), "{}".into());
             let ticks = Rc::new(Cell::new(0u32));
             let counted = ticks.clone();
-            let ticker = rig.context.spawn_local(async move {
+            let _ticker = Aborted(rig.context.spawn_local(async move {
                 loop {
                     glib::timeout_future(Duration::from_millis(10)).await;
                     counted.set(counted.get() + 1);
                 }
-            });
+            }));
+            let asked = Instant::now();
             let watch = rig.service.watch();
-            rig.a_while(Duration::from_millis(400));
-            ticker.abort();
-            assert!(ticks.get() >= 5, "the loop ran {} times of ~40", ticks.get());
+            // turns of the loop while the server says nothing: a held loop only makes them after
+            // the server's five seconds
+            rig.until("twenty turns of the loop", || ticks.get() >= 20);
+            assert!(asked.elapsed() < Duration::from_secs(5), "the loop was held");
             assert_eq!(rig.service.state(), State::Loading);
             drop(watch);
         },
@@ -993,6 +1014,7 @@ fn a_search_that_fails_says_why() {
         let _ = fs::remove_dir_all(&folder);
         MainContext::default()
             .with_thread_default(|| {
+                let _after = Drained(MainContext::default());
                 let service = Service::start(
                     Settings {
                         config_dir: folder.clone(),
@@ -1021,8 +1043,6 @@ fn a_search_that_fails_says_why() {
                     server.seen()[0].target
                 );
                 drop(_search);
-                drop(service);
-                drain(&MainContext::default());
             })
             .unwrap();
     }

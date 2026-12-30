@@ -27,6 +27,7 @@ pub struct AgendaView {
     date: gtk::Label,
     new: gtk::Button,
     list: gtk::Box,
+    scrolled: gtk::ScrolledWindow,
     on: Rc<dyn Fn(Action)>,
     /// What the list shows now, so that what has not changed is not made again: the keyboard
     /// stays where it is.
@@ -83,6 +84,7 @@ impl AgendaView {
             date,
             new,
             list,
+            scrolled,
             on,
             shown: RefCell::default(),
         }
@@ -107,6 +109,9 @@ impl AgendaView {
         for row in rows {
             self.list.append(&self.event(row));
         }
+        // GTK's Tab goes no further than a scrolled window with nothing to stop on inside: with
+        // no event it is passed over
+        self.scrolled.set_can_focus(!rows.is_empty());
         *self.shown.borrow_mut() = Some(now);
         true
     }

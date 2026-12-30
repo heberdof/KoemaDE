@@ -522,3 +522,106 @@ fn an_x11_menu_with_a_shadow_is_drawn_with_its_content_where_x_puts_it_at_scale_
 fn an_x11_menu_without_a_shadow_is_drawn_where_x_puts_it() {
     check_an_override_redirect_window_with_a_shadow_is_where_x_puts_it(1.0, None);
 }
+
+/// A menu of an X11 program that goes with the mouse left still on it leaves the pointer to the
+/// window under it, which gets the next click.
+#[test]
+fn the_window_under_an_x11_menu_has_the_still_pointer_as_the_menu_goes() {
+    let mut koema_comp = XHeadless::new();
+    let mut under = koema_comp.open_app(400, 300);
+    koema_comp.place(&under, 100, 100);
+    let menu = koema_comp.open_x11_app_with("Menu", false, |conn, window| {
+        conn.change_window_attributes(window, &ChangeWindowAttributesAux::new().override_redirect(1))
+            .unwrap();
+        let place = ConfigureWindowAux::new().x(200).y(200).width(100).height(100);
+        conn.configure_window(window, &place).unwrap();
+    });
+    koema_comp.motion(250.0, 250.0);
+    koema_comp.roundtrip(&mut under.client);
+    assert_eq!(under.client.events.pointer_focus, None, "the menu has the pointer");
+
+    menu.conn.unmap_window(menu.window).unwrap();
+    menu.conn.flush().unwrap();
+    koema_comp.pump_until("the menu to go", |k| k.x11_window(&menu).is_none());
+    koema_comp.roundtrip(&mut under.client);
+    assert_eq!(under.client.events.pointer_focus.as_ref(), Some(&under.surface));
+    koema_comp.press(BTN_LEFT);
+    koema_comp.release(BTN_LEFT);
+    koema_comp.roundtrip(&mut under.client);
+    assert_eq!(under.client.events.button_presses.len(), 1);
+}
+
+/// A menu of an X11 program that goes on the press, hidden or destroyed, and the mouse moves before the
+/// button is let go: the Wayland window under it hears no release, and has the next click whole.
+#[test]
+fn an_x11_menu_gone_on_the_press_leaves_no_release_to_the_wayland_window_under_it() {
+    for destroyed in [false, true] {
+        let mut koema_comp = XHeadless::new();
+        let mut under = koema_comp.open_app(400, 300);
+        koema_comp.place(&under, 100, 100);
+        let mut menu = koema_comp.open_x11_app_with("Menu", false, |conn, window| {
+            conn.change_window_attributes(window, &ChangeWindowAttributesAux::new().override_redirect(1))
+                .unwrap();
+            let place = ConfigureWindowAux::new().x(200).y(200).width(100).height(100);
+            conn.configure_window(window, &place).unwrap();
+        });
+        koema_comp.motion(250.0, 250.0);
+        koema_comp.press(BTN_LEFT);
+        koema_comp.wait_for_event(&mut menu, "the press", |e| matches!(e, Event::ButtonPress(_)));
+        match destroyed {
+            true => menu.conn.destroy_window(menu.window).unwrap(),
+            false => menu.conn.unmap_window(menu.window).unwrap(),
+        };
+        menu.conn.flush().unwrap();
+        koema_comp.pump_until("the menu to go", |k| k.x11_window(&menu).is_none());
+        koema_comp.motion(240.0, 240.0);
+        koema_comp.release(BTN_LEFT);
+        koema_comp.roundtrip(&mut under.client);
+        assert_eq!(under.client.events.button_releases, 0, "destroyed: {destroyed}");
+        koema_comp.click(240.0, 240.0);
+        koema_comp.roundtrip(&mut under.client);
+        let events = &under.client.events;
+        assert_eq!(
+            (events.button_presses.len(), events.button_releases),
+            (1, 1),
+            "destroyed: {destroyed}"
+        );
+    }
+}
+
+/// Between two X11 windows the one behind hears the release: XWayland, one connection for all of them,
+/// lets the buttons go by itself as the pointer comes to another of its windows, whatever Koema Comp
+/// does. It does not think the button still held after it.
+#[test]
+fn the_x11_window_behind_hears_the_release_as_the_one_pressed_goes() {
+    let mut koema_comp = XHeadless::new();
+    let mut behind = koema_comp.open_x11_app("Behind", false);
+    let mut front = koema_comp.open_x11_app("Front", false);
+    for app in [&behind, &front] {
+        let window = koema_comp.x11_window(app).unwrap();
+        koema_comp.state.space.relocate_element(&window, (100, 100));
+    }
+    koema_comp.pump();
+    koema_comp.motion(250.0, 250.0);
+    koema_comp.press(BTN_LEFT);
+    koema_comp.wait_for_event(&mut front, "the press", |e| matches!(e, Event::ButtonPress(_)));
+    let (conn, window) = (front.conn.clone(), front.window);
+    let frame = koema_comp.run(move || conn.query_tree(window).unwrap().reply().unwrap().parent);
+    front.conn.destroy_window(front.window).unwrap();
+    front.conn.flush().unwrap();
+    koema_comp.pump_until("the window to go", |k| k.x11_window(&front).is_none());
+    // Koema Comp has its frame destroyed by X11 and moves the pointer by Wayland, and XWayland may
+    // read the second first: the release would be the frame's, still over the window behind
+    koema_comp.pump_until("its frame to go", |k| {
+        let conn = behind.conn.clone();
+        k.run(move || conn.get_geometry(frame).unwrap().reply().is_err())
+    });
+    koema_comp.motion(240.0, 240.0);
+    koema_comp.release(BTN_LEFT);
+    koema_comp.wait_for_event(&mut behind, "the release", |e| matches!(e, Event::ButtonRelease(_)));
+    // XWayland does not think the button is still down: the next click is whole
+    behind.events.clear();
+    koema_comp.click(240.0, 240.0);
+    koema_comp.wait_for_event(&mut behind, "the click", |e| matches!(e, Event::ButtonRelease(_)));
+    assert!(behind.events.iter().any(|e| matches!(e, Event::ButtonPress(_))));
+}

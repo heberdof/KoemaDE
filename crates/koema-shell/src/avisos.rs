@@ -271,10 +271,7 @@ fn show() {
         for notification in &wanted {
             let text = (notification.summary.clone(), notification.body.clone());
             if said_before.get(&notification.id) != Some(&text) {
-                let aviso = shown
-                    .iter()
-                    .find(|aviso| aviso.notification.id == notification.id);
-                announce(aviso.map(|aviso| &aviso.window), notification, locked);
+                announce(notification, locked);
             }
             avisos.said.insert(notification.id, text);
         }
@@ -545,8 +542,16 @@ fn app_name(notification: &Notification) -> String {
 pub fn card(notification: &Notification, service: &Service, entry: bool) -> gtk::Box {
     let id = notification.id;
     let app_name = app_name(notification);
-    let aviso = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let aviso = gtk::Box::builder()
+        .spacing(12)
+        .accessible_role(gtk::AccessibleRole::Group)
+        .build();
     aviso.add_css_class(if entry { ENTRY_CLASS } else { CLASS });
+    if entry {
+        // what it says when it has the keyboard itself
+        let said = format!("{app_name}, {}", notification.summary);
+        aviso.update_property(&[gtk::accessible::Property::Label(&said)]);
+    }
     if let Some(picture) = picture(notification) {
         picture.set_valign(gtk::Align::Start);
         picture.add_css_class("notification-picture");
@@ -661,26 +666,14 @@ pub fn card(notification: &Notification, service: &Service, entry: bool) -> gtk:
     aviso
 }
 
-/// Has a screen reader say the Aviso of `notification`, which never takes the focus: through
-/// `window`, once it is presented (before that, GTK has nobody to tell), when it has one, and to
-/// Orca directly.
-fn announce(window: Option<&gtk::ApplicationWindow>, notification: &Notification, locked: bool) {
+/// Has a screen reader say the Aviso of `notification`, which never takes the focus.
+fn announce(notification: &Notification, locked: bool) {
     // locked, the one at the lock screen may be anybody, and the room hears the reader: nothing
     // of a notification is said, not even its app
     if locked {
         return;
     }
-    let said = match notification.urgency {
-        Urgency::Critical => gtk::AccessibleAnnouncementPriority::High,
-        _ => gtk::AccessibleAnnouncementPriority::Medium,
-    };
-    let title = title_of(notification);
-    if let Some(aviso) = window.and_then(|window| window.child()) {
-        aviso.announce(&title, said);
-    }
-    // GTK 4.24's announcement never reached Orca 51 (seen in the VM): Orca is told directly
-    // shortcut: a stack where both work says the Aviso twice; drop one then
-    koema_shell::accessibility::say(&title);
+    koema_shell::accessibility::say(&title_of(notification));
 }
 
 /// The user chose the action `key` of the Notificação `id`: its app gets a token of the Koema

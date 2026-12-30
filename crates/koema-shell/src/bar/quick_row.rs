@@ -6,6 +6,8 @@ use std::{cell::Cell, rc::Rc};
 
 use gtk4::{self as gtk, gio, glib, pango, prelude::*};
 
+use koema_shell::in_view::keep_in_view;
+
 /// How high the items get before they scroll: the Painel must fit a small monitor.
 const MAX_ITEMS_HEIGHT: i32 = 240;
 
@@ -17,7 +19,7 @@ pub struct Row {
     status: gtk::Label,
     switch: gtk::Switch,
     /// Where the items go, each made by [`item`].
-    pub items: gtk::Box,
+    items: gtk::Box,
     scroll: gtk::ScrolledWindow,
     error: gtk::Label,
     /// Set while the switch is moved to where the service is, which asks for nothing.
@@ -41,8 +43,22 @@ impl Row {
     /// A row the Tema names `class`, titled `title`, whose switch moved by the user calls
     /// `switched`.
     pub fn new(class: &str, title: &str, switched: impl Fn(bool) + 'static) -> (gtk::Box, Self) {
-        let row = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            // a plain box says no name
+            .accessible_role(gtk::AccessibleRole::Group)
+            .build();
         row.add_css_class(class);
+        // what it says when it has the keyboard itself (see `hold`), which it is no stop of Tab for
+        row.update_property(&[gtk::accessible::Property::Label(title)]);
+        let focus = gtk::EventControllerFocus::new();
+        focus.connect_is_focus_notify(|focus| {
+            if let Some(row) = focus.widget().filter(|_| !focus.is_focus()) {
+                row.set_focusable(false);
+            }
+        });
+        row.add_controller(focus);
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         head.add_css_class("quick-settings-head");
         let icon = gtk::Image::new();
@@ -154,10 +170,63 @@ impl Row {
         true
     }
 
+    /// One button for each of `keys`, in their order, made by `make` when its key is new. A button
+    /// stays its key's wherever that goes in the list, and so the keyboard stays on it; when the
+    /// key of the one with the keyboard goes, the row has it.
+    pub fn list<K: PartialEq>(
+        &self,
+        listed: &mut Vec<(K, gtk::Button)>,
+        keys: Vec<K>,
+        make: impl Fn(&K) -> gtk::Button,
+    ) {
+        keep_in_view(&self.items);
+        listed.retain(|(key, button)| {
+            let stays = keys.contains(key);
+            if !stays {
+                if button.is_focus() {
+                    self.hold();
+                }
+                self.items.remove(button);
+            }
+            stays
+        });
+        let mut last = None;
+        let mut next = Vec::with_capacity(keys.len());
+        for key in keys {
+            let button = match listed.iter().position(|(old, _)| *old == key) {
+                Some(at) => listed.swap_remove(at).1,
+                None => {
+                    let button = make(&key);
+                    self.items.append(&button);
+                    button
+                }
+            };
+            if button.prev_sibling() != last {
+                self.items.reorder_child_after(&button, last.as_ref());
+            }
+            last = Some(button.clone().upcast::<gtk::Widget>());
+            next.push((key, button));
+        }
+        *listed = next;
+    }
+
+    /// The keyboard on the row itself, where Enter does nothing: the next button would act on
+    /// something else.
+    pub fn hold(&self) {
+        if let Some(row) = self.row.upgrade() {
+            row.set_focusable(true);
+            row.grab_focus();
+        }
+    }
+
     /// After the items changed: hidden when there are none, and the Painel as big as its
     /// content is now.
     pub fn fit(&self) {
         self.scroll.set_visible(self.items.first_child().is_some());
+        // GTK's Tab goes no further than a scrolled window with nothing to stop on inside: with
+        // every item off it is passed over
+        let mut items = std::iter::successors(self.items.first_child(), |item| item.next_sibling());
+        self.scroll.set_can_focus(items.any(|item| item.get_sensitive()));
         if let Some(row) = self.row.upgrade() {
             super::panel::fit(&row);
         }

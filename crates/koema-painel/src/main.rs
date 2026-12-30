@@ -1,6 +1,15 @@
 //! Painel de Configurações: the KoemaOS settings app, a plain GTK app of a single instance. Its
 //! models are in the library (`lib.rs`); this is the GTK interface over them.
 
+/// The standard one panics when nobody reads the errors any more, as at the end of the session, when
+/// there is still something to save.
+macro_rules! eprintln {
+    ($($line:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($line)*);
+    }};
+}
+
 mod animations_view;
 mod aplicativos_view;
 mod atualizacoes_appimage;
@@ -24,6 +33,7 @@ mod service;
 mod sobre_view;
 mod som_view;
 mod tiling_state_view;
+mod unread;
 mod parental_view;
 mod usuarios_view;
 mod view;
@@ -113,5 +123,6 @@ fn main() -> glib::ExitCode {
         }
     });
     koema_config::write_later(saving::save);
+    saving::watch_the_end();
     app.run()
 }

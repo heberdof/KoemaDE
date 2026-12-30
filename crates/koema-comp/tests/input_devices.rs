@@ -10,6 +10,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use common::Headless;
 use koema_comp::{
+    BTN_LEFT,
     devices::{Device, Setting},
     query::answer,
 };
@@ -261,4 +262,57 @@ fn the_canal_de_consultas_tells_no_touchpad_from_not_knowing() {
         input_devices(&mut koema_comp),
         json!({"keyboards": 0, "mice": 0, "touchpads": 0})
     );
+}
+
+/// The release of a button lost with the mouse unplugged, or as another TTY takes the devices: with no
+/// pointer device left no button is held. The window pressed is told so, and if it is gone the
+/// window behind has the next click whole. With another pointer device left the button stays held.
+#[test]
+fn no_button_stays_held_with_no_pointer_device_left() {
+    let log = Log::default();
+    let mut wrong = Vec::new();
+    for (gone, another) in [(false, false), (true, false), (false, true)] {
+        let case = format!("window gone: {gone}, another device: {another}");
+        let mut koema_comp = Headless::new();
+        koema_comp.state.device_added(keyboard("keyboard", &log));
+        koema_comp.state.device_added(mouse("mouse", &log));
+        if another {
+            koema_comp.state.device_added(touchpad("touchpad", &log));
+        }
+        let mut behind = koema_comp.open_app(400, 300);
+        koema_comp.place(&behind, 100, 100);
+        let mut front = Some(koema_comp.open_app(400, 300));
+        koema_comp.place(front.as_ref().unwrap(), 100, 100);
+        koema_comp.motion(200.0, 200.0);
+        koema_comp.press(BTN_LEFT);
+        koema_comp.sync(&mut [front.as_mut().unwrap()]);
+        if gone {
+            front = None;
+            for _ in 0..3 {
+                koema_comp.roundtrip(&mut behind.client);
+            }
+        }
+        koema_comp.state.device_removed("mouse");
+        if let Some(front) = &mut front {
+            koema_comp.sync(&mut [front]);
+            let at_once = front.client.events.button_releases;
+            // the release that comes late after all is not a second one
+            koema_comp.release(BTN_LEFT);
+            koema_comp.sync(&mut [front]);
+            let heard = (at_once, front.client.events.button_releases);
+            if heard != (usize::from(!another), 1) {
+                wrong.push(format!("{case}: {heard:?}"));
+            }
+            continue;
+        }
+        koema_comp.state.device_added(mouse("mouse", &log));
+        koema_comp.click(210.0, 210.0);
+        koema_comp.roundtrip(&mut behind.client);
+        let events = &behind.client.events;
+        let heard = (events.button_presses.len(), events.button_releases);
+        if heard != (1, 1) {
+            wrong.push(format!("{case}: {heard:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "wrong:\n{}", wrong.join("\n"));
 }

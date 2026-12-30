@@ -2,6 +2,10 @@
 //! (recorded answers, slow ones, broken ones, 429, 500) and keeps every request it got, whole, so
 //! a test can count them and read their headers. Nothing here talks to the internet.
 
+#[path = "../gio_ready/mod.rs"]
+#[allow(clippy::duplicate_mod)] // two servers in one test program
+mod gio_ready;
+
 use std::{
     io::{Read, Write},
     net::{Shutdown, TcpListener, TcpStream},
@@ -82,6 +86,7 @@ pub struct Server {
 impl Server {
     /// `handler` gets each request and its number (from 0), and says what to do.
     pub fn start(handler: impl Fn(&Seen, usize) -> Reply + Send + Sync + 'static) -> Self {
+        gio_ready::set_gio_up();
         let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
         let port = listener.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Vec::new()));

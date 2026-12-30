@@ -7,9 +7,11 @@
 //! is served by hand.
 
 use std::{
+    cell::Cell,
     collections::{BTreeMap, HashMap},
+    rc::Rc,
     sync::{Arc, Mutex, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use glib::{
@@ -293,6 +295,12 @@ impl Service {
         self.job(move |local| job(&local.service));
     }
 
+    /// Runs `then`, from the service's thread and on it, after the objects still to be announced.
+    pub fn in_turn(&self, then: impl FnOnce(&Service) + 'static) {
+        let then = glib::thread_guard::ThreadGuard::new(then);
+        self.run(move |service| then.into_inner()(service));
+    }
+
     /// The methods it was called with, in order, each as `<path> <method>`.
     pub fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
@@ -324,13 +332,16 @@ impl Local {
         (self.service.connection)
             .register_object(&self.service.root, &info)
             .method_call(move |_, _, _, _, _, _, invocation| {
-                let tree = service.tree.lock().unwrap().clone();
-                let entries = (tree.iter()).map(|(path, interfaces)| {
-                    Variant::from_dict_entry(&object_path(path), &interfaces.to_variant())
+                // see [`settle`]
+                service.in_turn(move |service| {
+                    let tree = service.tree();
+                    let entries = (tree.iter()).map(|(path, interfaces)| {
+                        Variant::from_dict_entry(&object_path(path), &interfaces.to_variant())
+                    });
+                    let objects =
+                        Variant::array_from_iter_with_type(VariantTy::new("{oa{sa{sv}}}").unwrap(), entries);
+                    invocation.return_value(Some(&Variant::tuple_from_iter([objects])));
                 });
-                let objects =
-                    Variant::array_from_iter_with_type(VariantTy::new("{oa{sa{sv}}}").unwrap(), entries);
-                invocation.return_value(Some(&Variant::tuple_from_iter([objects])));
             })
             .build()
             .unwrap();
@@ -371,6 +382,37 @@ impl Local {
             .build()
             .unwrap();
         (self.registered.borrow_mut()).insert((path.to_owned(), interface.to_owned()), id);
+    }
+}
+
+/// Returns once the program under test has read what the service `name`, listing at `root`, had
+/// already said: a test that sees the first of several signals, or the service's own state, is
+/// ahead of the program, which would rightly ignore what is asked of it then. `client` is the
+/// program's connection and `run` runs its context. The bus keeps the order, so the answer to a
+/// question asked now comes after all that; again, for what the program asks upon reading it.
+pub fn settle(client: &gio::DBusConnection, name: &str, root: &str, run: impl Fn()) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    for _ in 0..3 {
+        let answered = Rc::new(Cell::new(false));
+        let answer = answered.clone();
+        client.call(
+            Some(name),
+            root,
+            MANAGER,
+            "GetManagedObjects",
+            None,
+            None,
+            gio::DBusCallFlags::NO_AUTO_START,
+            -1,
+            None::<&gio::Cancellable>,
+            // an error too: with no service there is nothing to wait for
+            move |_| answer.set(true),
+        );
+        while !answered.get() {
+            assert!(Instant::now() < deadline, "{name} does not answer");
+            run();
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 

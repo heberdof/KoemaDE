@@ -429,6 +429,98 @@ fn the_outline_is_on_the_widget_with_the_keyboard_in_koema_claro() {
     the_outline_is_on_the_widget_with_the_keyboard("ilha-teclado-anel-claro", "light", (31, 95, 168));
 }
 
+/// The Não perturbe, on, is filled with the accent the ring is drawn in: the ring still shows, in
+/// both Temas, in alto contraste and in larger text, in a colour told from the fill. Counted as what
+/// changes in and around the button when the keyboard goes to the Widget at the other end; off, where
+/// nothing hides the ring, tells that the counting sees one.
+#[test]
+fn the_ring_shows_on_the_nao_perturbe_that_is_on() {
+    let runtime_dir = runtime_dir("ilha-teclado-anel-quieto");
+    pin(&runtime_dir, &[]);
+    island(
+        &runtime_dir,
+        "[[bar]]\nname = \"main\"\nleft = [\"do_not_disturb\"]\nright = [\"tiling\"]\n",
+    );
+    let config = runtime_dir.join("config/koema");
+    // it answers clicks only while the shell is the one that shows the Avisos
+    let bus = Bus::start("with-koema-comp-ilha-teclado-anel-quieto");
+    let seen = Seen::start("shell-ilha-teclado-anel-quieto");
+    let mut koema_comp = KoemaComp::new();
+    let size = (1280, 720);
+    let output = koema_comp.add_monitor("1", size);
+    let mut shell = real_shell(&runtime_dir, None, Some(&bus), Some(&seen));
+    koema_comp.run_until(&mut shell, "the bar", |k, s| k.islands(s, 1));
+    let _app = TestWindow::open(
+        &mut koema_comp,
+        &mut shell,
+        "org.koemaos.TestApp",
+        "Janela de teste",
+    );
+    let mut camera = camera::Screen::new(&output);
+    koema_comp.chord(GESTURE);
+    koema_comp.run_until(&mut shell, "the gesture", |k, s| k.island_with_the_keyboard(s));
+
+    let mut counted = Vec::new();
+    for (scheme, accessibility) in [
+        ("dark", ""),
+        ("light", ""),
+        ("dark", "high_contrast = true"),
+        ("light", "high_contrast = true"),
+        ("dark", "text_scale = 1.5"),
+    ] {
+        pictures::choose_scheme(&config, scheme);
+        let settings = format!("[accessibility]\n{accessibility}\n");
+        std::fs::write(config.join("appearance.toml"), settings).unwrap();
+        koema_comp.pause(&mut shell, 1500);
+        for on in [false, true] {
+            koema_comp.type_key(KEY_HOME);
+            let quiet = |screen: &seen::Screen| {
+                island_window(screen, "main", "headless-1")
+                    .find("toggle button", "Não perturbe")
+                    .cloned()
+            };
+            let has = koema_comp.until_the_ilha_shows(&mut shell, &seen, "the keyboard on it", |_, s| {
+                quiet(s).filter(|node| node.focused && node.sensitive)
+            });
+            if has.chosen != on {
+                koema_comp.type_key(KEY_SPACE);
+            }
+            let node = koema_comp.until_the_ilha_shows(&mut shell, &seen, "switched", |_, s| {
+                quiet(s).filter(|node| node.chosen == on)
+            });
+            koema_comp.pause(&mut shell, 600);
+            let (x, y, width, height) = seen.extents(&node);
+            let at = koema_comp.islands(&shell, 1).unwrap()[0][0].geometry.loc;
+            let with = camera.frame(&mut koema_comp.state, true);
+            koema_comp.type_key(KEY_END);
+            koema_comp.until_the_ilha_shows(&mut shell, &seen, "the keyboard elsewhere", |_, s| {
+                quiet(s).filter(|node| !node.focused)
+            });
+            koema_comp.pause(&mut shell, 600);
+            let without = camera.frame(&mut koema_comp.state, true);
+            // a ring outside the button is within 4 px of it
+            let ring: Vec<usize> = (at.y + y - 4..at.y + y + height + 4)
+                .flat_map(|y| {
+                    (at.x + x - 4..at.x + x + width + 4).map(move |x| (y * size.0 + x) as usize * 4)
+                })
+                .filter(|&i| (0..3).any(|c| with[i + c].abs_diff(without[i + c]) > 40))
+                .collect();
+            let of = |frame: &[u8], i: usize| [frame[i], frame[i + 1], frame[i + 2]];
+            let told = (ring.iter())
+                .filter(|&&i| pictures::glass::contrast(of(&with, i), of(&without, i)) >= 3.0)
+                .count();
+            counted.push((scheme, accessibility, on, told, 2 * (width + height)));
+        }
+    }
+    // two px wide all round, but for the corners
+    for (scheme, accessibility, on, told, once_round) in &counted {
+        assert!(
+            *told as i32 > *once_round,
+            "{scheme}, {accessibility:?}, on {on}: {told} px of ring, in {counted:?}"
+        );
+    }
+}
+
 const KEY_SPACE: u32 = 57;
 
 /// The window of a Painel do Widget, as the accessibility tree names it, on headless-1.

@@ -18,7 +18,7 @@ pub enum What {
 pub enum Error {
     /// An id, a branch or a repository name that is not valid, or that could be taken for an option.
     BadName(What),
-    /// The Flatpak library is not on this machine: turning the Fonte on installs it.
+    /// The Flatpak library is not on this machine, though the package of the Loja depends on it.
     FlatpakMissing,
     /// `koema-flatpak-ajudante` is not where it should be.
     HelperMissing,

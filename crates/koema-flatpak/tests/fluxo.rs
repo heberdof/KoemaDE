@@ -179,6 +179,8 @@ fn cancelling_in_the_middle_leaves_the_app_not_installed() {
     assert!(seen > 0);
     assert!(installed(&env, "org.test.App").is_none());
     assert!(!env.sys.join("app/org.test.App").exists());
+    // the runtime, which came before, stays: who cancelled is told
+    assert!(installed(&env, "org.test.Platform").is_some());
     // and it can be done again
     do_run(&env, &flatpak.plan(&install("org.test.App"), &cancel()).unwrap());
     assert!(installed(&env, "org.test.App").is_some());

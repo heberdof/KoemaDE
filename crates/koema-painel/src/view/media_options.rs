@@ -68,6 +68,15 @@ impl State {
     }
 }
 
+/// Dims a line whose option does nothing for now.
+fn waits(line: &gtk::Box, waits: bool) {
+    if waits {
+        line.add_css_class("waits");
+    } else {
+        line.remove_css_class("waits");
+    }
+}
+
 fn switch(name: &str, label: String) -> gtk::Switch {
     let switch = gtk::Switch::builder().valign(gtk::Align::Center).build();
     switch.set_widget_name(name);
@@ -185,7 +194,7 @@ pub fn section() -> gtk::Box {
             search.set_active(o.lyrics_search);
             // dimmed while the lyrics are off, and without effect: the Shell asks nothing then,
             // whatever this holds. Kept reachable, so the search can lead to it
-            search_line.set_opacity(if o.lyrics { 1.0 } else { 0.5 });
+            waits(&search_line, !o.lyrics);
             in_title.set_active(o.lyrics_in_title);
             size.set_selected(Size::VALUES.iter().position(|(s, _)| *s == o.size).unwrap_or(1) as u32);
             width.set_selected(Width::VALUES.iter().position(|(w, _)| *w == o.width).unwrap_or(0) as u32);
@@ -254,7 +263,7 @@ pub fn section() -> gtk::Box {
     let on = on_switch(|o, v| o.lyrics = v);
     lyrics.connect_active_notify(on);
     let dim = search_line.clone();
-    lyrics.connect_active_notify(move |l| dim.set_opacity(if l.is_active() { 1.0 } else { 0.5 }));
+    lyrics.connect_active_notify(move |l| waits(&dim, !l.is_active()));
     let on = on_switch(|o, v| o.lyrics_search = v);
     search.connect_active_notify(on);
     let on = on_switch(|o, v| o.lyrics_in_title = v);

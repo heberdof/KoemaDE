@@ -150,6 +150,20 @@ impl KoemaComp {
         }
     }
 
+    /// Holds a key down for `time` and lets go of it: the screen repeats it, as it does a real
+    /// keyboard's.
+    fn hold_key(&mut self, login: &mut Login, evdev_code: u32, time: Duration) {
+        for state in [KeyState::Pressed, KeyState::Released] {
+            let at = self.time();
+            self.state.key(Keycode::new(evdev_code + 8), state, at);
+            let until = Instant::now() + time;
+            while state == KeyState::Pressed && Instant::now() < until {
+                self.turn(login);
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
     /// Types `text`: lower-case letters, digits, spaces, dots, slashes, hyphens and colons.
     fn type_text(&mut self, login: &mut Login, text: &str) {
         for letter in text.chars() {
@@ -186,6 +200,8 @@ impl KoemaComp {
 enum Kind {
     /// "Password:", then the right one.
     Normal,
+    /// No password at all: PAM lets it in without a question.
+    Open,
     /// Two messages about the lock, "Password:", and the password never serves.
     Locked,
     /// The banner, "New password:", "Retype new password:", and the two must be the same.
@@ -218,6 +234,8 @@ struct GreetdState {
     answers: Vec<Option<String>>,
     /// The command and the environment of `start_session`.
     started: Option<(Vec<String>, Vec<String>)>,
+    /// How long it takes to answer, as PAM does with a wrong password.
+    takes: Duration,
 }
 
 struct Greetd {
@@ -299,6 +317,7 @@ fn serve(
                     let (kind, password) = accounts.get(user).copied().unwrap_or((Kind::Strange, ""));
                     let steps = match kind {
                         Kind::Normal => vec![Step::Secret("Password: ")],
+                        Kind::Open => vec![],
                         Kind::Locked => vec![
                             Step::Info("The account is locked due to 3 failed logins."),
                             Step::Info("(15 minutes left to unlock)"),
@@ -362,7 +381,9 @@ fn serve(
             },
             _ => error("error", "unknown request"),
         };
+        let takes = state.takes;
         drop(state);
+        thread::sleep(takes);
         reply(&mut stream, answer);
     }
 }
@@ -380,11 +401,12 @@ fn next(conversation: &mut Conversation) -> serde_json::Value {
                 Kind::Normal if answers.first().map(String::as_str) == Some(conversation.password) => {
                     (true, serde_json::json!({"type": "success"}))
                 }
+                Kind::Open => (true, serde_json::json!({"type": "success"})),
                 Kind::Expired if answers.len() == 2 && answers[0] == answers[1] => {
                     (true, serde_json::json!({"type": "success"}))
                 }
                 Kind::Expired => (false, error("error", "pam_chauthtok: AUTHTOK_ERR")),
-                Kind::Strange => (false, error("error", "pam_authenticate: STRANGE")),
+                Kind::Strange => (false, error("error", "expected Cancel, got: abc")),
                 _ => (false, error("auth_error", "pam_authenticate: AUTH_ERR")),
             };
             conversation.ended = Some(success);
@@ -442,6 +464,7 @@ fn runtime_dir(name: &str) -> PathBuf {
 fn accounts() -> HashMap<&'static str, (Kind, &'static str)> {
     HashMap::from([
         ("ana", (Kind::Normal, "certa123")),
+        ("maria", (Kind::Open, "")),
         ("trancado", (Kind::Locked, "")),
         ("pedro", (Kind::Expired, "")),
         ("estranho", (Kind::Strange, "")),
@@ -489,7 +512,8 @@ impl Session {
         self.seen.screen().window(TITLE)
     }
 
-    /// Runs Koema Comp until `done` holds of what the screen shows.
+    /// Runs Koema Comp until `done` holds of what the screen shows, read in a thread of its own: the
+    /// login screen may be waiting for Koema Comp, which runs on this one.
     fn wait<T>(&mut self, what: &str, mut done: impl FnMut(&Screen) -> Option<T>) -> T {
         let Self {
             koema_comp,
@@ -497,7 +521,23 @@ impl Session {
             seen,
             ..
         } = self;
-        koema_comp.run_until(login, what, |_| done(&seen.screen().window(TITLE)))
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let screen = thread::scope(|scope| {
+                let reading = scope.spawn(|| seen.screen().window(TITLE));
+                koema_comp.run_until(login, what, |_| reading.is_finished().then_some(()));
+                reading.join().unwrap()
+            });
+            if let Some(found) = done(&screen) {
+                return found;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{what}: not within {TIMEOUT:?}; the screen shows:\n{}\nits log:\n{}",
+                screen.dump(),
+                login.log()
+            );
+        }
     }
 
     /// An entry of the screen by its name (the label of what is asked), once it is sensitive and
@@ -529,6 +569,13 @@ impl Session {
             koema_comp, login, ..
         } = self;
         koema_comp.type_key(login, code);
+    }
+
+    fn hold(&mut self, code: u32, time: Duration) {
+        let Self {
+            koema_comp, login, ..
+        } = self;
+        koema_comp.hold_key(login, code, time);
     }
 
     fn back_tab(&mut self) {
@@ -731,6 +778,8 @@ fn a_wrong_password_is_said_the_field_is_empty_and_the_same_user_is_asked_again(
         ]
     );
     s.never_said("errada1");
+    // as PAM gave it, for the journal
+    assert!(s.login.log().contains("koema-login: pam_authenticate: AUTH_ERR\n"), "{}", s.login.log());
     s.type_into(&entry, "certa123");
     s.key(ENTER);
     s.greetd("start_session", |greetd| greetd.started());
@@ -842,7 +891,9 @@ fn what_is_not_known_is_shown_as_it_came_and_a_visible_question_shows_what_is_ty
     s.type_into(&entry, "abc");
     assert_eq!(s.seen.text(&entry), "abc");
     s.key(ENTER);
-    s.says("pam_authenticate: STRANGE");
+    s.says("expected Cancel, got: abc");
+    // not one of PAM's: it could have what was typed
+    assert!(!s.login.log().contains("got:"), "{}", s.login.log());
 }
 
 #[test]
@@ -857,6 +908,8 @@ fn reboot_and_power_off_ask_logind_without_interaction() {
         Some((restart, off))
     });
     s.seen.click(&restart);
+    // the second waits for the first, which may be waiting for Koema Comp
+    s.wait("the first click landed", |_| Some(()));
     s.seen.click(&off);
     let Session {
         koema_comp,
@@ -882,7 +935,10 @@ fn a_name_being_typed_survives_the_screen_being_refreshed() {
     s.type_into(&entry, "an");
     s.logind.script.lock().unwrap().refused = Some("recusado pelo teste");
     let restart = s.wait("Reiniciar free", |screen| {
-        screen.find("button", "Reiniciar").filter(|b| b.sensitive).cloned()
+        screen
+            .find("button", "Reiniciar")
+            .filter(|b| b.sensitive)
+            .cloned()
     });
     s.seen.click(&restart);
     s.says("recusado pelo teste");
@@ -908,7 +964,10 @@ fn tab_goes_through_every_control_and_round() {
     s.entry("Usuário");
     s.wait("both power buttons free", |screen| {
         screen.find("button", "Reiniciar").filter(|b| b.sensitive)?;
-        screen.find("button", "Desligar").filter(|b| b.sensitive).map(|_| ())
+        screen
+            .find("button", "Desligar")
+            .filter(|b| b.sensitive)
+            .map(|_| ())
     });
     walk(
         &mut s,
@@ -933,7 +992,10 @@ fn tab_goes_round_while_the_password_is_asked() {
     s.log_in_as("ana", "Senha:");
     s.wait("both power buttons free", |screen| {
         screen.find("button", "Reiniciar").filter(|b| b.sensitive)?;
-        screen.find("button", "Desligar").filter(|b| b.sensitive).map(|_| ())
+        screen
+            .find("button", "Desligar")
+            .filter(|b| b.sensitive)
+            .map(|_| ())
     });
     walk(
         &mut s,
@@ -951,7 +1013,11 @@ fn tab_goes_round_while_the_password_is_asked() {
 
 /// Tab, or Shift+Tab when `back`, from the control named `from`: each time to the one named.
 fn walk(s: &mut Session, from: &str, steps: &[(bool, &str)]) {
-    let has = |screen: &Screen| (screen.nodes().iter()).find(|n| n.focused).map(|n| n.name.clone());
+    let has = |screen: &Screen| {
+        (screen.nodes().iter())
+            .find(|n| n.focused)
+            .map(|n| n.name.clone())
+    };
     let mut was = from.to_owned();
     for &(back, next) in steps {
         if back {
@@ -965,18 +1031,240 @@ fn walk(s: &mut Session, from: &str, steps: &[(bool, &str)]) {
     }
 }
 
+/// Waits for both power buttons to be free, as they are on a machine that may be turned off.
+fn power_is_free(s: &mut Session) {
+    s.wait("both power buttons free", |screen| {
+        screen.find("button", "Reiniciar").filter(|b| b.sensitive)?;
+        screen
+            .find("button", "Desligar")
+            .filter(|b| b.sensitive)
+            .map(|_| ())
+    });
+}
+
+/// Keys pressed while greetd takes its time go to no button: Enter twice with a wrong password
+/// restarts nothing, and the field of the password has the keyboard again after the refusal.
+#[test]
+fn keys_pressed_while_the_password_is_checked_press_no_button() {
+    let mut s = Session::start("dois-enter", "yes", None, true);
+    power_is_free(&mut s);
+    // the name too: greetd is asked after it, and the Enter may be pressed twice there
+    let user = s.entry("Usuário");
+    s.type_into(&user, "ana");
+    s.greetd.state.lock().unwrap().takes = Duration::from_millis(1500);
+    s.key(ENTER);
+    s.key(ENTER);
+    s.key(SPACE);
+    let entry = s.entry("Senha:");
+    s.type_into(&entry, "errada1");
+    s.key(ENTER);
+    s.key(ENTER);
+    s.key(SPACE);
+    s.key(ENTER);
+    assert_eq!(s.logind.acted(), [], "nobody asked for it");
+    let focused = |screen: &Screen| {
+        (screen.nodes().iter())
+            .find(|n| n.focused)
+            .map(|n| n.name.clone())
+    };
+    assert_eq!(
+        focused(&s.window()),
+        None,
+        "nothing has the keyboard while it is checked"
+    );
+    s.says("Senha incorreta.");
+    let entry = s.entry("Senha:");
+    assert_eq!(s.logind.acted(), [], "nor after the refusal");
+    assert_eq!(s.greetd.answers(), [Some("errada1".to_owned())], "one attempt");
+    // and the field works
+    s.greetd.state.lock().unwrap().takes = Duration::ZERO;
+    s.type_into(&entry, "certa123");
+    s.key(ENTER);
+    s.greetd("start_session", |greetd| greetd.started());
+}
+
+/// A refusal is said to the screen reader, once for each wrong password, and the password never is.
+#[test]
+fn a_refusal_is_said_to_the_screen_reader_once() {
+    let mut s = Session::start("recusa-falada", "yes", None, true);
+    let heard = s.seen.announcements();
+    let mut entry = s.log_in_as("ana", "Senha:");
+    // the same sentence stays on the screen: the second refusal is said all the same
+    for wrong in ["errada1", "errada2"] {
+        s.type_into(&entry, wrong);
+        s.key(ENTER);
+        let mut said = Vec::new();
+        s.wait("the refusal said", |_| {
+            said.extend(heard.take());
+            (!said.is_empty()).then_some(())
+        });
+        // and nothing more after it
+        let until = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < until {
+            s.koema_comp.turn(&mut s.login);
+            thread::sleep(Duration::from_millis(5));
+        }
+        said.extend(heard.take());
+        assert_eq!(said, ["Senha incorreta."]);
+        entry = s.entry("Senha:");
+    }
+}
+
+/// What PAM says of a locked account is why the password was refused: it is said with the refusal.
+#[test]
+fn a_locked_account_is_said_to_the_screen_reader_with_the_refusal() {
+    let mut s = Session::start("trancada-falada", "yes", None, true);
+    let heard = s.seen.announcements();
+    let entry = s.log_in_as("trancado", "Senha:");
+    s.type_into(&entry, "qualquer1");
+    s.key(ENTER);
+    let said = s.wait("the refusal said", |_| heard.take().pop());
+    assert_eq!(
+        said,
+        "A conta está travada por 3 tentativas de senha erradas.\nFaltam 15 minutos para destravar.\nSenha incorreta."
+    );
+}
+
+/// Enter held down is one attempt, however many times it repeats: an empty password is no answer,
+/// and three of them would lock the account.
+#[test]
+fn an_enter_held_down_sends_no_empty_password() {
+    let mut s = Session::start("enter-segurado", "yes", None, true);
+    let user = s.entry("Usuário");
+    s.type_into(&user, "ana");
+    s.greetd.state.lock().unwrap().takes = Duration::from_millis(200);
+    let long = Duration::from_secs(4);
+    s.hold(ENTER, long);
+    let entry = s.entry("Senha:");
+    assert_eq!(s.greetd.answers(), [], "held on the name");
+    s.type_into(&entry, "errada1");
+    s.hold(ENTER, long);
+    s.says("Senha incorreta.");
+    let entry = s.entry("Senha:");
+    // and pressed once more, late
+    s.key(ENTER);
+    assert_eq!(s.greetd.answers(), [Some("errada1".to_owned())], "one attempt");
+    assert_eq!(
+        s.greetd.asked(),
+        [
+            "create_session ana",
+            "post_auth_message_response",
+            "cancel_session",
+            "create_session ana"
+        ]
+    );
+    // the keys of this test do repeat: a letter held is many
+    s.hold(30, Duration::from_secs(2));
+    assert_eq!(s.greetd.answers().len(), 1, "nor two seconds after the late one");
+    let Session {
+        koema_comp,
+        login,
+        seen,
+        ..
+    } = &mut s;
+    koema_comp.run_until(login, "the letter repeated", |_| {
+        (seen.text(&entry).chars().count() > 1).then_some(())
+    });
+}
+
+/// «Entrar» with nothing typed sends nothing and gives the keyboard back to the field.
+#[test]
+fn entrar_with_the_field_empty_goes_back_to_the_field() {
+    let mut s = Session::start("entrar-vazio", "yes", None, true);
+    s.log_in_as("ana", "Senha:");
+    walk(&mut s, "Senha:", &[(false, "Cancelar"), (false, "Entrar")]);
+    s.key(ENTER);
+    let entry = s.entry("Senha:");
+    s.type_into(&entry, "certa123");
+    s.key(ENTER);
+    s.greetd("start_session", |greetd| greetd.started());
+    assert_eq!(s.greetd.answers(), [Some("certa123".to_owned())]);
+}
+
+/// Nor with no name.
+#[test]
+fn entrar_with_no_name_goes_back_to_the_field() {
+    let mut s = Session::start("entrar-sem-nome", "yes", None, true);
+    s.entry("Usuário");
+    walk(&mut s, "Usuário", &[(false, "Entrar")]);
+    s.key(ENTER);
+    let user = s.entry("Usuário");
+    s.type_into(&user, "maria");
+    s.key(ENTER);
+    s.greetd("start_session", |greetd| greetd.started());
+}
+
+/// An account without a password needs no empty answer: PAM asks it nothing.
+#[test]
+fn an_account_without_a_password_goes_in_with_its_name() {
+    let mut s = Session::start("sem-senha", "yes", None, true);
+    let user = s.entry("Usuário");
+    s.type_into(&user, "maria");
+    s.key(ENTER);
+    s.greetd("start_session", |greetd| greetd.started());
+    assert_eq!(s.greetd.answers(), []);
+    s.ends_well();
+}
+
+/// The computer is restarted and turned off with the keyboard alone: Tab to the button and Enter,
+/// before the name, with the password asked and while it is checked.
+#[test]
+fn the_power_buttons_are_pressed_with_tab_and_enter() {
+    let mut s = Session::start("energia-teclado", "yes", None, true);
+    power_is_free(&mut s);
+    s.entry("Usuário");
+    walk(&mut s, "Usuário", &[(false, "Entrar"), (false, "Reiniciar")]);
+    s.key(ENTER);
+    walk(&mut s, "Reiniciar", &[(false, "Desligar"), (false, "Usuário")]);
+    s.log_in_as("ana", "Senha:");
+    walk(
+        &mut s,
+        "Senha:",
+        &[
+            (false, "Cancelar"),
+            (false, "Entrar"),
+            (false, "Reiniciar"),
+            (false, "Desligar"),
+        ],
+    );
+    s.key(ENTER);
+    walk(&mut s, "Desligar", &[(false, "Senha:")]);
+    s.greetd.state.lock().unwrap().takes = Duration::from_secs(5);
+    s.type_text("errada1");
+    s.key(ENTER);
+    walk(&mut s, "nothing", &[(false, "Reiniciar")]);
+    s.key(ENTER);
+    let Session {
+        koema_comp,
+        login,
+        logind,
+        ..
+    } = &mut s;
+    koema_comp.run_until(login, "logind asked", |_| {
+        (logind.acted().len() == 3).then_some(())
+    });
+    let asked: Vec<_> = s.logind.acted().into_iter().map(|(what, _)| what).collect();
+    assert_eq!(asked, ["Reboot", "PowerOff", "Reboot"]);
+}
+
 /// The keyboard on a power button stays there through a refresh of the screen.
 #[test]
 fn the_keyboard_on_a_power_button_survives_the_screen_being_refreshed() {
     let mut s = Session::start("desligar", "yes", None, true);
     s.entry("Usuário");
     let restart = s.wait("Reiniciar free", |screen| {
-        screen.find("button", "Reiniciar").filter(|b| b.sensitive).cloned()
+        screen
+            .find("button", "Reiniciar")
+            .filter(|b| b.sensitive)
+            .cloned()
     });
     // the chain goes round: back from the field is the last of the screen
     s.back_tab();
     let on_off = |screen: &Screen| {
-        screen.find("button", "Desligar").filter(|b| b.focused).map(|_| ())
+        screen
+            .find("button", "Desligar")
+            .filter(|b| b.focused)
+            .map(|_| ())
     };
     s.wait("the keyboard on Desligar", on_off);
     s.logind.script.lock().unwrap().refused = Some("recusado pelo teste");
@@ -1026,7 +1314,11 @@ fn without_a_greetd_the_screen_says_so_and_asks_nothing() {
 fn the_plumagem_is_behind_the_card_but_not_in_high_contrast() {
     for (name, look, plain) in [
         ("fundo", "theme = \"Koema Escuro\"\n", false),
-        ("fundo-contraste", "theme = \"Koema Escuro\"\nhigh_contrast = true\n", true),
+        (
+            "fundo-contraste",
+            "theme = \"Koema Escuro\"\nhigh_contrast = true\n",
+            true,
+        ),
     ] {
         let mut s = Session::start(name, "yes", Some(look), true);
         s.entry("Usuário");
@@ -1038,12 +1330,18 @@ fn the_plumagem_is_behind_the_card_but_not_in_high_contrast() {
         let colours = loop {
             s.koema_comp.turn(&mut s.login);
             let pixels = screen.frame(&mut s.koema_comp.state, true);
-            let line: std::collections::HashSet<_> = pixels[20 * width * 4..21 * width * 4].chunks(4).collect();
+            let line: std::collections::HashSet<_> =
+                pixels[20 * width * 4..21 * width * 4].chunks(4).collect();
             if line.len() > 8 || Instant::now() > deadline {
                 break line.len();
             }
         };
-        assert_eq!(colours <= 1, plain, "{name}: {colours} colours\n{}", s.login.log());
+        assert_eq!(
+            colours <= 1,
+            plain,
+            "{name}: {colours} colours\n{}",
+            s.login.log()
+        );
     }
 }
 

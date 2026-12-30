@@ -15,7 +15,7 @@ use std::{
 };
 
 use gettextrs::{gettext, ngettext};
-use gtk4::{self as gtk, gio, prelude::*};
+use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
 use koema_shell::accounts::{
     Listed, absent_text, clean_name, own_uid,
     parental::{self, AGES, Control, Limits},
@@ -58,6 +58,8 @@ struct View {
     shown: RefCell<Vec<Listed>>,
     /// The sections' models: their sources call them back, weakly.
     held: RefCell<Vec<Rc<Block>>>,
+    /// Says when apps are installed or removed.
+    installed: gio::AppInfoMonitor,
 }
 
 /// Puts the Controle parental on `column`, following AccountsService on `system_bus`.
@@ -81,6 +83,13 @@ pub fn attach(column: &gtk::Box, system_bus: Option<&gio::DBusConnection>) {
             blocks: gtk::Box::new(gtk::Orientation::Vertical, layout::SECTION_GAP),
             shown: RefCell::default(),
             held: RefCell::default(),
+            installed: gio::AppInfoMonitor::get(),
+        }
+    });
+    let weak = Rc::downgrade(&view);
+    view.installed.connect_changed(move |_| {
+        for block in weak.upgrade().iter().flat_map(|view| view.held.borrow().clone()) {
+            block.fill();
         }
     });
     let intro = layout::line(
@@ -211,6 +220,30 @@ fn limits_lines(control: &Control) -> Vec<(&'static str, String, String)> {
     lines
 }
 
+/// Scrolls the list to the whole of `line`, and the page to the whole of the list.
+fn in_sight(line: &gtk::Box) {
+    let holder = |of: &gtk::Widget| {
+        of.ancestor(gtk::Viewport::static_type())
+            .and_downcast::<gtk::Viewport>()
+    };
+    let Some(list) = holder(line.upcast_ref()) else {
+        return;
+    };
+    list.scroll_to(line, None);
+    if let Some(page) = list.parent().and_then(|scroll| holder(&scroll)) {
+        page.scroll_to(&list, None);
+    }
+}
+
+/// An app of the list, with the line and the switch that blocks it.
+struct App {
+    info: gio::AppInfo,
+    /// The name as it is searched for and, for two of one name, the id: the order of the list.
+    order: (String, Option<glib::GString>),
+    row: gtk::Box,
+    switch: gtk::Switch,
+}
+
 /// The section of one account.
 struct Block {
     root: gtk::Box,
@@ -221,7 +254,10 @@ struct Block {
     unrated: (ServiceLine, gtk::Switch),
     apps: ServiceLine,
     search: gtk::SearchEntry,
-    rows: RefCell<Vec<(gio::AppInfo, gtk::Switch)>>,
+    /// In the place of the list when the search finds no app.
+    nothing: gtk::Label,
+    list: gtk::Box,
+    rows: RefCell<Vec<App>>,
     error: gtk::Label,
     /// The limits are in sight: something is limited, or was in this visit (the last limit taken away does not
     /// take the lines from under the hand).
@@ -257,7 +293,7 @@ impl Block {
             "dialog-question-symbolic",
             gettext("Mostrar aplicativos sem classificação"),
             gettext(
-                "Alguns aplicativos não dizem para que idade servem. Por segurança ficam escondidos na Loja e, se forem Flatpaks, também no Menu Iniciar, a menos que você ligue isto. Os programas do próprio sistema, como os Arquivos, não dizem a idade e continuam aparecendo no Menu Iniciar.",
+                "Alguns aplicativos não dizem para que idade servem. Por segurança ficam escondidos na Loja e, se forem Flatpaks ou jogos, também no Menu Iniciar, a menos que você ligue isto. Os outros programas do próprio sistema, como os Arquivos, não dizem a idade e continuam aparecendo no Menu Iniciar.",
             ),
         );
         let apps = line(
@@ -293,10 +329,8 @@ impl Block {
             .hexpand(true)
             .build();
         named(search.upcast_ref(), gettext("Buscar aplicativos"));
-        let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .css_classes(["app-switches"])
-            .build();
+        // not a list of GTK's: each of its rows is a stop of the keyboard, here with nothing to do or to say
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .min_content_height(LIST_MIN)
@@ -308,6 +342,13 @@ impl Block {
         under.set_spacing(8);
         under.append(&search);
         under.append(&scroll);
+        let nothing = gtk::Label::builder()
+            .label(gettext("Nenhum aplicativo encontrado"))
+            .xalign(0.0)
+            .visible(false)
+            .build();
+        nothing.add_css_class("page-about");
+        under.append(&nothing);
         for line in [&on_line, &age_line, &install_line, &unrated_line, &apps] {
             group.append(line.root());
         }
@@ -330,84 +371,198 @@ impl Block {
                 unrated: (unrated_line, unrated),
                 apps,
                 search,
+                nothing,
+                list,
                 rows: RefCell::default(),
                 error,
                 open: Cell::default(),
                 building: Cell::new(true),
             }
         });
-        block.fill(&list);
+        block.fill();
+        block.skip_keys();
         block.connect();
         block.dim();
         block.building.set(false);
         block
     }
 
-    /// The installed apps, by name, each with a switch that blocks it, and the search over them.
-    fn fill(self: &Rc<Self>, list: &gtk::ListBox) {
-        let mut infos: Vec<gio::AppInfo> = gio::AppInfo::all()
+    /// The installed apps, by name, as they are now: the lines of those already in the list stay, with the
+    /// keyboard that may be on one.
+    fn fill(self: &Rc<Self>) {
+        let mut infos: Vec<_> = gio::AppInfo::all()
             .into_iter()
             .filter(|info| info.should_show())
+            .map(|info| ((koema_config::fold(&info.display_name()), info.id()), info))
             .collect();
-        infos.sort_by_key(|info| koema_config::fold(&info.display_name()));
-        let mut names = Vec::new();
-        for info in infos {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-            row.set_margin_top(6);
-            row.set_margin_bottom(6);
-            row.set_margin_start(12);
-            row.set_margin_end(12);
-            let icon = match info.icon() {
-                Some(icon) => gtk::Image::from_gicon(&icon),
-                None => gtk::Image::from_icon_name("application-x-executable"),
-            };
-            icon_follows_text(&icon, "pixel-size", 24);
-            let title = gtk::Label::builder()
-                .label(info.display_name().as_str())
-                .xalign(0.0)
-                .hexpand(true)
-                .wrap(true)
-                .build();
-            let switch = gtk::Switch::builder().valign(gtk::Align::Center).build();
-            crate::view::switch_keys(&switch);
-            switch.update_property(&[gtk::accessible::Property::Label(
-                &gettext("Bloquear {app}").replace("{app}", &info.display_name()),
-            )]);
-            row.append(&icon);
-            row.append(&title);
-            row.append(&switch);
-            list.append(&row);
-            names.push(koema_config::fold(&info.display_name()));
-            let (weak, target) = (Rc::downgrade(self), info.clone());
-            switch.connect_active_notify(move |switch| {
-                let Some(block) = weak.upgrade() else { return };
-                if block.building.get() {
-                    return;
+        infos.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut before = self.rows.take();
+        let mut rows: Vec<App> = Vec::new();
+        for (order, info) in infos {
+            // one that now runs another program is another line: its switch blocks by it
+            let same = |app: &App| app.order == order && app.info.commandline() == info.commandline();
+            let app = match before.iter().position(same) {
+                Some(at) => before.remove(at),
+                None => {
+                    let app = self.line(info, order);
+                    self.list.insert_child_after(&app.row, rows.last().map(|app| &app.row));
+                    app
                 }
-                let blocked = switch.is_active();
-                block.edit(|limits| {
-                    if blocked {
-                        limits.block(&target);
-                    } else {
-                        limits.unblock(&target);
-                    }
-                });
-            });
-            self.rows.borrow_mut().push((info, switch));
+            };
+            rows.push(app);
         }
-        let (search, names) = (self.search.clone(), names);
-        list.set_filter_func(move |row| {
-            let wanted = koema_config::fold(search.text().trim());
-            names
-                .get(row.index() as usize)
-                .is_none_or(|name| name.contains(&wanted))
+        let under_the_keyboard = before.iter().any(|app| app.switch.is_focus());
+        for app in before {
+            self.list.remove(&app.row);
+        }
+        *self.rows.borrow_mut() = rows;
+        self.sync();
+        self.sift();
+        if under_the_keyboard {
+            self.search.grab_focus();
+        }
+    }
+
+    /// The line of an app, with a switch that blocks it.
+    fn line(self: &Rc<Self>, info: gio::AppInfo, order: (String, Option<glib::GString>)) -> App {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        row.set_margin_start(14);
+        row.set_margin_end(14);
+        let icon = match info.icon() {
+            Some(icon) => gtk::Image::from_gicon(&icon),
+            None => gtk::Image::from_icon_name("application-x-executable"),
+        };
+        icon_follows_text(&icon, "pixel-size", 24);
+        let title = gtk::Label::builder()
+            .label(info.display_name().as_str())
+            .xalign(0.0)
+            .hexpand(true)
+            .wrap(true)
+            .build();
+        let switch = gtk::Switch::builder().valign(gtk::Align::Center).build();
+        crate::view::switch_keys(&switch);
+        switch.update_property(&[gtk::accessible::Property::Label(
+            &gettext("Bloquear {app}").replace("{app}", &info.display_name()),
+        )]);
+        // inside the line, so that the whole of it has the room of the ring
+        for part in [
+            icon.upcast_ref::<gtk::Widget>(),
+            title.upcast_ref(),
+            switch.upcast_ref(),
+        ] {
+            part.set_margin_top(8);
+            part.set_margin_bottom(8);
+        }
+        row.append(&icon);
+        row.append(&title);
+        row.append(&switch);
+        // the ring is outside the switch: at an edge, only its whole line in sight shows it. Not when
+        // the focus only comes back with the window's: the page may have been scrolled away
+        let (line, left) = (row.downgrade(), Cell::new(true));
+        switch.connect_has_focus_notify(move |switch| {
+            if !switch.has_focus() {
+                left.set(!switch.is_focus());
+            } else if left.replace(false)
+                && let Some(line) = line.upgrade()
+            {
+                // after GTK has scrolled to the switch alone, which would take the place of this
+                glib::idle_add_local_once(move || in_sight(&line));
+            }
         });
-        let list = list.clone();
-        self.search
-            .connect_search_changed(move |_| list.invalidate_filter());
+        let (weak, target) = (Rc::downgrade(self), info.clone());
+        switch.connect_active_notify(move |switch| {
+            let Some(block) = weak.upgrade() else { return };
+            if block.building.get() {
+                return;
+            }
+            let blocked = switch.is_active();
+            block.edit(|limits| {
+                if blocked {
+                    limits.block(&target);
+                } else {
+                    limits.unblock(&target);
+                }
+            });
+        });
+        App { info, order, row, switch }
+    }
+
+    /// Leaves in sight the apps the search asks for, or the sentence that there is none.
+    fn sift(&self) {
+        let wanted = koema_config::fold(self.search.text().trim());
+        let mut found = false;
+        for app in self.rows.borrow().iter() {
+            let shown = app.order.0.contains(&wanted);
+            app.row.set_visible(shown);
+            found |= shown;
+        }
+        // empty, what holds the list would take the keyboard itself, with nothing to show it
+        if let Some(scroll) = self.list.ancestor(gtk::ScrolledWindow::static_type()) {
+            scroll.set_can_focus(found);
+            scroll.set_visible(found);
+        }
+        if self.nothing.get_visible() == found {
+            self.nothing.set_visible(!found);
+            if !found {
+                koema_shell::accessibility::announce(&self.nothing, &self.nothing.label());
+                // with the search at the edge of the page it comes out of sight: once it has its place
+                let frames = Cell::new(0);
+                self.apps.root().add_tick_callback(move |line, _| {
+                    if frames.replace(1) == 0 {
+                        return glib::ControlFlow::Continue;
+                    }
+                    let page = line.ancestor(gtk::Viewport::static_type());
+                    if let Some(page) = page.and_downcast::<gtk::Viewport>() {
+                        page.scroll_to(line, None);
+                    }
+                    glib::ControlFlow::Break
+                });
+            }
+        }
+    }
+
+    /// Home and End go to the first and the last app in the list, Page Up and Page Down as many apps away as are in
+    /// sight at once: with Tab alone, a stop for each app is a long way out.
+    fn skip_keys(self: &Rc<Self>) {
+        let keys = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |keys, key, _, held| {
+            let (Some(block), Some(list)) = (weak.upgrade(), keys.widget()) else {
+                return glib::Propagation::Proceed;
+            };
+            let rows = block.rows.borrow();
+            let apps: Vec<&gtk::Switch> = rows
+                .iter()
+                .map(|app| &app.switch)
+                .filter(|switch| switch.is_mapped())
+                .collect();
+            let at = apps.iter().position(|switch| switch.has_focus());
+            let (Some(at), false) = (at, held.intersects(gtk::accelerator_get_default_mod_mask())) else {
+                return glib::Propagation::Proceed;
+            };
+            let in_sight = list.parent().map_or(0, |view| view.height());
+            let page = (apps.len() * in_sight.max(0) as usize / list.height().max(1) as usize).max(1);
+            let last = apps.len() - 1;
+            let to = match key {
+                gdk::Key::Home | gdk::Key::KP_Home => 0,
+                gdk::Key::End | gdk::Key::KP_End => last,
+                gdk::Key::Page_Up | gdk::Key::KP_Page_Up => at.saturating_sub(page),
+                gdk::Key::Page_Down | gdk::Key::KP_Page_Down => (at + page).min(last),
+                _ => return glib::Propagation::Proceed,
+            };
+            apps[to].grab_focus();
+            glib::Propagation::Stop
+        });
+        self.list.add_controller(keys);
     }
 
     fn connect(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.search.connect_search_changed(move |_| {
+            if let Some(block) = weak.upgrade() {
+                block.sift();
+            }
+        });
         let weak = Rc::downgrade(self);
         let on = move |switch: &gtk::Switch| {
             let Some(block) = weak.upgrade() else { return };
@@ -509,8 +664,8 @@ impl Block {
         );
         self.install.1.set_active(limits.may_install());
         self.unrated.1.set_active(limits.show_unrated);
-        for (info, switch) in self.rows.borrow().iter() {
-            switch.set_active(!limits.allows(info));
+        for app in self.rows.borrow().iter() {
+            app.switch.set_active(!limits.allows(&app.info));
         }
         note(&self.error, self.source.error().as_deref());
         self.building.set(false);

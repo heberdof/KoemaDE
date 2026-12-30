@@ -6,7 +6,7 @@
 use std::{
     cell::{Cell, RefCell},
     path::Path,
-    rc::Rc,
+    rc::{Rc, Weak},
     time::{Duration, Instant},
 };
 
@@ -32,6 +32,9 @@ use crate::{
 /// Around the text of a monitor in the drawing, in pixels: at its sides, and over and under it.
 const TEXT_MARGIN: (f64, f64) = (10.0, 8.0);
 
+/// How long after it was last told of a key that was not let go is no longer taken to be down: it was let
+/// go in another window. The key that made a change was told of just before.
+const KEY_FORGOTTEN: Duration = Duration::from_secs(1);
 /// How often the countdown is looked at.
 const TICK: Duration = Duration::from_millis(250);
 
@@ -66,6 +69,14 @@ struct View {
     answered: Cell<u64>,
     /// The countdown's question was said.
     question_said: Cell<bool>,
+    /// When the countdown shown ends: another end is another question, to be brought into view.
+    asks_until: Cell<Option<Instant>>,
+    /// The last change was made in the drawing.
+    from_the_drawing: Cell<bool>,
+    /// When the key that is down was last told of, as it repeats.
+    key_down_at: Cell<Option<Instant>>,
+    /// The question waits for it to be let go to take the keyboard.
+    takes_it_later: Cell<bool>,
     /// Where an arrow took a monitor, kept until the disk answers.
     moved_to: RefCell<Option<String>>,
     /// Why the last change was not saved, until the next.
@@ -134,6 +145,10 @@ pub fn attach(column: &gtk::Box, window: &gtk::ApplicationWindow, dir: &Path) {
         asked: Cell::default(),
         answered: Cell::default(),
         question_said: Cell::default(),
+        asks_until: Cell::default(),
+        from_the_drawing: Cell::default(),
+        key_down_at: Cell::default(),
+        takes_it_later: Cell::default(),
         moved_to: RefCell::default(),
         reload_pending: Cell::new(false),
         refused: RefCell::default(),
@@ -171,18 +186,34 @@ pub fn attach(column: &gtk::Box, window: &gtk::ApplicationWindow, dir: &Path) {
         #[strong]
         view,
         move |_| {
-            if let Err(error) = view.monitors.borrow_mut().undo() {
-                eprintln!(
-                    "{} {error}",
-                    gettext("Painel de Configurações: o arranjo anterior não foi gravado:")
-                );
-            }
+            view.undo();
             glib::Propagation::Proceed
         }
     ));
+    OPEN.set(Rc::downgrade(&view));
+}
+
+thread_local! {
+    static OPEN: RefCell<Weak<View>> = RefCell::default();
+}
+
+/// Undoes the arrangement nobody confirmed yet, if any: the Painel is ending.
+pub fn undo() {
+    if let Some(view) = OPEN.with_borrow(Weak::upgrade) {
+        view.undo();
+    }
 }
 
 impl View {
+    fn undo(&self) {
+        if let Err(error) = self.monitors.borrow_mut().undo() {
+            eprintln!(
+                "{} {error}",
+                gettext("Painel de Configurações: o arranjo anterior não foi gravado:")
+            );
+        }
+    }
+
     fn build(self: &Rc<Self>, column: &gtk::Box, dir: &Path) {
         let notice = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         notice.add_css_class("card");
@@ -213,6 +244,8 @@ impl View {
         self.countdown.append(&self.seconds);
         let keep = gtk::Button::with_label(&gettext("Manter"));
         keep.add_css_class("suggested-action");
+        // whoever comes back to the page with the question up starts on the other
+        keep.add_css_class("keep");
         let undo = gtk::Button::with_label(&gettext("Desfazer"));
         for button in [&keep, &undo] {
             button.set_valign(gtk::Align::Center);
@@ -237,6 +270,7 @@ impl View {
             }
         ));
         column.append(&self.countdown);
+        self.follow_the_keys(&self.window);
 
         let how = gettext(
             "O arranjo dos monitores: arraste um monitor para junto de outro, ou escolha um com \
@@ -312,6 +346,7 @@ impl View {
             #[weak(rename_to = view)]
             self,
             move |_| {
+                view.from_the_drawing.set(false);
                 view.written(|monitors| monitors.reset(Instant::now()), |_| {});
             }
         ));
@@ -405,6 +440,11 @@ impl View {
         self.reset
             .set_sensitive(monitors.dimmed.is_none() && monitors.written());
         let waiting = monitors.seconds_left(now).is_some();
+        let until = monitors.deadline();
+        let asks = self.asks_until.replace(until) != until && waiting;
+        if !waiting && self.countdown.focus_child().is_some() {
+            self.keyboard_to_the_drawing();
+        }
         self.countdown.set_visible(waiting);
         self.show_seconds(&monitors, now);
         if !waiting {
@@ -418,6 +458,86 @@ impl View {
         drop(monitors);
         self.say_selected();
         self.show_cards();
+        if asks {
+            self.bring_the_question();
+        }
+    }
+
+    /// The keyboard from the question, which goes, to what is under it. The page does not move: a click
+    /// or a key already on its way would do something else to a monitor.
+    fn keyboard_to_the_drawing(&self) {
+        let page = self.drawing.ancestor(gtk::Viewport::static_type());
+        let page = page.and_downcast::<gtk::Viewport>();
+        page.iter().for_each(|page| page.set_scroll_to_focus(false));
+        self.drawing.grab_focus();
+        page.iter().for_each(|page| page.set_scroll_to_focus(true));
+    }
+
+    /// The question of a countdown that starts, at the top of the page, for whoever made the change
+    /// further down: the page scrolls just enough to show it whole, and the keyboard goes to
+    /// "Desfazer", so that an Enter already on its way keeps nothing that nobody saw. A change made in
+    /// the drawing leaves the keyboard there: an arrow moves the monitor again and again.
+    fn bring_the_question(&self) {
+        if !self.countdown.is_mapped() {
+            return;
+        }
+        // it has its place in the page only once a frame was laid out with it
+        let laid_out = Cell::new(false);
+        self.countdown.add_tick_callback(move |question, _| {
+            if !laid_out.replace(true) {
+                return glib::ControlFlow::Continue;
+            }
+            let page = question.ancestor(gtk::Viewport::static_type());
+            if let Some(page) = page.and_downcast::<gtk::Viewport>() {
+                page.scroll_to(question, None);
+            }
+            glib::ControlFlow::Break
+        });
+        // the key that made the change, still down, would press "Desfazer" as it repeats
+        let takes_it = !self.from_the_drawing.get();
+        let down = self.key_down_at.get().is_some_and(|at| at.elapsed() < KEY_FORGOTTEN);
+        self.takes_it_later.set(takes_it && down);
+        if takes_it && !down {
+            self.question_takes_the_keyboard();
+        }
+    }
+
+    fn question_takes_the_keyboard(&self) {
+        if self.countdown.is_mapped()
+            && let Some(undo) = self.countdown.last_child()
+        {
+            undo.grab_focus();
+        }
+    }
+
+    /// Knows whether a key is down from what `from` is told: the window, or what a list opens over it,
+    /// which has the keyboard to itself.
+    fn follow_the_keys(self: &Rc<Self>, from: &impl IsA<gtk::Widget>) {
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.connect_key_pressed(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, _, _, _| {
+                view.key_down(true);
+                glib::Propagation::Proceed
+            }
+        ));
+        keys.connect_key_released(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, _, _, _| view.key_down(false)
+        ));
+        from.add_controller(keys);
+    }
+
+    fn key_down(&self, down: bool) {
+        self.key_down_at.set(down.then(Instant::now));
+        if !down && self.takes_it_later.take() {
+            self.question_takes_the_keyboard();
+        }
     }
 
     fn show_seconds(&self, monitors: &Monitors, now: Instant) {
@@ -651,7 +771,7 @@ impl View {
     /// A line of `group` with a name, what it is for and an icon, and a list of `labels`, `selected`
     /// chosen; out of reach (`sensitive` false) it says `why`, if there is a reason.
     fn choice(
-        &self,
+        self: &Rc<Self>,
         group: &Group,
         (name, about, icon): (&str, &str, &str),
         why: Option<&str>,
@@ -668,11 +788,16 @@ impl View {
         line.line.end.append(&list);
         line.unavailable((!sensitive).then_some(why).flatten());
         list.set_sensitive(sensitive);
+        let mut parts = std::iter::successors(list.first_child(), |part| part.next_sibling());
+        if let Some(opened) = parts.find(|part| part.is::<gtk::Popover>()) {
+            self.follow_the_keys(&opened);
+        }
         group.append(line.root());
         list
     }
     /// Gives the model a change and shows what it wrote.
     fn apply(self: &Rc<Self>, change: Change) {
+        self.from_the_drawing.set(matches!(change, Change::Place { .. }));
         self.written(|monitors| monitors.change(change, Instant::now()), |_| {});
     }
 
@@ -732,10 +857,14 @@ impl View {
         self.made_from.borrow_mut().clear();
     }
 
-    /// Told to a screen reader alone.
+    /// Told to a screen reader alone, after what the page is about to show: the keyboard moving to the
+    /// question, or back from it, is read too, and would cut short what was said before it.
     fn say(&self, said: &str) {
-        self.drawing
-            .announce(said, gtk::AccessibleAnnouncementPriority::Medium);
+        let (drawing, said) = (self.drawing.clone(), said.to_owned());
+        glib::idle_add_local_full(glib::Priority::LOW, move || {
+            koema_shell::accessibility::announce(&drawing, &said);
+            glib::ControlFlow::Break
+        });
     }
 
     fn say_back(&self) {
@@ -934,10 +1063,12 @@ impl View {
         let (dx, dy) = match key {
             gtk::gdk::Key::space => {
                 let next = on.iter().position(|&index| index == selected).unwrap_or(0) + 1;
-                self.selected.set(on[next % on.len()]);
-                if let Some(title) = self.say_selected() {
-                    self.drawing
-                        .announce(&title, gtk::AccessibleAnnouncementPriority::Medium);
+                let next = on[next % on.len()];
+                self.selected.set(next);
+                let title = self.say_selected();
+                // another one is read by itself, as the description of what has the keyboard changes
+                if let Some(title) = title.filter(|_| next == selected) {
+                    self.say(&title);
                 }
                 self.drawing.queue_draw();
                 return glib::Propagation::Stop;

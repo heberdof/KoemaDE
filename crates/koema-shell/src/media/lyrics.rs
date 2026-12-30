@@ -66,11 +66,16 @@ fn clean(text: &str) -> String {
     text.trim().to_owned()
 }
 
+/// The tags of a file that are passed over, as Onda passes over them, besides `[offset:]`.
+const FILE_TAGS: [&str; 11] = ["ti", "ar", "al", "au", "lr", "by", "re", "ve", "tool", "length", "#"];
+
 /// Synchronised lyrics, `[mm:ss.xx]` before each line, a line with several times being sung at
-/// each; sorted; times from 0 to 24 hours; lines without text kept as pauses. None when no line
-/// has a valid time.
+/// each; sorted; times from 0 to 24 hours, then moved by `[offset:]`; lines without text kept as
+/// pauses. None when no line has a valid time.
 pub fn parse_synced(text: &str) -> Option<Vec<Line>> {
     let mut lines: Vec<Line> = Vec::new();
+    // the milliseconds of `[offset:]`, read as Onda reads them: a positive one brings the words forward
+    let mut offset = 0;
     for raw in text.lines() {
         let mut rest = raw.trim_start();
         let mut times = Vec::new();
@@ -78,10 +83,16 @@ pub fn parse_synced(text: &str) -> Option<Vec<Line>> {
             let Some((inside, after)) = tag.split_once(']') else { break };
             match time(inside) {
                 Some(at) => times.push(at),
-                // a tag that is not a time (`[ar:...]`) is no line
-                None => break,
+                None => match inside.split_once(':').map(|(name, value)| (name.trim(), value)) {
+                    Some((name, value)) if name.eq_ignore_ascii_case("offset") => {
+                        offset = value.trim().parse::<i32>().unwrap_or(0);
+                    }
+                    Some((name, _)) if FILE_TAGS.iter().any(|tag| tag.eq_ignore_ascii_case(name)) => {}
+                    // anything else between brackets is what is sung
+                    _ => break,
+                },
             }
-            rest = after;
+            rest = after.trim_start();
         }
         let words = clean(&without_word_times(rest));
         for at in times {
@@ -92,6 +103,9 @@ pub fn parse_synced(text: &str) -> Option<Vec<Line>> {
         }
     }
     lines.sort_by(|a, b| a.at.partial_cmp(&b.at).unwrap_or(std::cmp::Ordering::Equal));
+    for line in &mut lines {
+        line.at = line.at.map(|at| at - f64::from(offset) / 1000.0);
+    }
     (!lines.is_empty()).then_some(lines)
 }
 

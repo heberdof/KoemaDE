@@ -16,7 +16,7 @@ use smithay::{
     },
 };
 
-use crate::State;
+use crate::{State, handlers::compositor::root_surface};
 use smithay::backend::input::InputTime;
 
 impl WlrLayerShellHandler for State {
@@ -66,14 +66,20 @@ impl WlrLayerShellHandler for State {
             }
             self.layer_closes(&layer);
         }
+        let mut freed = false;
         for output in self.space.outputs() {
             let mut map = layer_map_for_output(output);
             let layer = map.layers().find(|l| l.layer_surface() == &surface).cloned();
             if let Some(layer) = layer {
+                let before = map.non_exclusive_zone();
                 map.unmap_layer(&layer);
+                freed |= map.non_exclusive_zone() != before;
             }
         }
         self.fit_maximized_windows();
+        if freed {
+            self.place_open_menus_again();
+        }
         self.point_again();
     }
 
@@ -84,18 +90,30 @@ impl WlrLayerShellHandler for State {
 }
 
 impl State {
-    /// Says again where a still pointer is, when a layer surface came, went or moved under it
-    /// (an Aviso sliding down as the one below is dismissed): the next click goes to what is
-    /// under the pointer now. Only then: a motion with nothing changed would wake the app under
-    /// the pointer at every commit of the bar.
+    /// Says again where a still pointer is, when something came, went or moved under it (a menu
+    /// closed by Esc, a window, an Aviso sliding down as the one below is dismissed): the next
+    /// click goes to what is under the pointer now. Only then: a motion with nothing changed
+    /// would wake the app under the pointer at every commit of the bar. A program's menu that went
+    /// elsewhere under it, whoever moved it, is told too: a click with no motion chooses the item
+    /// seen there. One that moves itself at every motion could go back and forth, a step at each
+    /// answer of its program.
     pub(crate) fn point_again(&mut self) {
         let pointer = self.seat.get_pointer().unwrap();
-        if pointer.is_grabbed() {
+        let menu = self.menu_with_the_pointer();
+        if pointer.is_grabbed() && menu.is_none() {
             return;
         }
         let location = pointer.current_location();
-        let under = self.pointer_focus_under(location).map(|(focus, _)| focus);
-        if under != pointer.current_focus() {
+        let mut under = self.pointer_is_for(location);
+        // an open menu keeps the pointer from every other program, as its grab does
+        if menu.is_some_and(|menu| !menu.has_ended()) {
+            under = under.filter(|(under, _)| self.of_the_menus_program(under));
+        }
+        // only a menu: a program that moves a surface of its own as the pointer moves would never end
+        let menu_moved = under != self.pointed_at
+            && (under.as_ref().and_then(|(under, _)| under.surface()))
+                .is_some_and(|surface| self.popups.find_popup(&root_surface(&surface)).is_some());
+        if menu_moved || under.map(|(under, _)| under) != pointer.current_focus() {
             self.pointer_motion(location, InputTime::now());
         }
     }
@@ -129,7 +147,9 @@ pub fn handle_commit(state: &mut State, surface: &WlSurface) {
     };
     let mut map = layer_map_for_output(&output);
     // arrange before the initial configure, so it carries the size the client asked for
+    let before = map.non_exclusive_zone();
     map.arrange();
+    let reserves_anew = map.non_exclusive_zone() != before;
     let initial_configure_sent = with_states(surface, |states| {
         states
             .data_map
@@ -149,5 +169,8 @@ pub fn handle_commit(state: &mut State, surface: &WlSurface) {
     drop(map);
     state.layer_committed(&layer);
     state.fit_maximized_windows();
+    if reserves_anew {
+        state.place_open_menus_again();
+    }
     state.point_again();
 }

@@ -209,6 +209,78 @@ fn only_baixar_saves_to_the_downloads_folder_without_making_it_executable_or_ins
     assert!(kept_ids(&world).is_empty() && incoming(&world).is_empty());
 }
 
+/// The Loja opened on a disk that holds the sync of the files with `of` in their path (see `slow_disk.c`),
+/// with "Só baixar" pressed and that sync held; and the folder where "release" lets it go.
+fn only_baixar_held(name: &str, of: &str, other_disk: bool) -> (KoemaComp, Loja, World, std::path::PathBuf, Server) {
+    let dir = made_up::scratch(name);
+    let library = dir.join("slow_disk.so");
+    let path = library.display().to_string();
+    assert!(!path.contains([' ', ':']), "the system's loader cuts LD_PRELOAD at spaces and colons, the slow disk would not load: {path}");
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/appimages/slow_disk.c");
+    let built = Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(&library).arg(source).status();
+    assert!(built.is_ok_and(|status| status.success()), "slow_disk.c does not build");
+    let server = Server::start();
+    server.set("/dir/Tool.AppImage", Resp::ok(app_bytes(None)));
+    let mut setup = setup(&server, vec![address(&server.url(1, "/dir/Tool.AppImage"))], &ON);
+    setup.extra_env = vec![
+        ("LD_PRELOAD", path),
+        ("SLOW_DISK", dir.display().to_string()),
+        ("SLOW_DISK_OF", of.to_owned()),
+    ];
+    if other_disk {
+        setup.extra_env.push(("SLOW_DISK_OTHER", "1".to_owned()));
+    }
+    let (mut koema_comp, mut loja, world) = open(name, &setup);
+    let card = koema_comp.until(&mut loja, &world.seen, "Só baixar", |s| s.find("button", "Só baixar").is_some_and(|b| b.sensitive));
+    click(&world, &card, "Só baixar");
+    koema_comp.run_until(&mut loja, "the sync is held", |_| dir.join("held").exists());
+    (koema_comp, loja, world, dir.join("release"), server)
+}
+
+/// The file is whole and is being put on the disk for good: "Cancelar" is still there and counts.
+#[test]
+fn cancelar_while_the_whole_file_is_synced_leaves_nothing_in_the_downloads_folder() {
+    let (mut koema_comp, mut loja, world, release, _server) = only_baixar_held("cancelar-no-fim", ".part", false);
+    let page = koema_comp.until(&mut loja, &world.seen, "Cancelar", |s| s.find("button", "Cancelar").is_some());
+    // the slow disk tells that the press reached the download. It tells of any cancel
+    // in the program: one of something else in between can fail this test, never make it pass
+    let cancelled = release.with_file_name("cancelled");
+    let _ = std::fs::remove_file(&cancelled);
+    click(&world, &page, "Cancelar");
+    koema_comp.run_until(&mut loja, "Cancelar is taken", |_| cancelled.exists());
+    // heard at once: the button goes while the disk still holds the file, and the line says what it does
+    let page = koema_comp.until(&mut loja, &world.seen, "the Fila without Cancelar", |s| s.find("button", "Cancelar").is_none());
+    assert!(has(&page, "Baixando…") && !has(&page, "Foi cancelado."), "{}", page.dump());
+    std::fs::write(&release, "").unwrap();
+    let page = koema_comp.until(&mut loja, &world.seen, "the end", |s| has(s, "Foi cancelado.") || has(s, "Salvo em"));
+    assert!(downloads(&world).is_empty(), "left behind: {:?}; {}", downloads(&world), page.dump());
+    assert!(page.says("Foi cancelado. Nada ficou pela metade."), "{}", page.dump());
+    assert!(incoming(&world).is_empty(), "{:?}", incoming(&world));
+}
+
+/// Past the download there is nothing left to cancel, and no "Cancelar" that would be ignored: also
+/// when the downloads folder is on another disk, where the file is copied and that takes a while.
+#[test]
+fn while_the_file_goes_to_the_downloads_folder_there_is_no_cancelar() {
+    let (mut koema_comp, mut loja, world, release, _server) = only_baixar_held("guardando", "/Downloads/Tool.AppImage", true);
+    let page = koema_comp.until(&mut loja, &world.seen, "the Fila's line", |s| has(s, "Baixando…") || has(s, "Guardando…"));
+    assert!(page.find("button", "Cancelar").is_none(), "a Cancelar that does nothing: {}", page.dump());
+    assert!(has(&page, "Guardando…"), "{}", page.dump());
+    std::fs::write(&release, "").unwrap();
+    koema_comp.until(&mut loja, &world.seen, "saved", |s| has(s, "Salvo em"));
+    assert!(release.with_file_name("named").exists(), "said to be saved before the name is on the disk");
+    assert_eq!(downloads(&world), ["Tool.AppImage"]);
+    assert!(incoming(&world).is_empty(), "{:?}", incoming(&world));
+}
+
+/// The light goes, or the Loja is killed, in the middle of the copy to another disk.
+#[test]
+fn a_copy_to_another_disk_cut_in_the_middle_never_has_the_name_of_a_whole_file() {
+    let (_koema_comp, loja, world, _release, _server) = only_baixar_held("corte-na-copia", "/Downloads/Tool.AppImage", true);
+    drop(loja); // killed on the spot
+    assert_eq!(downloads(&world), ["Tool.AppImage.part"]);
+}
+
 #[test]
 #[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
 fn a_site_that_sends_the_download_elsewhere_after_the_card_is_named_in_the_last_question() {
@@ -297,11 +369,19 @@ fn many_addresses_in_a_row_make_one_card_and_a_second_never_takes_the_place_of_t
     assert_eq!(card.all("heading").iter().filter(|h| h.name == "Instalar um AppImage?").count(), 1);
     assert_eq!(koema_comp.state.space.elements().count(), 1, "more than one window");
     // Esc is Cancelar: the card goes; within the pause nothing new comes, after it the next does
+    let closed = Instant::now();
     koema_comp.type_key(&mut loja, ESC);
     no_card(&mut koema_comp, &mut loja, &world, "Instalar um AppImage?");
     second_start(&mut koema_comp, &mut loja, &world, std::slice::from_ref(&second));
     koema_comp.wait(&mut loja, Duration::from_millis(800));
-    assert!(koema_comp.read(&mut loja, &world.seen).find("heading", "Instalar um AppImage?").is_none());
+    let page = koema_comp.read(&mut loja, &world.seen);
+    // the pause is three seconds of the clock, and a busy machine may take longer to get here: a card is
+    // wrong only if it is there before they are over
+    if closed.elapsed() < Duration::from_secs(3) {
+        assert!(page.find("heading", "Instalar um AppImage?").is_none(), "{}", page.dump());
+    } else {
+        eprintln!("not judged: the pause was over after {:?}", closed.elapsed());
+    }
     koema_comp.wait(&mut loja, Duration::from_millis(2800));
     second_start(&mut koema_comp, &mut loja, &world, std::slice::from_ref(&second));
     card_with(&mut koema_comp, &mut loja, &world, "Instalar um AppImage?");
@@ -329,6 +409,8 @@ fn a_key_on_its_way_when_the_card_comes_cannot_answer_it_and_a_site_that_does_no
         assert!(card.find("button", name).is_some_and(|b| !b.sensitive), "{name}: {}", card.dump());
     }
     world.seen.click(card.find("button", "Instalar").unwrap());
+    // the click has landed before the Enter goes: the card is still there
+    assert!(koema_comp.read(&mut loja, &world.seen).find("heading", "Instalar um AppImage?").is_some());
     // an Enter on its way lands on Cancelar, which only closes the card
     koema_comp.type_key(&mut loja, ENTER);
     no_card(&mut koema_comp, &mut loja, &world, "Instalar um AppImage?");
@@ -337,7 +419,8 @@ fn a_key_on_its_way_when_the_card_comes_cannot_answer_it_and_a_site_that_does_no
     drop(slow);
 }
 
-/// A site that promises a million bytes and gives them slowly: the download is on for a while.
+/// A site that promises a hundred million bytes and gives them slowly, 40 minutes of them: the
+/// download never ends by itself while a test looks at it.
 fn slow_site() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     use std::{io::{Read, Write}, sync::{Arc, atomic::{AtomicUsize, Ordering}}};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -352,7 +435,7 @@ fn slow_site() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
             std::thread::spawn(move || {
                 let mut request = [0u8; 2048];
                 let _ = stream.read(&mut request);
-                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 1000000\r\n\r\n");
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 100000000\r\n\r\n");
                 let _ = stream.write_all(&head);
                 // 2 kB every 50 ms until the other end goes away
                 while stream.write_all(&[0u8; 2048]).is_ok() {
@@ -369,13 +452,14 @@ fn a_download_shows_its_progress_and_cancelar_stops_it_and_leaves_nothing() {
     let (port, _connections) = slow_site();
     let url = format!("http://127.0.0.1:{port}/Big.AppImage");
     let setup = Setup { door: Some(format!("127.0.0.1:{port}")), args: vec![address(&url)], files: ON.to_vec(), session: true, packages: None, ..Setup::default() };
-    let (mut koema_comp, mut loja, world) = open("cancelar", &setup);
+    let (mut koema_comp, mut loja, world) = open("app-cancelar", &setup);
     card_with(&mut koema_comp, &mut loja, &world, "Instalar um AppImage?");
     let card = koema_comp.until(&mut loja, &world.seen, "Instalar", |s| s.find("button", "Instalar").is_some_and(|b| b.sensitive));
     click(&world, &card, "Instalar");
     // the progress in the Fila's line on the page, with its Cancelar
-    let page = koema_comp.until(&mut loja, &world.seen, "the progress", |s| has(s, "Baixando…") && has(s, "%") && s.find("button", "Cancelar").is_some());
-    assert!(page.find("progress bar", "Andamento").is_some(), "{}", page.dump());
+    let page = koema_comp.until_once(&mut loja, &world.seen, "the progress", |s| {
+        has(s, "Baixando…") && has(s, "%") && s.find("button", "Cancelar").is_some() && s.find("progress bar", "Andamento").is_some()
+    });
     assert!(kept_ids(&world).is_empty());
     click(&world, &page, "Cancelar");
     let page = koema_comp.until(&mut loja, &world.seen, "cancelled", |s| s.says("Foi cancelado. Nada ficou pela metade."));
@@ -579,7 +663,8 @@ fn abrir_of_an_appimage_that_the_opener_refuses_says_so_with_what_it_wrote() {
 #[test]
 fn the_page_lists_what_is_installed_and_says_what_is_gone_changed_or_can_go_back() {
     let server = Server::start();
-    let (mut koema_comp, mut loja, world) = open("pagina", &setup(&server, vec![], &ON));
+    let (setup, sobras) = counting_what_is_left("pagina-conta", setup(&server, vec![], &ON));
+    let (mut koema_comp, mut loja, world) = open("pagina", &setup);
     // two apps kept by the library, as the Loja does it
     let store = kept(&world);
     let made = |name: &str| {
@@ -644,6 +729,9 @@ fn the_page_lists_what_is_installed_and_says_what_is_gone_changed_or_can_go_back
     koema_comp.run_until(&mut loja, "removed", |_| !kept(&world).folder(&good.id).exists());
     assert!(kept(&world).folder(&changed.id).exists());
     only_wakes_for_a_reason(&mut koema_comp, &mut loja);
+    // the page, built again after the removal, and the card over it leave nothing of themselves
+    pictures::section(&mut koema_comp, &mut loja, &world, "Configurações");
+    nothing_is_left(&mut koema_comp, &mut loja, &world, &sobras);
 }
 
 /// The sidebar by the keyboard: back from the search to the list, down to AppImages (third row).
@@ -661,7 +749,7 @@ fn go_to_the_page(koema_comp: &mut KoemaComp, loja: &mut Loja) {
 fn turning_the_appimages_on_says_what_they_are_and_offers_the_extension_once_and_off_asks_what_stays() {
     let server = Server::start();
     let setup = Setup { browsers: vec!["firefox.desktop", "brave-browser.desktop"], ..setup(&server, vec![], &[]) };
-    let (mut koema_comp, mut loja, world) = open("ligar", &setup);
+    let (mut koema_comp, mut loja, world) = open("app-ligar", &setup);
     pictures::section(&mut koema_comp, &mut loja, &world, "Configurações");
     let page = koema_comp.until(&mut loja, &world.seen, "Configurações", |s| s.find("switch", "AppImage").is_some());
     assert!(page.find("heading", "Extensão da Loja").is_none() && !page.says("Extensão da Loja"), "the extension's lines without the source: {}", page.dump());
@@ -692,9 +780,9 @@ fn turning_the_appimages_on_says_what_they_are_and_offers_the_extension_once_and
 #[test]
 fn turning_the_appimages_off_hides_the_page_and_removes_nothing_and_asks() {
     let server = Server::start();
-    let (mut koema_comp, mut loja, world) = open("desligar", &setup(&server, vec![], &ON));
+    let (mut koema_comp, mut loja, world) = open("app-desligar", &setup(&server, vec![], &ON));
     let store = kept(&world);
-    let file = world_file("desligar", "Fica.AppImage", &app_bytes(None));
+    let file = world_file("app-desligar", "Fica.AppImage", &app_bytes(None));
     let info = koema_appimage::read(&file);
     let record = store.keep(&file, &info, "a link", None).unwrap();
     pictures::section(&mut koema_comp, &mut loja, &world, "Configurações");
@@ -738,3 +826,56 @@ impl World {
         koema_comp.read(loja, &self.seen).all("list item").iter().any(|row| row.name.starts_with("Fila"))
     }
 }
+
+/// The field "Link do AppImage": a wrong address is said on the page, a good one opens the card, by
+/// "Conferir" and by Enter in the field.
+#[test]
+fn a_link_typed_on_the_page_is_judged_by_conferir_and_by_enter() {
+    let server = Server::start();
+    server.set("/tool.appimage", Resp::ok(app_bytes(None)));
+    let (mut koema_comp, mut loja, world) = open("link-digitado", &setup(&server, vec![], &ON));
+    go_to_the_page(&mut koema_comp, &mut loja);
+    let field = |s: &seen::Screen| s.find("text box", "Link do AppImage").cloned();
+    let refused = |s: &seen::Screen| has(s, "Nada foi feito.");
+    for by_enter in [false, true] {
+        koema_comp.until(&mut loja, &world.seen, "the field", |s| field(s).is_some());
+        for _ in 0..60 {
+            if field(&koema_comp.read(&mut loja, &world.seen)).unwrap().focused {
+                break;
+            }
+            koema_comp.type_key(&mut loja, TAB);
+        }
+        let send = |koema_comp: &mut KoemaComp, loja: &mut Loja, text: &str| {
+            koema_comp.chord(loja, &[CTRL, A]);
+            for letter in text.chars() {
+                match letter {
+                    ':' => koema_comp.chord(loja, &[SHIFT, COLON]),
+                    '/' => koema_comp.type_key(loja, SLASH),
+                    letter => koema_comp.type_text(loja, &letter.to_string()),
+                }
+            }
+            if !by_enter {
+                koema_comp.type_key(loja, TAB);
+            }
+            koema_comp.type_key(loja, ENTER);
+        };
+        send(&mut koema_comp, &mut loja, "nada");
+        let page = koema_comp.until(&mut loja, &world.seen, "the refusal", refused);
+        assert!(page.find("dialog", "Instalar um AppImage?").is_none(), "{}", page.dump());
+        if !by_enter {
+            // back from "Conferir" to the field
+            koema_comp.chord(&mut loja, &[SHIFT, TAB]);
+        }
+        send(&mut koema_comp, &mut loja, &server.url(1, "/tool.appimage"));
+        card_with(&mut koema_comp, &mut loja, &world, "Instalar um AppImage?");
+        koema_comp.type_key(&mut loja, ESC);
+        let page = no_card(&mut koema_comp, &mut loja, &world, "Instalar um AppImage?");
+        assert!(!refused(&page), "the refusal stays after a good address: {}", page.dump());
+    }
+    assert!(kept_ids(&world).is_empty());
+}
+
+/// The keys of ":" (with Shift) and "/", and "A", as evdev names them.
+const COLON: u32 = 39;
+const SLASH: u32 = 53;
+const A: u32 = 30;

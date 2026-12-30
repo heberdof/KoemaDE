@@ -361,8 +361,7 @@ fn pictures_of_the_painel_do_volume_in_both_temas() {
                 koema_comp.state.quality = *level;
                 koema_comp.idle(&mut shell);
                 let name = format!("volume-{tema}-{background}-{}{variant}", scene.name);
-                // the programs start for each picture, and end with it: the players of this server
-                // end half a minute after they start
+                // the programs start for each picture, and end with it
                 let players: Vec<usize> = (scene.apps.iter())
                     .map(|(app, icon)| sound.play(app, &[&format!("application.icon_name={icon}")]))
                     .collect();

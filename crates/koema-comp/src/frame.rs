@@ -66,10 +66,11 @@ const MIN_TAB_WIDTH: i32 = 100;
 const TITLE_FONT: &str = "Inter, sans-serif 10";
 /// The side of the square the button icons are drawn in.
 const ICON_SIZE: f64 = 10.0;
-/// Two presses on a title closer than this make a double click.
+/// Two presses closer than this make a double click: on a title, anywhere on the same window's; where
+/// a window has just gone, at the same place (`DOUBLE_CLICK_DISTANCE`).
 // shortcut: fixed, the mouse options have no double click time; read it from
 // `[mouse]` when an option for it is added
-const DOUBLE_CLICK_MS: u32 = 400;
+pub(crate) const DOUBLE_CLICK_MS: u32 = 400;
 /// The width of the strip around the window, outside it, that resizes it.
 pub const RESIZE_STRIP: i32 = 8;
 /// How far from a corner, along the sides, the strip resizes from the corner.
@@ -429,9 +430,12 @@ impl State {
             return;
         }
         match pressed {
-            (window, TitleBarPart::Minimize) => self.minimize_window(&window),
+            (window, TitleBarPart::Minimize) => {
+                self.minimize_window(&window);
+                self.last_press_took_its_window();
+            }
             (window, TitleBarPart::Maximize) => self.toggle_maximized(&window),
-            (window, TitleBarPart::Close) => window.close(),
+            (window, TitleBarPart::Close) => self.ask_to_close(&window, false),
             (_, TitleBarPart::Title | TitleBarPart::Tab(_)) => {}
         }
     }
@@ -449,7 +453,11 @@ impl State {
     }
 
     fn toggle_maximized(&mut self, window: &WindowElement) {
-        self.set_maximized(window, !window.is_maximized());
+        let restores = window.is_maximized();
+        self.set_maximized(window, !restores);
+        if restores {
+            self.last_press_took_its_window();
+        }
     }
 
     /// `toplevel` was unmapped, which forgets its decoration mode, but its app keeps the

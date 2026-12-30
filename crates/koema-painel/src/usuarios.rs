@@ -107,7 +107,7 @@ pub fn autologin_failure_text(code: Option<i32>) -> String {
 /// The sentence the page always says.
 pub fn limit_text() -> String {
     gettext(
-        "Isto não é uma barreira contra o terminal nem contra o navegador: quem sabe usá-los ainda consegue abrir ou instalar programas por eles. O controle serve para o dia a dia, não para impedir quem está decidido a dar a volta.",
+        "Isto não é uma barreira contra o terminal, o navegador nem o gerenciador de arquivos: quem sabe usá-los ainda consegue abrir ou instalar programas por eles. O controle serve para o dia a dia, não para impedir quem está decidido a dar a volta.",
     )
 }
 

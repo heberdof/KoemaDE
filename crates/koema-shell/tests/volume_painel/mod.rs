@@ -36,7 +36,10 @@ impl Session {
         if let Some(source) = sources.first() {
             sound.set_default_source(source.split('|').next().unwrap());
         }
-        let shell = real_shell(&runtime_dir, None, None, Some(&seen));
+        // GTK's transitions six times as long, 167 ms in one second: a Shell that gets no processor
+        // for as long as a whole transition draws nothing of it, and it would look like a jump
+        let slowly = ["GTK_SLOWDOWN=6", env!("CARGO_BIN_EXE_koema-shell")];
+        let shell = started_as_the_shell(&runtime_dir, None, None, Some(&seen), &slowly);
         Some(Self {
             shell,
             koema_comp,
@@ -106,7 +109,7 @@ impl Session {
 
     /// The Painel's size at every turn of Koema Comp from `act` on, until it has stood still for a
     /// whole second: each size it had, with how long after `act` began it first had it. The second
-    /// is long for a transition of 167 ms on purpose: a shell that stalls on a loaded machine
+    /// is long for the pace of a transition on purpose: a shell that stalls on a loaded machine
     /// would have to stall that long to end this in the middle of one. `act` (a click through the
     /// accessibility tree) is run in a thread of its own while Koema Comp keeps turning: made by
     /// the thread that runs Koema Comp it would wait for a shell that waits for Koema Comp, and
@@ -436,6 +439,37 @@ fn devices_of_one_description_are_told_apart_and_only_those() {
 }
 
 impl Session {
+    /// The top and the end of the slider of the program `app`, and the end of the list it is in,
+    /// down the Painel.
+    fn in_the_list(&self, app: &str) -> (i32, i32, i32) {
+        let painel = self.painel();
+        let slider = painel.find("slider", &format!("Volume de {app}"));
+        let (_, top, _, height) = self.seen.extents(slider.expect("the slider"));
+        // the list's scroll bar is as high as what shows of the list
+        let bar = painel.nodes().iter().rfind(|node| node.role == "scroll bar");
+        let (_, y, _, shown) = self.seen.extents(bar.expect("the list's scroll bar"));
+        (top, top + height, y + shown)
+    }
+
+    /// Drags the slider of the program `app` from a part of its length to another, until the server
+    /// has its volume in `range` and the Painel is at rest.
+    fn drag_program(&mut self, app: &str, from: f64, to: f64, range: std::ops::RangeInclusive<u32>) {
+        let slider = format!("Volume de {app}");
+        let (from, to) = (self.along(&slider, from), self.along(&slider, to));
+        self.drag(from, &[to]);
+        let Self {
+            shell,
+            koema_comp,
+            sound,
+            ..
+        } = self;
+        koema_comp.run_until(shell, app, |_, _| {
+            let (_, percent, _) = sink_input(sound, app)?;
+            range.contains(&percent).then_some(())
+        });
+        koema_comp.idle(shell);
+    }
+
     /// Where on the screen a slider of the Painel is, at `part` (0 to 1) of its length, halfway
     /// down it: the Painel's padding of 16 is not in the extents.
     fn along(&self, slider: &str, part: f64) -> (f64, f64) {
@@ -512,19 +546,19 @@ impl Session {
     }
 }
 
-/// Six programs playing at 100% and the Painel open on them, the output at `output`%.
+/// Six programs playing at 100% and the Painel open on them, the output at `output`%. The list has
+/// them in the order given: the first three are whole in it, the fourth is cut by its lower edge
+/// and the last two are out of sight.
 fn with_six_programs(name: &str, output: u32) -> Option<(Session, [&'static str; 6])> {
     let mut session = Session::start(name, &["a|Alto-falantes"], &["m|Microfone interno"], "")?;
     let apps = ["Um", "Dois", "Tres", "Quatro", "Cinco", "Seis"];
     session
         .sound
         .pactl(&["set-sink-volume", "a", &format!("{output}%")]);
-    // the programs start only now: the players of this server end half a minute after they start
     session.widget();
     for app in apps {
+        // the list is in the order the server had them: each only once the one before is there
         session.sound.play(app, &[]);
-    }
-    for app in apps {
         let Session {
             shell,
             koema_comp,
@@ -565,9 +599,8 @@ fn dragging_a_slider_with_the_pointer_sets_the_volume_of_what_it_belongs_to() {
         session.seen.place(&node)
     };
 
-    // a program's, first, while its players are young (they end half a minute after they start):
-    // pressed at the end and dragged to four tenths, the pointer up and down on the way, which
-    // would scroll the list if the slider did not keep the drag
+    // a program's, first: pressed at the end and dragged to four tenths, the pointer up and down
+    // on the way, which would scroll the list if the slider did not keep the drag
     let before = place(&session);
     assert!(before.is_some());
     let end = session.along("Volume de Um", 1.0);
@@ -619,6 +652,66 @@ fn dragging_a_slider_with_the_pointer_sets_the_volume_of_what_it_belongs_to() {
     session.drag(session.along(slider, 0.5), &[(start.0 - 80.0, start.1 - 60.0)]);
     session.until_output_in("the output at the left end", "a", 0..=0);
     assert_eq!(place(&session), before, "the list did not scroll");
+}
+
+/// A slider cut by the lower edge of the list of programs is brought whole into sight when it is
+/// pressed, as GTK does for what gets the keyboard: the list moves by what was cut, once, and the
+/// drag still sets that program's volume and no other's.
+#[test]
+fn a_slider_cut_by_the_edge_of_the_list_comes_into_sight_when_pressed_and_keeps_the_drag() {
+    let Some((mut session, apps)) = with_six_programs("painel-do-volume-arrasto-borda", 80) else {
+        return;
+    };
+    let (before, end, edge) = session.in_the_list("Quatro");
+    assert!(before < edge && edge < end, "cut by the edge: {before} to {end}, the list ends at {edge}");
+
+    session.drag_program("Quatro", 1.0, 0.4, 35..=45);
+    let (shown, end, edge) = session.in_the_list("Quatro");
+    assert!(shown < before && end <= edge, "whole in sight: {shown} to {end}, the list ends at {edge}");
+
+    session.drag_program("Quatro", 0.4, 0.7, 65..=75);
+    assert_eq!(session.in_the_list("Quatro").0, shown, "the list moved again");
+    for other in [0, 1, 2, 4, 5].map(|at| apps[at]) {
+        let percent = sink_input(&session.sound, other).map(|(_, percent, _)| percent);
+        assert_eq!(percent, Some(100), "{other}");
+    }
+}
+
+/// A program out of sight at the end of the list, reached with the wheel: its slider takes the
+/// drag there, for it and no other program, and the list stays where the wheel left it.
+#[test]
+fn a_program_out_of_sight_is_reached_with_the_wheel_and_its_slider_keeps_the_drag() {
+    use smithay::{
+        backend::input::{Axis, AxisSource},
+        input::pointer::AxisFrame,
+    };
+    let Some((mut session, apps)) = with_six_programs("painel-do-volume-arrasto-fim", 80) else {
+        return;
+    };
+    let (top, _, edge) = session.in_the_list("Seis");
+    assert!(top >= edge, "out of sight: from {top}, the list ends at {edge}");
+
+    let over = session.along("Volume de Dois", 0.5);
+    let time = session.koema_comp.time();
+    session.koema_comp.state.pointer_motion(over.into(), time);
+    // more turns than the list has room for: it stops at its end
+    for _ in 0..6 {
+        let notch = AxisFrame::new(session.koema_comp.time())
+            .source(AxisSource::Wheel)
+            .value(Axis::Vertical, 15.0)
+            .v120(Axis::Vertical, 120);
+        session.koema_comp.state.pointer_axis(notch);
+        session.koema_comp.idle(&mut session.shell);
+    }
+    let (top, end, edge) = session.in_the_list("Seis");
+    assert!(end <= edge, "in sight: {top} to {end}, the list ends at {edge}");
+
+    session.drag_program("Seis", 1.0, 0.4, 35..=45);
+    assert_eq!(session.in_the_list("Seis").0, top, "the list moved");
+    for other in &apps[..5] {
+        let percent = sink_input(&session.sound, other).map(|(_, percent, _)| percent);
+        assert_eq!(percent, Some(100), "{other}");
+    }
 }
 
 /// The title of each part has the same room above its first line: from the middle of the title to

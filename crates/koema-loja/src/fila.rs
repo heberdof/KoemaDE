@@ -67,6 +67,23 @@ pub fn notice_of(task: &Task) -> Option<(String, String)> {
     Some((task.title.clone(), body))
 }
 
+/// What a screen reader says of a task that ended or waits, with the window open: what its line says. A
+/// question is not here: the keyboard goes to it.
+pub fn spoken(task: &Task) -> Option<String> {
+    let said = match task.state() {
+        State::Done(text) => text,
+        State::Failed { what, todo } => format!("{what} {todo}"),
+        State::Cancelled => format!("{} {}", task.stayed(), cancelled_text()),
+        State::WaitingForUpdates(count) => waiting_text(count),
+        _ => return None,
+    };
+    Some(format!("{}. {}", task.title, said.trim()))
+}
+
+fn cancelled_text() -> String {
+    gettext("Foi cancelado. Nada ficou pela metade.")
+}
+
 fn waiting_text(count: usize) -> String {
     // the page of the Painel could do nothing about them now
     if suspension::in_force().is_some() {
@@ -283,6 +300,8 @@ impl Loja {
         source.set_valign(gtk::Align::Center);
         line.heading.append(&source);
         line.root.add_css_class("task-line");
+        // the keyboard rests on the line after a button of it goes: a screen reader says which it is
+        crate::actions::line_may_rest(&line);
         line.strip.set_visible(true);
         line.strip.set_spacing(6);
         // the buttons under the text, at the end: they never squeeze the title
@@ -301,14 +320,14 @@ impl Loja {
             log,
             loja: Rc::downgrade(self),
             task: task.clone(),
-            root: line.root.clone(),
+            root: line.root.downgrade(),
             end: buttons,
             strip: line.strip.clone(),
             description: line.description.clone(),
             shape: RefCell::default(),
             bar: RefCell::default(),
             note: RefCell::default(),
-            wants_focus: std::cell::Cell::new(wants_focus),
+            wants_focus: Rc::new(std::cell::Cell::new(wants_focus)),
         });
         view.update();
         // the line follows the task as long as it is shown
@@ -329,7 +348,8 @@ struct TaskView {
     log: gtk::Label,
     loja: std::rc::Weak<Loja>,
     task: Rc<Task>,
-    root: gtk::Box,
+    /// Weak: the page's watcher holds this view, and is dropped only once the line is gone.
+    root: glib::WeakRef<gtk::Box>,
     end: gtk::Box,
     strip: gtk::Box,
     description: gtk::Label,
@@ -338,16 +358,13 @@ struct TaskView {
     bar: RefCell<Option<gtk::ProgressBar>>,
     note: RefCell<Option<gtk::Label>>,
     /// The keyboard was on the button that this line took the place of, and has not arrived yet.
-    wants_focus: std::cell::Cell<bool>,
+    wants_focus: Rc<std::cell::Cell<bool>>,
 }
 
 impl TaskView {
     fn update(&self) {
         let state = self.task.state();
         let detail = self.task.detail();
-        if self.end.focus_child().is_some() {
-            self.wants_focus.set(false);
-        }
         self.description.set_label(&detail);
         self.description.set_visible(!detail.is_empty());
         let log = self.task.log();
@@ -357,18 +374,21 @@ impl TaskView {
             State::Waiting => "waiting".to_owned(),
             State::WaitingForUpdates(count) => format!("updates{count}{}", suspension::in_force().is_some()),
             State::Asking(ask) => format!("asking{ask:?}{:?}", self.task.tick_label()),
-            State::Running { can_cancel, .. } => format!("running{can_cancel}"),
+            State::Running { .. } => format!("running{}", self.task.can_cancel()),
             State::Done(text) => format!("done{text}"),
             State::Failed { what, todo } => format!("failed{what}{todo}"),
             State::Cancelled => "cancelled".to_owned(),
         };
         if *self.shape.borrow() != shape {
-            // the button the keyboard is on is replaced: the keyboard goes to the new one
-            let had_focus = self.end.focus_child().is_some() || self.strip.focus_child().is_some() || self.wants_focus.get();
-            // the keyboard rests on the line itself while its buttons are replaced
-            if had_focus {
-                self.root.set_focusable(true);
-                self.root.grab_focus();
+            // the button the keyboard is on is replaced: the keyboard rests on the line itself, where Enter
+            // does nothing, and never on the button that comes in its place
+            let root = self.root.upgrade();
+            let had_focus = root.as_ref().is_some_and(|root| root.is_focus())
+                || crate::loja::inside(&self.end)
+                || crate::loja::inside(&self.strip)
+                || (self.wants_focus.get() && root.as_ref().is_some_and(crate::actions::still_rests));
+            if let (true, Some(root)) = (had_focus, &root) {
+                crate::actions::rest_on(root);
             }
             self.rebuild(&state);
             // a question has its buttons inside it: an empty box would still take its space
@@ -376,7 +396,7 @@ impl TaskView {
             *self.shape.borrow_mut() = shape;
             if had_focus {
                 self.wants_focus.set(true);
-                self.focus_first();
+                self.settle_focus(matches!(state, State::Asking(_)));
             }
         }
         if let State::Running { percentage, note, .. } = &state {
@@ -407,16 +427,19 @@ impl TaskView {
         self.note.borrow_mut().take();
     }
 
-    fn focus_first(&self) {
-        // the question's default is "Cancelar": the last button of the end, or of the question
-        let Some(widget) = crate::sheet::last_button(self.end.upcast_ref()).or_else(|| crate::sheet::last_button(self.strip.upcast_ref())) else { return };
-        let (weak, root) = (widget.downgrade(), self.root.downgrade());
+    /// The keyboard once the press is over: on the line, or on a question's default, "Cancelar" (the last
+    /// button), which waits for the person.
+    fn settle_focus(&self, asking: bool) {
+        let button = if asking { crate::sheet::last_button(self.strip.upcast_ref()) } else { None };
+        let (button, root, wants_focus) = (button.map(|button| button.downgrade()), self.root.clone(), self.wants_focus.clone());
         glib::idle_add_local_once(move || {
-            if let Some(widget) = weak.upgrade() {
-                widget.grab_focus();
-            }
-            if let Some(root) = root.upgrade() {
-                root.set_focusable(false);
+            wants_focus.set(false);
+            let Some(root) = root.upgrade().filter(crate::actions::still_rests) else { return };
+            match button.and_then(|button| button.upgrade()) {
+                Some(button) => {
+                    button.grab_focus();
+                }
+                None => crate::actions::rest_on(&root),
             }
         });
     }
@@ -500,7 +523,7 @@ impl TaskView {
                 question.append(&buttons);
                 self.strip.append(&question);
             }
-            State::Running { can_cancel, .. } => {
+            State::Running { .. } => {
                 let note = self.sentence("");
                 *self.note.borrow_mut() = Some(note);
                 let bar = gtk::ProgressBar::new();
@@ -508,7 +531,7 @@ impl TaskView {
                 bar.update_property(&[gtk::accessible::Property::Label(&gettext("Andamento"))]);
                 self.strip.append(&bar);
                 *self.bar.borrow_mut() = Some(bar);
-                if *can_cancel {
+                if self.task.can_cancel() {
                     self.end.append(&self.cancel_button());
                 }
             }
@@ -528,7 +551,7 @@ impl TaskView {
                 self.end.append(&self.close_button());
             }
             State::Cancelled => {
-                self.sentence(&gettext("Foi cancelado. Nada ficou pela metade."));
+                self.sentence(&cancelled_text());
                 self.end.append(&self.close_button());
             }
         }

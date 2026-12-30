@@ -12,11 +12,12 @@ mod private_packagekit;
 
 use std::{
     cell::Cell,
+    path::Path,
     rc::Rc,
     time::{Duration, Instant},
 };
 
-use koema_shell::updates::{Activity, Outcome, Running, dbus::Source};
+use koema_shell::updates::{Activity, Outcome, Running, dbus::Source, running_kernel};
 use private_bus::Bus;
 use private_packagekit::{Package, Packagekit};
 
@@ -275,6 +276,51 @@ fn a_package_that_wants_a_restart_says_so() {
         });
         assert_eq!(source.outcome(), Some(Outcome::Updated { restart: true }));
     });
+}
+
+/// Arch's PackageKit asks for no restart: the running kernel's modules gone from the disk do, looked
+/// for when the update ends and not before.
+#[test]
+fn an_update_that_takes_the_running_kernels_modules_away_asks_for_a_restart() {
+    in_own_context(|context| {
+        // another package's file, such as the headers' `build`, keeps the folder there to the end
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("updates-kernel/6.1.0-arch1-1");
+        std::fs::create_dir_all(folder.join("build")).unwrap();
+        let modules = folder.join("modules.order");
+        std::fs::write(&modules, "").unwrap();
+        // still there at the end; gone during the update; gone since an earlier one
+        for (n, takes_away, restart) in [(1, false, false), (2, true, true), (3, false, true)] {
+            let bus = Bus::start(&format!("updates-kernel-{n}"));
+            let pk = Packagekit::start(&bus.address, two());
+            let (source, _) = source(Some(&bus));
+            source.set_kernel(Some(folder.clone()));
+            source.refresh();
+            until(context, "the list", || source.updates().is_some());
+            source.update_all();
+            until(context, "PackageKit asked", || pk.updating());
+            if takes_away {
+                std::fs::remove_file(&modules).unwrap();
+            }
+            pk.finish();
+            until(context, "the result", || {
+                source.outcome().is_some() && source.running().is_none()
+            });
+            assert_eq!(source.outcome(), Some(Outcome::Updated { restart }), "case {n}");
+            assert!(folder.is_dir(), "case {n}");
+        }
+    });
+}
+
+/// The release in the path, and not that the folder exists here: the machine that runs the tests may
+/// have a kernel to restart into, or be a container without one.
+#[test]
+fn the_running_kernel_is_the_one_uname_names() {
+    let uname = std::process::Command::new("uname").arg("-r").output().unwrap();
+    let release = String::from_utf8(uname.stdout).unwrap();
+    assert_eq!(
+        running_kernel(),
+        Some(Path::new("/usr/lib/modules").join(release.trim()))
+    );
 }
 
 #[test]

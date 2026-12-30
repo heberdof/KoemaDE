@@ -220,6 +220,10 @@ impl State {
             .focused_layer()
             .is_some_and(|layer| layer.namespace() == CAPTURE_BAR)
         {
+            // a window that waited for the end of the choice has it next: it goes straight there
+            if self.noted().is_some() {
+                self.hold_the_keyboard();
+            }
             self.give_keyboard_back();
         }
         self.pointer_back_to_the_apps();

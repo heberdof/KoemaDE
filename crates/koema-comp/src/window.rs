@@ -422,6 +422,21 @@ impl WindowElement {
         }
     }
 
+    /// A window that names no parent, of the same program as `other`.
+    pub(crate) fn may_be_asked_by(&self, other: &WindowElement) -> bool {
+        match (self.underlying_surface(), other.underlying_surface()) {
+            (WindowSurface::Wayland(one), WindowSurface::Wayland(other)) => {
+                let (of_one, of_other) = (one.wl_surface().id(), other.wl_surface().id());
+                one.parent().is_none() && of_one.same_client_as(&of_other)
+            }
+            // every X11 window is of the client XWayland is
+            (WindowSurface::X11(one), WindowSurface::X11(other)) => {
+                one.is_transient_for().is_none() && one.pid().is_some() && one.pid() == other.pid()
+            }
+            _ => false,
+        }
+    }
+
     /// A Wayland child that told, through `xdg_dialog_v1`, that it is modal. (An X11 modal is
     /// left out: its transient-for may name a window of any program.)
     pub(crate) fn is_modal_child(&self) -> bool {
@@ -439,6 +454,14 @@ impl WindowElement {
         }
     }
 
+    /// It has a parent now: a Wayland one, or the X11 window it is transient for.
+    pub(crate) fn has_parent(&self) -> bool {
+        match self.underlying_surface() {
+            WindowSurface::Wayland(toplevel) => toplevel.parent().is_some(),
+            WindowSurface::X11(surface) => surface.is_transient_for().is_some(),
+        }
+    }
+
     /// Opens floating, out of a layout: it has a parent, or a fixed size, or it is an X11
     /// modal or of a kind made to float (dialog, utility, toolbar, splash screen).
     pub(crate) fn floats_alone(&self) -> bool {
@@ -446,11 +469,11 @@ impl WindowElement {
         // no limits is 0x0 for both
         let fixed = min.w > 0 && min.h > 0 && min == max;
         fixed
+            || self.has_parent()
             || match self.underlying_surface() {
-                WindowSurface::Wayland(toplevel) => toplevel.parent().is_some(),
+                WindowSurface::Wayland(_) => false,
                 WindowSurface::X11(surface) => {
-                    surface.is_transient_for().is_some()
-                        || surface.is_modal()
+                    surface.is_modal()
                         || matches!(
                             surface.window_type(),
                             Some(

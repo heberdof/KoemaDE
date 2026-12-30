@@ -33,6 +33,20 @@ impl KoemaComp {
         })
     }
 
+    /// Clicks `node` with Koema Comp running meanwhile, for the same reason as
+    /// [`read_screen`](Self::read_screen): right after a list closes the shell may be waiting for
+    /// Koema Comp, and a click made from this thread gives up after 5 s without an answer.
+    pub(crate) fn click_node(&mut self, shell: &mut ShellSupervisor, seen: &Seen, node: &seen::Node) {
+        thread::scope(|scope| {
+            let clicking = scope.spawn(|| seen.click(node));
+            while !clicking.is_finished() {
+                self.turn(shell);
+                thread::sleep(Duration::from_millis(5)); // pacing only
+            }
+            clicking.join().unwrap()
+        })
+    }
+
     /// Reads the tree again and again, Koema Comp running meanwhile, until `found` gives something
     /// from what it shows; fails after [`TIMEOUT`] with what it showed last.
     pub(crate) fn until_screen<T>(
@@ -359,4 +373,118 @@ fn with_one_window_alone_the_screen_says_the_tiling_turned_on_and_off() {
         "{}",
         screen.window(CARD).dump()
     );
+}
+
+/// The keyboard on the card of the layout in force: its border stays as it is, and the ring is a line of
+/// its own around it, whole, with 2 points of the Painel between. Read across the middle of each side, for
+/// a card at each end of a row, in each look and in larger text.
+#[test]
+fn the_ring_of_the_layout_in_force_stands_two_points_off_its_border() {
+    const KEY_LEFT: u32 = 105;
+    const LEFTSHIFT_TAB: &[u32] = &[42, KEY_TAB];
+    let runtime_dir = runtime_dir("ilha-tiling-anel");
+    pin(&runtime_dir, &[]);
+    island(
+        &runtime_dir,
+        "[[bar]]\nname = \"main\"\nleft = [\"workspaces\", \"tiling\"]\n",
+    );
+    let config = runtime_dir.join("config/koema");
+    let seen = Seen::start("shell-ilha-tiling-anel");
+    let mut koema_comp = KoemaComp::new();
+    let size = (1280, 720);
+    let output = koema_comp.add_monitor("1", size);
+    let mut shell = real_shell(&runtime_dir, None, None, Some(&seen));
+    let mut camera = camera::Screen::new(&output);
+    let widget = koema_comp.until_screen(&mut shell, &seen, "the Widget", |_, screen| {
+        on_the_ilha(screen, "Tiling desligado")
+    });
+    asked(&mut koema_comp, r#"{"command":"set-tiling","on":true}"#);
+    let at = middle_of(&mut koema_comp, &mut shell, &seen, &widget);
+    koema_comp.press_and_release(at);
+    koema_comp.run_until(&mut shell, "the Painel", |k, s| k.panel_with_the_keyboard(s));
+
+    let mut wrong = Vec::new();
+    for (scheme, accessibility) in [
+        ("dark", ""),
+        ("light", ""),
+        ("dark", "high_contrast = true"),
+        ("light", "high_contrast = true"),
+        ("dark", "text_scale = 1.5"),
+    ] {
+        pictures::choose_scheme(&config, scheme);
+        let settings = format!("[accessibility]\n{accessibility}\n");
+        std::fs::write(config.join("appearance.toml"), settings).unwrap();
+        koema_comp.pause(&mut shell, 1500);
+        for (layout, name, key) in [
+            ("bsp", "BSP", KEY_LEFT),
+            ("vertical_stack", "Pilha vertical", KEY_RIGHT),
+        ] {
+            let command = format!(r#"{{"command":"set-tiling-layout","layout":"{layout}"}}"#);
+            asked(&mut koema_comp, &command);
+            focus_card(&mut koema_comp, &mut shell, &seen, name, [key, key]);
+            let card = koema_comp.until_screen(&mut shell, &seen, "the layout marked", |_, screen| {
+                painel_of(screen)
+                    .find("grid cell", name)
+                    .filter(|card| card.chosen && card.focused)
+                    .cloned()
+            });
+            koema_comp.pause(&mut shell, 600);
+            let (middle_x, middle_y) = middle_of_in_the_painel(&mut koema_comp, &mut shell, &seen, &card);
+            let (_, _, width, height) = seen.extents(&card);
+            let with = camera.frame(&mut koema_comp.state, true);
+            // back over the cards before it, to the switch
+            for _ in 0..8 {
+                if card_with_the_keyboard(&koema_comp.read_screen(&mut shell, &seen)).is_none() {
+                    break;
+                }
+                koema_comp.chord(LEFTSHIFT_TAB);
+                koema_comp.pause(&mut shell, 300);
+            }
+            let left = card_with_the_keyboard(&koema_comp.read_screen(&mut shell, &seen));
+            assert_eq!(left, None, "the keyboard elsewhere");
+            koema_comp.pause(&mut shell, 600);
+            let without = camera.frame(&mut koema_comp.state, true);
+            // what is near the card and changes with the keyboard is the ring
+            let pixel = |frame: &[u8], (x, y): (i32, i32)| {
+                let i = (y * size.0 + x) as usize * 4;
+                [frame[i], frame[i + 1], frame[i + 2]]
+            };
+            let (near_x, near_y) = (width / 2 + 24, height / 2 + 24);
+            let ring: Vec<(i32, i32)> = (middle_y as i32 - near_y..middle_y as i32 + near_y)
+                .flat_map(|y| (middle_x as i32 - near_x..middle_x as i32 + near_x).map(move |x| (x, y)))
+                .filter(|&at| pixel(&with, at) != pixel(&without, at))
+                .collect();
+            let (xs, ys) = (ring.iter().map(|at| at.0), ring.iter().map(|at| at.1));
+            let (left, right) = (xs.clone().min().unwrap(), xs.max().unwrap());
+            let (top, bottom) = (ys.clone().min().unwrap(), ys.max().unwrap());
+            let (across, down) = ((left + right) / 2, (top + bottom) / 2);
+            for (side, from, step) in [
+                ("left", (left, down), (1, 0)),
+                ("right", (right, down), (-1, 0)),
+                ("top", (across, top), (0, 1)),
+                ("bottom", (across, bottom), (0, -1)),
+            ] {
+                let inwards: Vec<_> = (0..12)
+                    .map(|i| (from.0 + step.0 * i, from.1 + step.1 * i))
+                    .collect();
+                let changed: Vec<usize> = (0..12).filter(|&i| ring.contains(&inwards[i])).collect();
+                let shown: Vec<_> = inwards.iter().map(|&at| pixel(&with, at)).collect();
+                // the ring, 2 points of the Painel, and the border, as it is without the keyboard
+                let far = |i: usize| pictures::glass::contrast(shown[0], shown[i]) >= 3.0;
+                if changed != [0, 1] || !far(2) || !far(3) || far(4) || far(5) || !far(6) {
+                    wrong.push(format!(
+                        "{scheme}, {accessibility:?}, {name}, {side}: its ring {changed:?} in {shown:?}"
+                    ));
+                }
+            }
+            // whole: 4 points more than the card on each side
+            let whole = (right - left + 1, bottom - top + 1);
+            if whole != (width + 8, height + 8) {
+                wrong.push(format!(
+                    "{scheme}, {accessibility:?}, {name}: a ring of {whole:?} around {width}x{height}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

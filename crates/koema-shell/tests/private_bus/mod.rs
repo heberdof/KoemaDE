@@ -20,16 +20,17 @@ mod short_dir;
 pub struct Bus {
     daemon: Child,
     pub address: String,
+    /// The folder of its files.
+    #[allow(dead_code)] // not every test binary asks for it
+    pub files: PathBuf,
     /// The folder of the socket of [`Bus::start`], deleted with the bus.
     socket_dir: Option<PathBuf>,
 }
 
 impl Bus {
-    /// `name`: this bus's folder in Cargo's test directory, one per test.
+    /// `name`: what its folder is called.
     pub fn start(name: &str) -> Self {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("bus-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = short_dir::folder(&format!("bus-{name}"));
         let socket_dir = short_dir::fresh("bus");
         let mut bus = Self::listening(&dir, "dir", &socket_dir);
         bus.socket_dir = Some(socket_dir);
@@ -109,11 +110,16 @@ impl Bus {
         Self {
             daemon,
             address: address.trim().to_owned(),
+            files: dir.to_owned(),
             socket_dir: None,
         }
     }
 
+    /// A connection of its own. It keeps the thread's context, and the bus's thread may be the last
+    /// to let go of it, after a test that has a context of its own ended: what the test left waiting
+    /// there would end in that thread, and GLib aborts the program. So one reference stays for good.
     pub fn connect(&self) -> gio::DBusConnection {
+        std::mem::forget(glib::MainContext::ref_thread_default());
         gio::DBusConnection::for_address_sync(
             &self.address,
             gio::DBusConnectionFlags::AUTHENTICATION_CLIENT

@@ -33,7 +33,7 @@ use smithay::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
             Display, DisplayHandle,
-            backend::{ClientData, ClientId, DisconnectReason, GlobalId},
+            backend::{ClientData, ClientId, DisconnectReason, GlobalId, ObjectId},
             protocol::wl_surface::WlSurface,
         },
     },
@@ -70,6 +70,8 @@ use crate::{
     focus::{By, KeyboardFocusTarget, Owed},
     frame::{self, pending_title_bar_height},
     handlers::{compositor, xdg_shell},
+    input::WindowPress,
+    pointer_focus::PointerFocusTarget,
     tiling::Area,
     window::WindowElement,
     workspaces::{Workspace, Workspaces, on_resized},
@@ -283,6 +285,8 @@ pub struct State {
     pub(crate) screen_reader_keys: bool,
     /// What the leitor de tela asked of the keyboard.
     pub(crate) reader_keys: crate::reader_keys::ReaderKeys,
+    /// The programs whose windows the leitor de tela heard of.
+    pub(crate) activations: crate::activations::Activations,
     /// `appearance.toml` was read at least once.
     pub(crate) appearance_known: bool,
     /// The login screen's folder: where a session tells the next login screen the user's
@@ -333,6 +337,20 @@ pub struct State {
     pub(crate) wayland_drag: bool,
     /// The pointer buttons held, as the host told, for it to be told they are let go if it cannot.
     pub(crate) buttons_down: Vec<u32>,
+    /// What was under the pointer at the last motion, and where in the space it was.
+    pub(crate) pointed_at: Option<(PointerFocusTarget, Point<f64, Logical>)>,
+    /// A menu of the Koema Shell closed with the button that chose in it still held: until it is
+    /// let go no other program has the pointer, and none hears a release of a press it never had.
+    pub(crate) menu_press_held: bool,
+    /// What heard the first press of the buttons held, and its Wayland connection; `None` if nobody
+    /// did. Once it goes, or Koema Comp ends the hold (see [`end_grab`](Self::end_grab)), no other
+    /// connection has the pointer until they are let go.
+    pub(crate) pressed_on: Option<(PointerFocusTarget, ObjectId)>,
+    /// The last press of the left button, if it was on a window.
+    pub(crate) last_window_press: Option<WindowPress>,
+    pub(crate) told: crate::told_to_close::ToldToClose,
+    /// The left button is held by a press nobody got (see `WindowPress`): nobody gets its release.
+    pub(crate) press_is_nobodys: bool,
     /// The window lists clients bound, and what they were told.
     pub(crate) foreign_toplevels: crate::foreign_toplevel::ForeignToplevels,
     /// The Áreas de Trabalho lists clients bound, and what they were told.
@@ -684,6 +702,7 @@ impl State {
             screen_reader_nudge: None,
             screen_reader_keys: false,
             reader_keys: Default::default(),
+            activations: Default::default(),
             appearance_known: false,
             login_state_dir: None,
             connected: Vec::new(),
@@ -703,6 +722,12 @@ impl State {
             super_tap: None,
             wayland_drag: false,
             buttons_down: Vec::new(),
+            pointed_at: None,
+            menu_press_held: false,
+            pressed_on: None,
+            last_window_press: None,
+            told: Default::default(),
+            press_is_nobodys: false,
             foreign_toplevels: Default::default(),
             ext_workspaces: Default::default(),
             koema_shells: Default::default(),
@@ -757,10 +782,13 @@ impl State {
         self.end_layout_wait_when_due();
         // after the pictures the layout held, before anyone is told who has the keyboard
         self.settle_turns();
+        self.settle_told_to_close();
         self.end_prompt_wait_when_due();
         self.space.refresh();
         self.refresh_clipboard();
         self.popups.cleanup();
+        // a menu or a window that went, or came, under a pointer nobody moved
+        self.point_again();
         self.forget_animations();
         self.refresh_foreign_toplevels();
         self.refresh_ext_toplevels();
@@ -1211,6 +1239,9 @@ impl State {
     pub(crate) fn end_grab(&mut self) {
         let pointer = self.seat.get_pointer().unwrap();
         if pointer.is_grabbed() {
+            // what is under it has it next, which is not the app of a hold taken out of its window
+            let next = self.pointer_is_for(self.pointer_location());
+            self.release_to_x11_left_for(next.as_ref().map(|(next, _)| next));
             // shortcut: a resize grab ended this way leaves the app told it is resizing,
             // until its next resize; clear the state in the grab's `unset` if it shows
             pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), InputTime::now());
@@ -1482,6 +1513,7 @@ impl State {
         layer_map_for_output(output).arrange();
         self.follow_size(output, before.size, &on_it);
         self.fit_maximized_windows();
+        self.place_open_menus_again();
     }
 
     /// Puts every maximised window over the usable area of its monitor again, and every
@@ -1792,12 +1824,18 @@ impl State {
         }
         let target = self.show_focus(window.as_ref(), raise, by);
         if by == By::Turn
-            && let Some(target) = target.as_ref().filter(|w| self.painel_holds_against(w))
+            && let Some(target) = &target
         {
             // it looks active, as any window under a Painel, and gets the keyboard after it
-            self.focus_before_layer = Some(target.clone());
-            target.set_asks_attention(true);
-            return;
+            if self.painel_holds_against(target) {
+                self.focus_before_layer = Some(target.clone());
+                target.set_asks_attention(true);
+                return;
+            }
+            // or after the window that asks a password, which keeps it below
+            if !self.is_locked() && self.exclusive_layer().is_some() {
+                target.set_asks_attention(true);
+            }
         }
         self.set_keyboard_focus(target.map(KeyboardFocusTarget::Window), serial);
     }
@@ -1855,13 +1893,21 @@ impl State {
         }
         // the frames and borders show the new focus at once, before any app draws
         self.redraw_queued = true;
+        match &mut self.turns.held {
+            Some(held) => held.look = true,
+            None => self.tell_who_looks_active(),
+        }
+        target
+    }
+
+    /// Tells each app whether its windows look active.
+    pub(crate) fn tell_who_looks_active(&self) {
         // before its first commit a window must not get a configure
         for toplevel in self.space.elements().filter_map(|w| w.toplevel()) {
             if toplevel.is_initial_configure_sent() {
                 toplevel.send_pending_configure();
             }
         }
-        target
     }
 
     /// The window that gets the keyboard when `window` is to: its modal child that is on screen
@@ -1888,6 +1934,7 @@ impl State {
     /// its layout gets it, or else the front one of its monitor, or else of the others. Its
     /// picture closes where it was.
     pub(crate) fn unmap_window(&mut self, window: &WindowElement) {
+        self.last_press_may_have_taken(window);
         // before it leaves the space and the layout
         let successor = self.tile_taking_place_of(window);
         let output = self.output_of(&self.root_of(window));
@@ -1929,7 +1976,8 @@ pub fn init_wayland_listener(display: Display<State>, event_loop: &mut EventLoop
 
     loop_handle
         .insert_source(listening_socket, move |client_stream, _, state| {
-            // known at the connection, before the client can run anything else on it
+            // known as the connection is accepted: a program that connects and then starts the real one
+            // passes, as one of the same user posing as it does (ADR 0001)
             let painel = rustix::net::sockopt::socket_peercred(&client_stream)
                 .is_ok_and(|peer| crate::shell::runs_painel(peer.pid.as_raw_nonzero().get(), &koema_comp));
             let portal = rustix::net::sockopt::socket_peercred(&client_stream).is_ok_and(|peer| {

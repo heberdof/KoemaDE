@@ -327,8 +327,28 @@ async fn go_install(flat: Installation, job: Job, handle: Handle) -> End {
         match done {
             Ok(()) => return End::Done(gettext("Instalado.")),
             Err(Error::PlanChanged) if changed < 2 => changed += 1,
-            Err(error) => return end_of(&error),
+            Err(error) => {
+                if matches!(error, Error::Cancelled) {
+                    say_what_stayed(&flat, &plan, &handle).await;
+                }
+                return end_of(&error);
+            }
         }
+    }
+}
+
+/// What came along may be installed already when the app itself is cancelled: Flatpak keeps it.
+async fn say_what_stayed(flat: &Installation, plan: &Plan, handle: &Handle) {
+    // the line waits for this answer: without one it ends as it is
+    let limit = gio::Cancellable::new();
+    glib::timeout_add_local_once(Duration::from_secs(10), glib::clone!(#[strong] limit, move || limit.cancel()));
+    let Ok(state) = state_of(flat, &limit).await else { return };
+    let new = |app: &&Installed| {
+        app.kind != Kind::App && plan.operations.iter().any(|op| op.action == koema_flatpak::Action::Install && (&op.id, &op.arch, &op.branch) == (&app.id, &app.arch, &app.branch))
+    };
+    let names: Vec<_> = state.installed.iter().filter(new).map(|app| app.name.as_str()).collect();
+    if !names.is_empty() {
+        handle.stayed(gettext("O que veio antes ficou instalado: {}.").replace("{}", &names.join(", ")));
     }
 }
 

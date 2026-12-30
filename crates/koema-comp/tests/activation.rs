@@ -7,8 +7,6 @@ mod common;
 
 use koema_comp::window::WindowElement;
 use smithay::input::keyboard::Keycode;
-use wayland_client::protocol::wl_seat;
-use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1;
 
 use common::*;
 
@@ -17,25 +15,6 @@ const KEY_D: Keycode = Keycode::new(32 + 8);
 /// Creates an Área de Trabalho after the last and shows it, in the window mode.
 const NEW_WORKSPACE: [Keycode; 3] = [KEY_LEFTALT, KEY_LEFTCTRL, KEY_D];
 const PREVIOUS_WORKSPACE: [Keycode; 3] = [KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFT];
-
-/// The token `c` gets from Koema Comp, asked with the serial of an input on `seat`, if any.
-fn token(koema_comp: &mut Headless, c: &mut TestClient, input: Option<(u32, &wl_seat::WlSeat)>) -> String {
-    let activation: xdg_activation_v1::XdgActivationV1 = c.bind(1);
-    let token = activation.get_activation_token(&c.qh, ());
-    if let Some((serial, seat)) = input {
-        token.set_serial(serial, seat);
-    }
-    token.commit();
-    koema_comp.roundtrip(c);
-    c.events.activation_token.take().expect("a token")
-}
-
-/// `app` asks for its window to be brought to the user with `token`.
-fn activate(koema_comp: &mut Headless, app: &mut App, token: String) {
-    let activation: xdg_activation_v1::XdgActivationV1 = app.client.bind(1);
-    activation.activate(token, &app.surface);
-    koema_comp.roundtrip(&mut app.client);
-}
 
 /// A window left behind on the first Área de Trabalho, with the second one shown.
 fn window_on_a_hidden_area(koema_comp: &mut Headless) -> (App, WindowElement) {

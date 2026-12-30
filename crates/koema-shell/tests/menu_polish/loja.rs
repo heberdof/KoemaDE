@@ -4,7 +4,10 @@
 //! asked: nothing here starts the real Loja, reads the real catalogue or installs anything.
 
 use glib::prelude::ToVariant;
-use koema_shell::loja_index::{self, Header, Record};
+use koema_shell::{
+    loja_ages::{Aged, Ages},
+    loja_index::{self, Header, Record},
+};
 
 use super::*;
 
@@ -57,11 +60,19 @@ pub(crate) fn prepare(runtime_dir: &std::path::Path, records: &[Record], present
     if written {
         loja_index::write(&to_write, &header, records).unwrap();
     }
+    // and what it says of their ages
+    let system = records
+        .iter()
+        .filter_map(|record| Some(Aged { id: record.entry.clone(), levels: record.rating.clone()? }))
+        .collect();
+    let ages = Ages { stamp: header.stamp, system, flathub: Vec::new() };
+    std::fs::write(runtime_dir.join("ages-to-say"), ages.text()).unwrap();
     let bin = runtime_dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let script = format!(
-        "#!/bin/sh\necho \"$@\" >> \"{asked}\"\nif [ \"$1\" = \"--escrever-indice\" ] && [ -f \"{to_write}\" ]; then\n  cp \"{to_write}\" \"{index}.new\" && mv \"{index}.new\" \"{index}\"\nfi\n",
+        "#!/bin/sh\necho \"$@\" >> \"{asked}\"\nif [ \"$1\" = --idades ]; then exec cat \"{ages}\"; fi\nif [ \"$1\" = \"--escrever-indice\" ] && [ -f \"{to_write}\" ]; then\n  cp \"{to_write}\" \"{index}.new\" && mv \"{index}.new\" \"{index}\"\nfi\n",
         asked = runtime_dir.join("loja-asked").display(),
+        ages = runtime_dir.join("ages-to-say").display(),
         to_write = to_write.display(),
         index = index.display()
     );
@@ -319,7 +330,7 @@ fn an_installed_app_above_the_age_leaves_the_menu_and_the_bar_and_comes_back_wit
     menu.koema_comp.type_key(KEY_ENTER);
     pause(&mut menu, 800);
     assert!(!folder("loja-idade").join("opened-Calculadora").exists(), "an app above the age was opened");
-    assert!(asked("loja-idade").is_empty(), "the Loja was asked to write an index that is there");
+    assert_eq!(asked("loja-idade"), ["--idades"], "once, and no index, which is there");
 }
 
 #[test]
@@ -334,19 +345,475 @@ fn an_account_with_no_age_hides_nothing_by_the_index() {
 }
 
 #[test]
-fn an_account_that_may_not_install_has_the_index_written_once_for_the_ages() {
-    // no index yet and none read by the group, which this account has not
+fn an_account_that_may_not_install_has_the_ages_asked_for_once_and_the_index_written_for_the_next_wait() {
     let mut menu = start_rated("loja-idade-sem-instalar", false, true);
     let uid = rustix::process::getuid().as_raw();
     menu._accounts.enable_parental(uid);
     until_bar(&mut menu, "Calculadora pinned", true);
     menu._accounts.set_parental_elsewhere(uid, "AllowUserInstallation", false.to_variant());
     menu._accounts.set_parental_elsewhere(uid, "OarsFilter", oars(Some(10)));
-    until_bar(&mut menu, "Calculadora gone once the index is written", false);
-    pause(&mut menu, 500);
-    assert_eq!(asked("loja-idade-sem-instalar"), ["--escrever-indice"]);
+    until_bar(&mut menu, "Calculadora gone once its age is known", false);
     menu.open();
     menu.koema_comp.type_text("calc");
     until(&mut menu, "no app", |m| m.nodes().iter().any(|node| node.name == "Nenhum aplicativo encontrado").then_some(()));
     assert!(menu.menu().find("heading", "Na Loja").is_none());
+    assert_eq!(asked("loja-idade-sem-instalar"), ["--idades", "--escrever-indice"]);
+}
+
+/// Two Flatpaks pinned, one free and one above any age here, which only Flathub's catalogue
+/// tells apart. The Loja says their ages once the file `let-it-write` is there.
+fn start_flatpaks(name: &str) -> Session {
+    Session::start_with(name, (1280, 720), "Maria", "", "bar = []\n", move |runtime| {
+        prepare(runtime, &[], false, false);
+        install_flatpak(runtime, "org.example.Livre", "Desenho Livre");
+        install_flatpak(runtime, "org.example.Jogo", "Jogo Sangrento");
+        pin(runtime, &["org.example.Livre.desktop", "org.example.Jogo.desktop"]);
+        write_ages(runtime);
+        a_loja_that_waits(runtime);
+    })
+}
+
+/// A Loja that says it was asked, and answers once it is let.
+fn a_loja_that_waits(runtime: &std::path::Path) {
+    let script = format!(
+        "#!/bin/sh\necho \"$@\" >> \"{}\"\nn=0\nwhile [ ! -e \"{}\" ]; do n=$((n+1)); [ $n -lt 1200 ] || exit 1; sleep 0.05; done\n[ \"$1\" = --idades ] && exec cat \"{}\"\nexit 1\n",
+        runtime.join("loja-asked").display(),
+        runtime.join("let-it-write").display(),
+        runtime.join("ages-to-say").display(),
+    );
+    executable_file::write_executable(runtime.join("bin/koema-loja"), script);
+}
+
+fn install_flatpak(runtime: &std::path::Path, id: &str, name: &str) {
+    let file = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=true\nX-Flatpak={id}\n");
+    std::fs::write(runtime.join(format!("data/applications/{id}.desktop")), file).unwrap();
+}
+
+/// The ages of the catalogue as it is now, with what Flathub says of the two Flatpaks.
+fn write_ages(runtime: &std::path::Path) {
+    let aged = |id: &str, level: &str| Aged { id: id.into(), levels: vec![("violence-realistic".into(), level.into())] };
+    let stamp = loja_index::stamp_of(&runtime.join("catalogo"), None);
+    let flathub = vec![aged("org.example.Livre", "none"), aged("org.example.Jogo", "intense")];
+    std::fs::write(runtime.join("ages-to-say"), Ages { stamp, system: Vec::new(), flathub }.text()).unwrap();
+}
+
+fn until_on_bar(menu: &mut Session, what: &str, wanted: [bool; 2]) {
+    let Session { shell, koema_comp, seen, .. } = menu;
+    koema_comp.run_until(shell, what, |_, _| {
+        let bar = seen.screen().window(BAR);
+        let has = |name: &str| bar.nodes().iter().any(|node| node.name == name);
+        ([has("Desenho Livre"), has("Jogo Sangrento")] == wanted).then_some(())
+    });
+}
+
+/// Limits the account to 10 years; the apps with no rating are shown.
+fn limit_with_unrated_shown(menu: &Session) {
+    let uid = rustix::process::getuid().as_raw();
+    menu._accounts.enable_parental(uid);
+    let filter = (false, vec![koema_shell::accounts::parental::SHOW_UNRATED.to_owned()]);
+    menu._accounts.set_parental_elsewhere(uid, "AppFilter", filter.to_variant());
+    menu._accounts.set_parental_elsewhere(uid, "OarsFilter", oars(Some(10)));
+}
+
+#[test]
+fn an_account_with_an_age_that_may_install_has_the_ages_before_the_menu_opens() {
+    let mut menu = start_rated("loja-idade-sem-menu", false, true);
+    let uid = rustix::process::getuid().as_raw();
+    menu._accounts.enable_parental(uid);
+    until_bar(&mut menu, "Calculadora pinned", true);
+    menu._accounts.set_parental_elsewhere(uid, "OarsFilter", oars(Some(10)));
+    until_bar(&mut menu, "Calculadora gone with the Menu never opened", false);
+    assert_eq!(asked("loja-idade-sem-menu")[0], "--idades");
+}
+
+#[test]
+fn a_flatpak_waits_for_its_age_also_with_the_menu_opened_meanwhile() {
+    let mut menu = start_flatpaks("loja-espera");
+    until_on_bar(&mut menu, "both pinned, with no limit", [true, true]);
+    limit_with_unrated_shown(&menu);
+    until_on_bar(&mut menu, "none while the ages are not known", [false, false]);
+    let Session { shell, koema_comp, .. } = &mut menu;
+    koema_comp.run_until(shell, "asked by the session", |_, _| (!asked("loja-espera").is_empty()).then_some(()));
+    // the Menu asks for its index, which says no age
+    menu.open();
+    pause(&mut menu, 700);
+    std::fs::write(folder("loja-espera").join("let-it-write"), "").unwrap();
+    until_on_bar(&mut menu, "the free one alone", [true, false]);
+    pause(&mut menu, 700);
+    until_on_bar(&mut menu, "still the free one alone", [true, false]);
+    assert_eq!(asked("loja-espera"), ["--idades", "--escrever-indice"]);
+}
+
+#[test]
+fn an_answer_cut_short_lets_nothing_through_and_is_asked_for_again() {
+    let mut menu = start_flatpaks("loja-cortada");
+    until_on_bar(&mut menu, "both pinned, with no limit", [true, true]);
+    // the game is in the line that is missing
+    let runtime = folder("loja-cortada");
+    let whole = std::fs::read_to_string(runtime.join("ages-to-say")).unwrap();
+    std::fs::write(runtime.join("ages-to-say"), &whole[..whole.find("f\torg.example.Jogo").unwrap()]).unwrap();
+    std::fs::write(runtime.join("let-it-write"), "").unwrap();
+    limit_with_unrated_shown(&menu);
+    let Session { shell, koema_comp, .. } = &mut menu;
+    koema_comp.run_until(shell, "asked again", |_, _| (asked("loja-cortada").len() > 1).then_some(()));
+    until_on_bar(&mut menu, "none with no ages", [false, false]);
+    std::fs::write(runtime.join("ages-to-say"), &whole).unwrap();
+    until_on_bar(&mut menu, "the free one alone, once the answer is whole", [true, false]);
+}
+
+#[test]
+fn with_no_catalogue_the_flatpaks_follow_the_switch_of_the_unrated() {
+    let mut menu = start_flatpaks("loja-nada-a-indexar");
+    std::fs::remove_dir_all(folder("loja-nada-a-indexar").join("catalogo")).unwrap();
+    limit_with_unrated_shown(&menu);
+    pause(&mut menu, 1500);
+    until_on_bar(&mut menu, "both, as apps with no rating", [true, true]);
+    assert!(asked("loja-nada-a-indexar").is_empty());
+}
+
+#[test]
+fn an_app_installed_with_a_new_catalogue_waits_for_its_age_with_the_menu_never_opened() {
+    let mut menu = Session::start_with("loja-instala", (1280, 720), "Maria", "", "bar = []\n", |runtime| {
+        prepare(runtime, &[], true, false);
+        a_loja_that_waits(runtime);
+        std::fs::write(runtime.join("let-it-write"), "").unwrap();
+        pin(runtime, &["org.example.Livre.desktop", "org.example.Jogo.desktop"]);
+    });
+    limit_with_unrated_shown(&menu);
+    pause(&mut menu, 1000);
+    let runtime = folder("loja-instala");
+    assert_eq!(asked("loja-instala"), ["--idades"]);
+    std::fs::remove_file(runtime.join("let-it-write")).unwrap();
+    // Flathub's catalogue comes, and an app from it
+    renew_the_catalogue(&runtime);
+    install_flatpak(&runtime, "org.example.Jogo", "Jogo Sangrento");
+    install_flatpak(&runtime, "org.example.Livre", "Desenho Livre");
+    let Session { shell, koema_comp, seen, .. } = &mut menu;
+    let shown = |seen: &Seen| seen.screen().window(BAR).nodes().iter().any(|node| node.name == "Jogo Sangrento");
+    koema_comp.run_until(shell, "the Loja asked", |_, _| {
+        assert!(!shown(seen), "shown before its age was known");
+        (asked("loja-instala").len() > 1).then_some(())
+    });
+    // the ages known are of the catalogue before: the app waits for the new ones
+    let until = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < until {
+        koema_comp.idle(shell);
+        assert!(!shown(seen), "shown while the new ages were being read");
+    }
+    std::fs::write(runtime.join("let-it-write"), "").unwrap();
+    until_on_bar(&mut menu, "the free one alone", [true, false]);
+}
+
+/// The catalogue as if it had just come, and what the Loja says of it.
+fn renew_the_catalogue(runtime: &std::path::Path) {
+    let newer = std::time::SystemTime::now() + Duration::from_secs(60);
+    std::fs::File::open(runtime.join("catalogo/xml/a.xml.gz")).unwrap().set_modified(newer).unwrap();
+    write_ages(runtime);
+}
+
+#[test]
+fn a_game_of_the_system_waits_for_the_ages_and_the_other_programs_do_not() {
+    let mut menu = Session::start_with("loja-jogo-do-arch", (1280, 720), "Maria", "", "bar = []\n", |runtime| {
+        prepare(runtime, &[], false, false);
+        write_ages(runtime);
+        a_loja_that_waits(runtime);
+        let game = "[Desktop Entry]\nType=Application\nName=Jogo do Sistema\nExec=true\nCategories=Qt;Game;ActionGame;\n";
+        std::fs::write(runtime.join("data/applications/jogo.desktop"), game).unwrap();
+        pin(runtime, &["org.koemaos.Calculadora.desktop", "jogo.desktop"]);
+    });
+    let both = |menu: &Session| [on_bar(menu, "Calculadora"), on_bar(menu, "Jogo do Sistema")];
+    until_bar(&mut menu, "Calculadora pinned", true);
+    assert_eq!(both(&menu), [true, true]);
+    limit_with_unrated_shown(&menu);
+    let Session { shell, koema_comp, .. } = &mut menu;
+    koema_comp.run_until(shell, "the Loja asked", |_, _| (!asked("loja-jogo-do-arch").is_empty()).then_some(()));
+    pause(&mut menu, 700);
+    assert_eq!(both(&menu), [true, false], "while the ages are read");
+    // nothing is said of it: a program with no age stays, as ever
+    std::fs::write(folder("loja-jogo-do-arch").join("let-it-write"), "").unwrap();
+    pause(&mut menu, 1500);
+    assert_eq!(both(&menu), [true, true], "with the ages");
+}
+
+#[test]
+fn a_game_of_the_system_with_no_rating_follows_the_switch_and_the_other_programs_stay() {
+    const SIZE: (i32, i32) = (1280, 720);
+    let name = "loja-jogo-sem-idade";
+    let mut menu = Session::start_with(name, SIZE, "Maria", "", "bar = []\n", |runtime| {
+        prepare(runtime, &[], false, false);
+        write_ages(runtime);
+        let script = runtime.join("jogo.sh");
+        executable_file::write_executable(&script, format!("#!/bin/sh\ntouch \"{}\"\n", runtime.join("opened-Jogo").display()));
+        let game = format!("[Desktop Entry]\nType=Application\nName=Jogo do Sistema\nExec=\"{}\"\nCategories=Game;\n", script.display());
+        std::fs::write(runtime.join("data/applications/jogo.desktop"), game).unwrap();
+        pin(runtime, &["jogo.desktop", "org.koemaos.Calculadora.desktop"]);
+    });
+    let both = |menu: &Session| [on_bar(menu, "Jogo do Sistema"), on_bar(menu, "Calculadora")];
+    until_bar(&mut menu, "Calculadora pinned", true);
+    assert_eq!(both(&menu), [true, true], "with no limit");
+    let uid = rustix::process::getuid().as_raw();
+    menu._accounts.enable_parental(uid);
+    menu._accounts.set_parental_elsewhere(uid, "OarsFilter", oars(Some(10)));
+    let Session { shell, koema_comp, .. } = &mut menu;
+    koema_comp.run_until(shell, "the Loja asked", |_, _| (!asked(name).is_empty()).then_some(()));
+    // the whole answer is read, and says nothing of either
+    pause(&mut menu, 2000);
+    assert_eq!(both(&menu), [false, true], "the switch is off");
+    // the first pinned place, right of the centre of the bar
+    let icon = (f64::from(SIZE.0) / 2.0 + ICON, f64::from(SIZE.1 - 24));
+    let Session { shell, koema_comp, .. } = &mut menu;
+    let until = Instant::now() + Duration::from_secs(2);
+    koema_comp.click_until(shell, icon, "some clicks", |_| Instant::now() > until);
+    assert!(!folder(name).join("opened-Jogo").exists(), "the game was opened");
+    let filter = (false, vec![koema_shell::accounts::parental::SHOW_UNRATED.to_owned()]);
+    menu._accounts.set_parental_elsewhere(uid, "AppFilter", filter.to_variant());
+    pause(&mut menu, 2000);
+    assert_eq!(both(&menu), [true, true], "the switch is on");
+}
+
+#[test]
+fn a_click_where_an_app_waits_for_its_age_opens_nothing() {
+    const SIZE: (i32, i32) = (1280, 720);
+    let mut menu = Session::start_with("loja-clique", SIZE, "Maria", "", "bar = []\n", |runtime| {
+        prepare(runtime, &[], true, false);
+        a_loja_that_waits(runtime);
+        renew_the_catalogue(runtime);
+        let script = runtime.join("jogo.sh");
+        executable_file::write_executable(&script, format!("#!/bin/sh\ntouch \"{}\"\n", runtime.join("opened-Jogo").display()));
+        let game = format!("[Desktop Entry]\nType=Application\nName=Jogo Sangrento\nExec=\"{}\"\nX-Flatpak=org.example.Jogo\n", script.display());
+        std::fs::write(runtime.join("data/applications/org.example.Jogo.desktop"), game).unwrap();
+        pin(runtime, &["org.example.Jogo.desktop"]);
+    });
+    let opened = folder("loja-clique").join("opened-Jogo");
+    until_on_bar(&mut menu, "pinned, with no limit", [false, true]);
+    // the pinned app, alone right of the centre of the bar
+    let icon = (f64::from(SIZE.0) / 2.0 + ICON, f64::from(SIZE.1 - 24));
+    let Session { shell, koema_comp, .. } = &mut menu;
+    koema_comp.click_until(shell, icon, "opened, with no limit", |_| opened.exists());
+    std::fs::remove_file(&opened).unwrap();
+    limit_with_unrated_shown(&menu);
+    let Session { shell, koema_comp, .. } = &mut menu;
+    koema_comp.run_until(shell, "the Loja asked", |_, _| (!asked("loja-clique").is_empty()).then_some(()));
+    let clicks = std::cell::Cell::new(0);
+    let until = Instant::now() + Duration::from_secs(4);
+    koema_comp.click_until(shell, icon, "some clicks", |_| {
+        clicks.set(clicks.get() + 1);
+        Instant::now() > until || opened.exists()
+    });
+    assert!(clicks.get() > 1);
+    assert!(!opened.exists(), "an app whose age was not known yet was opened");
+}
+
+#[test]
+fn the_menu_answers_while_the_loja_the_session_and_it_asked_hangs() {
+    let mut menu = start_flatpaks("loja-trava");
+    limit_with_unrated_shown(&menu);
+    let Session { shell, koema_comp, .. } = &mut menu;
+    koema_comp.run_until(shell, "asked by the session", |_, _| (!asked("loja-trava").is_empty()).then_some(()));
+    menu.open();
+    let Session { shell, koema_comp, .. } = &mut menu;
+    koema_comp.run_until(shell, "asked by the Menu", |_, _| (asked("loja-trava").len() > 1).then_some(()));
+    menu.koema_comp.type_text("zzzz");
+    until(&mut menu, "the Menu answers", |m| m.nodes().iter().any(|node| node.name == "Nenhum aplicativo encontrado").then_some(()));
+    // it hangs for a minute, and would let go of a Menu that waited for it
+    assert_eq!(asked("loja-trava"), ["--idades", "--escrever-indice"], "both still hang");
+}
+
+#[test]
+fn a_loja_that_hangs_is_ended_and_asked_again() {
+    let mut menu = Session::start_with("loja-demora", (1280, 720), "Maria", "", "bar = []\n", |runtime| {
+        prepare(runtime, &[], false, false);
+        std::fs::write(runtime.join("loja-limite"), "2").unwrap();
+        install_flatpak(runtime, "org.example.Livre", "Desenho Livre");
+        install_flatpak(runtime, "org.example.Jogo", "Jogo Sangrento");
+        pin(runtime, &["org.example.Livre.desktop", "org.example.Jogo.desktop"]);
+        write_ages(runtime);
+        a_loja_that_waits(runtime);
+    });
+    limit_with_unrated_shown(&menu);
+    let start = Instant::now();
+    let Session { shell, koema_comp, .. } = &mut menu;
+    koema_comp.run_until(shell, "asked again", |_, _| (asked("loja-demora").len() > 1).then_some(()));
+    // the one that hung would have ended by itself only after a minute
+    assert!(start.elapsed() < Duration::from_secs(45), "{:?}", start.elapsed());
+    until_on_bar(&mut menu, "none while there are no ages", [false, false]);
+    std::fs::write(folder("loja-demora").join("let-it-write"), "").unwrap();
+    until_on_bar(&mut menu, "the free one alone", [true, false]);
+}
+
+/// An index of the account's own making, right in its first line, with `ages` for what it says of the
+/// Flatpaks: the game stays out of the bar, and a click where it would be opens nothing.
+fn the_game_stays_hidden_with_a_forged_index(name: &str, ages: &str) {
+    const SIZE: (i32, i32) = (1280, 720);
+    let mut menu = Session::start_with(name, SIZE, "Maria", "", "bar = []\n", |runtime| {
+        prepare(runtime, &[], false, false);
+        a_loja_that_waits(runtime);
+        std::fs::write(runtime.join("let-it-write"), "").unwrap();
+        write_ages(runtime);
+        let stamp = loja_index::stamp_of(&runtime.join("catalogo"), None);
+        std::fs::write(runtime.join("loja-indice.tsv"), format!("koema-loja-indice\t1\t\t{stamp}\n{ages}")).unwrap();
+        let script = runtime.join("jogo.sh");
+        executable_file::write_executable(&script, format!("#!/bin/sh\ntouch \"{}\"\n", runtime.join("opened-Jogo").display()));
+        let game = format!("[Desktop Entry]\nType=Application\nName=Jogo Sangrento\nExec=\"{}\"\nX-Flatpak=org.example.Jogo\n", script.display());
+        std::fs::write(runtime.join("data/applications/org.example.Jogo.desktop"), game).unwrap();
+        install_flatpak(runtime, "org.example.Livre", "Desenho Livre");
+        pin(runtime, &["org.example.Jogo.desktop", "org.example.Livre.desktop"]);
+    });
+    until_on_bar(&mut menu, "both pinned, with no limit", [true, true]);
+    limit_with_unrated_shown(&menu);
+    until_on_bar(&mut menu, "the free one alone", [true, false]);
+    let icon = (f64::from(SIZE.0) / 2.0 + ICON, f64::from(SIZE.1 - 24));
+    let Session { shell, koema_comp, .. } = &mut menu;
+    let until = Instant::now() + Duration::from_secs(2);
+    koema_comp.click_until(shell, icon, "some clicks", |_| Instant::now() > until);
+    assert!(!folder(name).join("opened-Jogo").exists(), "the game was opened");
+}
+
+#[test]
+fn an_index_that_says_a_game_is_for_every_age_does_not_let_it_through() {
+    the_game_stays_hidden_with_a_forged_index("loja-forjado", "org.example.Jogo\t+violence-realistic=none\norg.example.Livre\t+violence-realistic=none\n");
+}
+
+#[test]
+fn an_index_that_says_nothing_of_a_game_does_not_let_it_through() {
+    the_game_stays_hidden_with_a_forged_index("loja-forjado-vazio", "");
+}
+
+#[test]
+fn with_no_answer_a_program_the_old_index_has_above_the_age_is_hidden() {
+    let mut menu = Session::start_with("loja-sem-resposta", (1280, 720), "Maria", "", "bar = []\n", |runtime| {
+        // the index is there from another day, and the Loja says half an answer
+        prepare(runtime, &adult_calculator(), true, false);
+        let whole = std::fs::read_to_string(runtime.join("ages-to-say")).unwrap();
+        std::fs::write(runtime.join("ages-to-say"), &whole[..whole.len() / 2]).unwrap();
+        pin(runtime, &["org.koemaos.Calculadora.desktop"]);
+    });
+    until_bar(&mut menu, "Calculadora pinned", true);
+    limit_with_unrated_shown(&menu);
+    until_bar(&mut menu, "Calculadora gone", false);
+    let Session { shell, koema_comp, .. } = &mut menu;
+    koema_comp.run_until(shell, "asked again", |_, _| (asked("loja-sem-resposta").len() > 1).then_some(()));
+    pause(&mut menu, 700);
+    assert!(!on_bar(&menu, "Calculadora"), "shown after an answer that was not whole");
+}
+
+#[test]
+fn while_the_ages_are_not_known_an_index_lets_no_game_through() {
+    let mut menu = Session::start_with("loja-indice-permite", (1280, 720), "Maria", "", "bar = []\n", |runtime| {
+        // the account's own index says the game is for every age
+        let mut game = record("jogo", "Jogo do Sistema", "Um jogo");
+        game.rating = Some(vec![("violence-realistic".into(), "none".into())]);
+        prepare(runtime, &[game], true, false);
+        write_ages(runtime);
+        a_loja_that_waits(runtime);
+        let game = "[Desktop Entry]\nType=Application\nName=Jogo do Sistema\nExec=true\nCategories=Game;\n";
+        std::fs::write(runtime.join("data/applications/jogo.desktop"), game).unwrap();
+        pin(runtime, &["org.koemaos.Calculadora.desktop", "jogo.desktop"]);
+    });
+    until_bar(&mut menu, "Calculadora pinned", true);
+    assert!(on_bar(&menu, "Jogo do Sistema"));
+    limit_with_unrated_shown(&menu);
+    let Session { shell, koema_comp, .. } = &mut menu;
+    koema_comp.run_until(shell, "the Loja asked", |_, _| (!asked("loja-indice-permite").is_empty()).then_some(()));
+    pause(&mut menu, 1500);
+    assert!(!on_bar(&menu, "Jogo do Sistema") && on_bar(&menu, "Calculadora"));
+}
+
+/// Cuts the last line of what the Loja says of the ages.
+fn cut_the_answer(runtime: &std::path::Path) {
+    let whole = std::fs::read_to_string(runtime.join("ages-to-say")).unwrap();
+    std::fs::write(runtime.join("ages-to-say"), &whole[..whole.rfind("fim").unwrap()]).unwrap();
+}
+
+#[test]
+fn with_no_whole_answer_flatpaks_and_games_are_hidden_and_other_programs_of_the_system_are_not() {
+    let names = ["Desenho Livre", "Jogo do Sistema", "Calculadora"];
+    let mut menu = Session::start_with("loja-linhas", (1280, 720), "Maria", "", "bar = []\n", |runtime| {
+        prepare(runtime, &[], false, false);
+        write_ages(runtime);
+        cut_the_answer(runtime);
+        install_flatpak(runtime, "org.example.Livre", names[0]);
+        let game = format!("[Desktop Entry]\nType=Application\nName={}\nExec=true\nCategories=Game;\n", names[1]);
+        std::fs::write(runtime.join("data/applications/jogo.desktop"), game).unwrap();
+        pin(runtime, &["org.example.Livre.desktop", "jogo.desktop", "org.koemaos.Calculadora.desktop"]);
+    });
+    let shown = |menu: &Session| names.map(|name| on_bar(menu, name));
+    until_bar(&mut menu, "Calculadora pinned", true);
+    assert_eq!(shown(&menu), [true; 3], "with no limit");
+    limit_with_unrated_shown(&menu);
+    let Session { shell, koema_comp, .. } = &mut menu;
+    koema_comp.run_until(shell, "asked again", |_, _| (asked("loja-linhas").len() > 1).then_some(()));
+    pause(&mut menu, 1000);
+    assert_eq!(shown(&menu), [false, false, true]);
+}
+
+#[test]
+fn ages_known_in_the_session_stay_when_a_later_answer_is_not_whole() {
+    let mut menu = start_flatpaks("loja-depois");
+    let runtime = folder("loja-depois");
+    std::fs::write(runtime.join("let-it-write"), "").unwrap();
+    limit_with_unrated_shown(&menu);
+    until_on_bar(&mut menu, "the free one alone", [true, false]);
+    let before = asked("loja-depois").iter().filter(|option| *option == "--idades").count();
+    renew_the_catalogue(&runtime);
+    cut_the_answer(&runtime);
+    // an app's file changes: the session looks at the catalogue again
+    install_flatpak(&runtime, "org.example.Novo", "Aplicativo Novo");
+    let again = || asked("loja-depois").iter().filter(|option| *option == "--idades").count() > before + 1;
+    let Session { shell, koema_comp, .. } = &mut menu;
+    koema_comp.run_until(shell, "asked twice more", |_, _| again().then_some(()));
+    pause(&mut menu, 700);
+    until_on_bar(&mut menu, "still the free one alone", [true, false]);
+}
+
+/// Whether a click opens the only pinned program, one of the system of these categories, once an age is set and the
+/// Loja's answer comes cut. With no limit the same click opens it.
+fn opens_with_a_cut_answer(name: &str, categories: &str) -> bool {
+    const SIZE: (i32, i32) = (1280, 720);
+    let mut menu = Session::start_with(name, SIZE, "Maria", "", "bar = []\n", |runtime| {
+        prepare(runtime, &[], false, false);
+        write_ages(runtime);
+        cut_the_answer(runtime);
+        let script = runtime.join("programa.sh");
+        executable_file::write_executable(&script, format!("#!/bin/sh\ntouch \"{}\"\n", runtime.join("opened").display()));
+        let app = format!("[Desktop Entry]\nType=Application\nName=Programa\nExec=\"{}\"\nCategories={categories}\n", script.display());
+        std::fs::write(runtime.join("data/applications/programa.desktop"), app).unwrap();
+        pin(runtime, &["programa.desktop"]);
+    });
+    let opened = folder(name).join("opened");
+    let icon = (f64::from(SIZE.0) / 2.0 + ICON, f64::from(SIZE.1 - 24));
+    let Session { shell, koema_comp, .. } = &mut menu;
+    koema_comp.click_until(shell, icon, "opened, with no limit", |_| opened.exists());
+    std::fs::remove_file(&opened).unwrap();
+    limit_with_unrated_shown(&menu);
+    let Session { shell, koema_comp, .. } = &mut menu;
+    koema_comp.run_until(shell, "asked again", |_, _| (asked(name).len() > 1).then_some(()));
+    let until = Instant::now() + Duration::from_secs(4);
+    koema_comp.click_until(shell, icon, "some clicks", |_| Instant::now() > until || opened.exists());
+    opened.exists()
+}
+
+#[test]
+fn with_no_whole_answer_a_click_opens_no_game_and_opens_another_program_of_the_system() {
+    assert!(!opens_with_a_cut_answer("loja-abre-jogo", "Game;"), "a game");
+    assert!(opens_with_a_cut_answer("loja-abre-outro", "Utility;"), "a program that is no game");
+}
+
+#[test]
+fn what_the_session_knows_stays_when_a_later_answer_is_of_a_catalogue_that_is_partly_broken() {
+    let mut menu = start_rated("loja-parte", false, false);
+    let runtime = folder("loja-parte");
+    until_bar(&mut menu, "Calculadora pinned", true);
+    limit_with_unrated_shown(&menu);
+    until_bar(&mut menu, "Calculadora gone", false);
+    let ages = || asked("loja-parte").iter().filter(|option| *option == "--idades").count();
+    let before = ages();
+    // the file with the Calculadora broke: its age is in no answer now
+    renew_the_catalogue(&runtime);
+    std::fs::write(runtime.join("ages-to-say"), Ages { stamp: 0, system: Vec::new(), flathub: Vec::new() }.text()).unwrap();
+    install_flatpak(&runtime, "org.example.Novo", "Aplicativo Novo");
+    let Session { shell, koema_comp, .. } = &mut menu;
+    koema_comp.run_until(shell, "asked twice more", |_, _| (ages() > before + 1).then_some(()));
+    pause(&mut menu, 700);
+    assert!(!on_bar(&menu, "Calculadora"), "its age was forgotten");
 }

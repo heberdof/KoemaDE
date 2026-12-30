@@ -198,8 +198,8 @@ fn a_button_keeps_the_keyboard_when_the_paired_list_is_made_anew() {
     koema_comp.until(
         &mut painel,
         &seen,
-        "none left, the keyboard on the switch",
-        |page| has_the_keyboard(page, "Bluetooth"),
+        "none left, the keyboard on the line that says so",
+        |page| has_the_keyboard(page, "Nenhum aparelho pareado"),
     );
 }
 
@@ -279,4 +279,41 @@ fn a_greyed_connect_keeps_the_device_when_the_paired_list_is_made_anew() {
         page.find("button", "Conectar Abajur").is_some()
             && (page.nodes().iter()).any(|node| node.focused && node.name.starts_with("Fone, "))
     });
+}
+
+/// «Esquecer» answered with Enter twice: the second does not turn Bluetooth off, with the mouse and
+/// the keyboard that may be on it. The keyboard is on the next device's line, or on the one that
+/// says that none is left.
+#[test]
+fn a_second_enter_after_forgetting_a_device_does_not_turn_bluetooth_off() {
+    for (others, line) in [(true, "Mouse, "), (false, "Nenhum aparelho pareado")] {
+        for at_once in [true, false] {
+            let mut devices = vec![paired("Fone", "audio-headset", false, 1)];
+            if others {
+                devices.push(paired("Mouse", "input-mouse", false, 2));
+            }
+            let name = format!("bluetooth-esquecer-{others}-{at_once}");
+            let (mut koema_comp, mut painel, _, seen, fake) = open_bluetooth(&name, Some("on"), devices);
+            koema_comp.bluetooth(&mut painel, &seen);
+            koema_comp.tab_to(&mut painel, &seen, "button", "Esquecer Fone");
+            koema_comp.type_key(&mut painel, ENTER);
+            koema_comp.until(&mut painel, &seen, "asked", |page| {
+                has_the_keyboard(page, "Cancelar")
+            });
+            koema_comp.tab_to(&mut painel, &seen, "button", "Esquecer");
+            let gone = |page: &seen::Screen| page.find("button", "Conectar Fone").is_none();
+            koema_comp.type_key(&mut painel, ENTER);
+            if !at_once {
+                koema_comp.until(&mut painel, &seen, "forgotten", gone);
+            }
+            for key in [ENTER, SPACE] {
+                koema_comp.type_key(&mut painel, key);
+            }
+            koema_comp.wait(&mut painel, Duration::from_secs(1));
+            assert!(fake.bluez.powered(), "others: {others}, at once: {at_once}");
+            let page = koema_comp.until(&mut painel, &seen, "forgotten", gone);
+            let on = |node: &seen::Node| node.focused && node.name.starts_with(line);
+            assert!(page.nodes().iter().any(on), "{}", page.dump());
+        }
+    }
 }

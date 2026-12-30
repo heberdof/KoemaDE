@@ -69,6 +69,8 @@ pub struct Asking {
     pub prompt: Option<Prompt>,
     /// The last thing PAM or the Koema said: a wrong password, a locked account.
     pub message: Option<String>,
+    /// Which try said `message`: the same words of another try are news.
+    pub said_in: u32,
     /// Whether a try is going on; after a try ended with no question (a locked account) it is
     /// not, and only [`Source::choose`] or [`Source::cancel`] go on.
     pub running: bool,
@@ -87,6 +89,7 @@ struct Current {
     uid: u32,
     prompt: Option<Prompt>,
     message: Option<String>,
+    said_in: u32,
     /// What the helper said in this try.
     said: Vec<String>,
     /// Whether this try asked for the password: if not, a new try would end the same way.
@@ -204,6 +207,7 @@ impl Source {
             uid: current.uid,
             prompt: current.prompt.clone(),
             message: current.message.clone(),
+            said_in: current.said_in,
             running: current.running,
         })
     }
@@ -326,6 +330,7 @@ impl Source {
                 uid,
                 prompt: None,
                 message: None,
+                said_in: 0,
                 said: Vec::new(),
                 asked: false,
                 running: false,
@@ -401,12 +406,14 @@ impl Source {
                     // all the try has said so far: PAM's locked account comes as two lines
                     current.said.push(pam_text(&text));
                     current.message = Some(current.said.join("\n"));
+                    current.said_in = id;
                 }
                 Event::Completed(true) => success = true,
                 Event::Completed(false) => {
                     current.running = false;
                     current.prompt = None;
                     current.message = Some(failure_text(&current.said));
+                    current.said_in = id;
                     // not from inside the try's own signal: dropping it ends the helper
                     if let Some(conversation) = current.conversation.take() {
                         retire(conversation);

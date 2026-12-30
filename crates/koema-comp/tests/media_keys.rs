@@ -5,6 +5,9 @@ mod common;
 
 use koema_protocol::client::koema_shell_v1::{KoemaShellV1, MediaKey};
 use smithay::input::keyboard::Keycode;
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive,
+};
 
 use common::*;
 
@@ -20,31 +23,32 @@ const NEXT: Keycode = Keycode::new(163 + 8);
 const PREVIOUS: Keycode = Keycode::new(165 + 8);
 const STOP: Keycode = Keycode::new(166 + 8);
 
+const KEYS: [(Keycode, MediaKey); 10] = [
+    (VOLUME_UP, MediaKey::VolumeUp),
+    (VOLUME_DOWN, MediaKey::VolumeDown),
+    (MUTE, MediaKey::VolumeMute),
+    (MIC_MUTE, MediaKey::MicrophoneMute),
+    (BRIGHTNESS_UP, MediaKey::BrightnessUp),
+    (BRIGHTNESS_DOWN, MediaKey::BrightnessDown),
+    (PLAY_PAUSE, MediaKey::PlayPause),
+    (NEXT, MediaKey::Next),
+    (PREVIOUS, MediaKey::Previous),
+    (STOP, MediaKey::Stop),
+];
+
 #[test]
 fn each_key_tells_the_shell_what_it_asks_and_no_app_gets_the_key() {
     let mut koema_comp = Headless::new();
     koema_comp.add_output(OUTPUT_SIZE);
     let (mut shell, _) = koema_comp.connect_shell_with_outputs_at(13);
     let mut app = koema_comp.open_app(200, 100);
-    let keys = [
-        (VOLUME_UP, MediaKey::VolumeUp),
-        (VOLUME_DOWN, MediaKey::VolumeDown),
-        (MUTE, MediaKey::VolumeMute),
-        (MIC_MUTE, MediaKey::MicrophoneMute),
-        (BRIGHTNESS_UP, MediaKey::BrightnessUp),
-        (BRIGHTNESS_DOWN, MediaKey::BrightnessDown),
-        (PLAY_PAUSE, MediaKey::PlayPause),
-        (NEXT, MediaKey::Next),
-        (PREVIOUS, MediaKey::Previous),
-        (STOP, MediaKey::Stop),
-    ];
-    for (key, _) in keys {
+    for (key, _) in KEYS {
         koema_comp.chord(&[key]);
     }
     koema_comp.roundtrip(&mut shell);
     assert_eq!(
         shell.events.media_keys,
-        keys.map(|(_, told)| told),
+        KEYS.map(|(_, told)| told),
         "each key, once, in order"
     );
     koema_comp.sync(&mut [&mut app]);
@@ -52,6 +56,23 @@ fn each_key_tells_the_shell_what_it_asks_and_no_app_gets_the_key() {
         app.client.events.keys.is_empty(),
         "the focused app never got them"
     );
+}
+
+/// With the window that asks a password up every one of them still works, and none is typed in it.
+#[test]
+fn each_key_works_with_the_password_window_up_and_is_not_typed_in_it() {
+    let mut koema_comp = Headless::new();
+    let (mut shell, _) = koema_comp.connect_shell_with_outputs_at(13);
+    let _prompt = open_panel(&mut koema_comp, &mut shell, Layer::Overlay, Exclusive);
+    for (key, told) in KEYS {
+        shell.events.media_keys.clear();
+        koema_comp.chord(&[key]);
+        koema_comp.roundtrip(&mut shell);
+        assert_eq!(shell.events.media_keys, [told]);
+    }
+    koema_comp.type_key(KEY_A);
+    koema_comp.roundtrip(&mut shell);
+    assert_eq!(shell.events.keys, [KEY_A], "the letter alone");
 }
 
 #[test]

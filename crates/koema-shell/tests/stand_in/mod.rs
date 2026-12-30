@@ -2,6 +2,10 @@
 //! answers what the test says, and keeps every request it got, whole. Nothing here talks to the
 //! internet; the Widget is pointed at it with `Net::to`.
 
+#[path = "../gio_ready/mod.rs"]
+#[allow(clippy::duplicate_mod)] // two servers in one test program
+mod gio_ready;
+
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
@@ -63,6 +67,7 @@ pub struct Server {
 
 impl Server {
     pub fn start(handler: impl Fn(&Seen, usize) -> Reply + Send + Sync + 'static) -> Self {
+        gio_ready::set_gio_up();
         let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
         let port = listener.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Vec::new()));

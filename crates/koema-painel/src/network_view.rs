@@ -14,10 +14,12 @@
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
+    time::{Duration, Instant},
 };
 
 use gettextrs::gettext;
 use gtk4::{self as gtk, gio, glib, pango, prelude::*};
+use koema_shell::in_view::keep_in_view;
 use koema_shell::network::{
     self, NetworkShown, SavedShown, Security, Shown,
     dbus::Source,
@@ -26,8 +28,27 @@ use koema_shell::network::{
 
 use crate::{
     layout::{self, Group, Line},
-    service::{self, ServiceLine},
+    service::{self, ServiceLine, hold, holding},
 };
+
+/// How a form was sent.
+#[derive(Clone, Copy)]
+enum Sent {
+    Enter,
+    Click,
+}
+
+/// Without a key for this long, a person has stopped typing.
+const STOPPED: Duration = Duration::from_secs(2);
+
+/// What is typed after the form it was for went.
+#[derive(Clone, Copy)]
+struct CutShort {
+    /// The last key, or when the form went.
+    last: Instant,
+    /// Whether that was typing; otherwise a key that moved the keyboard, let through.
+    typing: bool,
+}
 
 /// A network in the list: its name's bytes and whether it has a password, and its button.
 type Listed = Vec<((Vec<u8>, bool), gtk::Button)>;
@@ -39,8 +60,15 @@ struct View {
     switch: gtk::Switch,
     /// Set while the switch is given what NetworkManager says, which its handler must not send.
     updating: Cell<bool>,
+    /// A form went, or was sent, with the keyboard in it, which the Wi-Fi's line has since: what is typed on
+    /// is the rest of it, a password or what comes before one.
+    cut_short: Cell<Option<CutShort>>,
     why: gtk::Label,
     error: gtk::Label,
+    /// Why the form of a network closed by itself: it is out of range, until it is back or the person goes on to
+    /// something else here.
+    left: gtk::Label,
+    left_network: RefCell<Option<Vec<u8>>>,
     /// The networks in range, a section while the Wi-Fi is on, and its card.
     in_range: (gtk::Box, Group),
     nothing: Line,
@@ -130,8 +158,11 @@ pub fn attach(column: &gtk::Box, system_bus: Option<&gio::DBusConnection>) {
             wifi: ServiceLine::new("network-wireless-symbolic", &gettext("Wi-Fi"), ""),
             switch: gtk::Switch::builder().valign(gtk::Align::Center).build(),
             updating: Cell::new(false),
+            cut_short: Cell::new(None),
             why: wrapped(),
             error: wrapped(),
+            left: wrapped(),
+            left_network: RefCell::default(),
             in_range: layout::section(&gettext("Redes ao alcance")),
             nothing: service::item(None, &gettext("Nenhuma rede ao alcance"), ""),
             list: gtk::Box::new(gtk::Orientation::Vertical, 0),
@@ -214,6 +245,17 @@ impl View {
         self.wifi.switch(&self.switch);
         self.wifi.line.text.append(&self.why);
         self.wifi.line.text.append(&self.error);
+        self.wifi.line.text.append(&self.left);
+        // told once, not to who comes back to the page later
+        self.wifi.root().connect_unmap(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| view.say_left(None)
+        ));
+        // where the keyboard goes when the network it was on does
+        holding(self.wifi.root());
+        self.swallow_what_was_cut_short(column);
+        (self.wifi.root()).update_property(&[gtk::accessible::Property::Label(&name)]);
         group.append(self.wifi.root());
         column.append(&section);
 
@@ -257,7 +299,118 @@ impl View {
         column.append(&self.cable_details.section);
     }
 
+    /// What is typed on after its form went goes nowhere, as a letter on the page would start a search, which
+    /// shows it: for as long as the keyboard stays on the Wi-Fi's line. The keys that go on in a form (Tab, the
+    /// arrows) leave the line only once the person has stopped typing, and what is typed right after them
+    /// still goes nowhere. Off the line a click anywhere, Esc and any key with Ctrl or Alt end it.
+    fn swallow_what_was_cut_short(self: &Rc<Self>, page: &gtk::Box) {
+        let keys = gtk::EventControllerKey::new();
+        // before what has the keyboard by then
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.connect_key_pressed(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |keys, key, _, held| {
+                use gtk::gdk::{Key, KeyEvent, ModifierType};
+                let Some(CutShort { last, typing }) = view.cut_short.get() else {
+                    return glib::Propagation::Proceed;
+                };
+                let stopped = last.elapsed() >= STOPPED;
+                if stopped && !(typing && view.wifi.root().is_focus()) {
+                    view.cut_short.set(None);
+                    return glib::Propagation::Proceed;
+                }
+                let modifier = (keys.current_event())
+                    .and_then(|event| event.downcast::<KeyEvent>().ok())
+                    .is_some_and(|key| key.is_modifier());
+                if modifier
+                    || key == Key::Escape
+                    || held.intersects(ModifierType::CONTROL_MASK | ModifierType::ALT_MASK)
+                {
+                    // Esc, Ctrl+F or any other of them, away from the line: what comes next was asked for
+                    if !modifier && !view.wifi.root().is_focus() {
+                        view.cut_short.set(None);
+                    }
+                    return glib::Propagation::Proceed;
+                }
+                let last = Instant::now();
+                match key {
+                    Key::Tab | Key::ISO_Left_Tab | Key::Up | Key::Down if typing && !stopped => {
+                        glib::Propagation::Stop
+                    }
+                    Key::Tab | Key::ISO_Left_Tab | Key::Up | Key::Down => {
+                        view.cut_short.set(Some(CutShort { last, typing: false }));
+                        glib::Propagation::Proceed
+                    }
+                    // on what the person moved to
+                    Key::space | Key::Return | Key::KP_Enter if !typing => {
+                        view.cut_short.set(None);
+                        glib::Propagation::Proceed
+                    }
+                    _ => {
+                        view.cut_short.set(Some(CutShort { last, typing: true }));
+                        glib::Propagation::Stop
+                    }
+                }
+            }
+        ));
+        let clicks = gtk::GestureClick::new();
+        clicks.set_button(0);
+        clicks.set_propagation_phase(gtk::PropagationPhase::Capture);
+        clicks.connect_pressed(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, _, _, _| {
+                if !view.wifi.root().is_focus() {
+                    view.cut_short.set(None);
+                }
+            }
+        ));
+        // on the window, as those keys may lead out of the page
+        page.connect_root_notify(move |page| {
+            if let Some(window) = page.root()
+                && keys.widget().is_none()
+            {
+                window.add_controller(keys.clone());
+                window.add_controller(clicks.clone());
+            }
+        });
+        let focus = gtk::EventControllerFocus::new();
+        focus.connect_leave(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| {
+                // by something else than a key let through; and the window may have lost the keyboard, not the line
+                if !view.wifi.root().is_focus() && view.cut_short.get().is_some_and(|cut| cut.typing) {
+                    view.cut_short.set(None);
+                }
+            }
+        ));
+        self.wifi.root().add_controller(focus);
+    }
+
+    /// A form was sent and went: after an Enter in a field more may be on its way, after a click on Conectar
+    /// nothing is.
+    fn rest_after_sending(&self, by: Sent) {
+        match by {
+            Sent::Enter => self.rest_from_a_form(),
+            Sent::Click => hold(self.wifi.root()),
+        }
+    }
+
+    /// The form the keyboard was in went: the Wi-Fi's line has it, and what is typed on goes nowhere.
+    fn rest_from_a_form(&self) {
+        hold(self.wifi.root());
+        self.cut_short.set(Some(CutShort { last: Instant::now(), typing: true }));
+    }
+
     fn show(self: &Rc<Self>, shown: &Shown) {
+        let forms = [&self.password.root, &self.hidden.root, &self.company.root];
+        // asked of the window: a form has no focus child while the window is without the keyboard
+        let focus = self.wifi.root().root().and_then(|window| window.focus());
+        let typing = focus.is_some_and(|focus| forms.iter().any(|form| focus.is_ancestor(*form)));
         self.updating.set(true);
         self.switch.set_active(shown.on);
         self.updating.set(false);
@@ -276,20 +429,24 @@ impl View {
         self.nothing
             .root
             .set_visible(shown.on && shown.networks.is_empty());
-
+        let gone = |ssid: &[u8]| shown.on && !shown.networks.iter().any(|network| network.ssid == ssid);
+        if (self.left_network.borrow().as_ref()).is_some_and(|ssid| !gone(ssid)) {
+            self.say_left(None);
+        }
+        let mut left = None;
         // the field closes when its network leaves, stops being new, or cannot be joined
         let asked = self.password.asked.borrow().clone();
         if let Some((ssid, _)) = asked
             && !(shown.networks.iter()).any(|network| network.ssid == ssid && network.asks_password)
         {
-            self.password.close();
+            left = self.password.close();
         }
         // so does the company's form
         let asked = self.company.asked.borrow().clone();
         if let Some(ssid) = asked
             && !(shown.networks.iter()).any(|network| network.ssid == ssid && network.enterprise)
         {
-            self.company.close();
+            left = self.company.close();
         }
         self.show_networks(&shown.networks);
 
@@ -302,6 +459,13 @@ impl View {
         if !shown.hidden {
             self.hidden.close();
         }
+        // the form the keyboard was in went
+        if typing && !forms.iter().any(|form| form.get_visible()) {
+            self.rest_from_a_form();
+        }
+        if let Some(ssid) = left.filter(|ssid| gone(ssid)) {
+            self.say_left(Some(ssid));
+        }
         self.details.show(shown.details.as_ref());
         self.show_saved(&shown.saved);
 
@@ -313,8 +477,26 @@ impl View {
         self.cable_details.show(shown.cable.details.as_ref());
     }
 
-    /// The saved connections, to forget: made anew only when the connections change.
+    /// Says on the Wi-Fi's line, and once to the screen reader, that the network went; or takes it away.
+    fn say_left(&self, ssid: Option<Vec<u8>>) {
+        let text = ssid.as_ref().map(|ssid| {
+            // TRANSLATORS: why the form that asked a Wi-Fi network's password closed, {network} its name
+            gettext("A rede {network} saiu do alcance.").replace("{network}", &network::name(ssid))
+        });
+        note(&self.left, text.as_deref());
+        if let Some(text) = text {
+            koema_shell::accessibility::announce(&self.left, &text);
+        }
+        self.left_network.replace(ssid);
+    }
+
+    /// The saved connections, to forget: made anew only when the connections change, and then the
+    /// keyboard stays with its connection.
     fn show_saved(self: &Rc<Self>, saved: &[SavedShown]) {
+        // asked before the section may be hidden, which takes the keyboard away
+        let held = (self.saved_rows.borrow().iter())
+            .find(|row| row.button.is_focus())
+            .map(|row| row.path.clone());
         self.saved.0.set_visible(!saved.is_empty());
         // the question goes when its connection does
         let asked = self.forget.asked.borrow().clone();
@@ -367,6 +549,12 @@ impl View {
                 .set_tooltip_text((!saved.why.is_empty()).then_some(saved.why.as_str()));
             row.button.set_sensitive(saved.forgettable);
         }
+        if let Some(path) = held.filter(|_| !same) {
+            let row = rows.iter().find(|row| row.path == path);
+            if !row.is_some_and(|row| row.button.grab_focus()) {
+                hold(self.wifi.root());
+            }
+        }
     }
 
     /// A click on Esquecer: the question first, with the keyboard on its safe answer.
@@ -404,6 +592,8 @@ impl View {
 
     /// A click on the hidden network's button: the form, with the keyboard on the name.
     fn open_hidden(&self) {
+        self.cut_short.set(None);
+        self.say_left(None);
         self.password.close();
         self.forget.close();
         self.company.close();
@@ -411,11 +601,12 @@ impl View {
     }
 
     /// Conectar, and Enter: the name and the password go to the source, and the form goes.
-    fn join_hidden(&self) {
+    fn join_hidden(&self, by: Sent) {
         let (name, password) = (self.hidden.name.text(), self.hidden.password.text());
         let security = self.hidden.kind();
         if network::hidden_acceptable(&name, security, &password) {
             self.hidden.close();
+            self.rest_after_sending(by);
             self.source.join_hidden(&name, security, &password);
         }
     }
@@ -427,40 +618,59 @@ impl View {
         }
     }
 
-    /// The list of networks: made anew only when the networks or their order change, so that a
-    /// button keeps the keyboard through a change of signal.
+    /// The list of networks. A button stays its network's wherever the signal takes that in the
+    /// list, and so the keyboard stays on it; when the network with the keyboard goes, the Wi-Fi's
+    /// line has it, as the next button would act on another one.
     fn show_networks(self: &Rc<Self>, networks: &[NetworkShown]) {
+        keep_in_view(&self.list);
         let mut listed = self.listed.borrow_mut();
-        let same = listed.len() == networks.len()
-            && (listed.iter().zip(networks))
-                .all(|((key, _), network)| key.0 == network.ssid && key.1 == network.secured);
-        if !same {
-            while let Some(child) = self.list.first_child() {
-                self.list.remove(&child);
+        let is =
+            |key: &(Vec<u8>, bool), network: &NetworkShown| key.0 == network.ssid && key.1 == network.secured;
+        listed.retain(|(key, button)| {
+            let stays = networks.iter().any(|network| is(key, network));
+            if !stays {
+                if button.is_focus() {
+                    hold(self.wifi.root());
+                }
+                self.list.remove(button);
             }
-            *listed = (networks.iter())
-                .map(|network| {
-                    let button = item();
-                    let key = (network.ssid.clone(), network.secured);
-                    let clicked = key.clone();
-                    button.connect_clicked(glib::clone!(
-                        #[weak(rename_to = view)]
-                        self,
-                        move |_| view.clicked(&clicked.0, clicked.1)
-                    ));
-                    self.list.append(&button);
-                    (key, button)
-                })
-                .collect();
+            stays
+        });
+        let mut last = None;
+        let mut next = Listed::with_capacity(networks.len());
+        for network in networks {
+            let (key, button) = match listed.iter().position(|(key, _)| is(key, network)) {
+                Some(at) => listed.swap_remove(at),
+                None => ((network.ssid.clone(), network.secured), self.item(network)),
+            };
+            if button.prev_sibling() != last {
+                self.list.reorder_child_after(&button, last.as_ref());
+            }
+            show_item(&button, network);
+            last = Some(button.clone().upcast::<gtk::Widget>());
+            next.push((key, button));
         }
-        for ((_, button), network) in listed.iter().zip(networks) {
-            show_item(button, network);
-        }
+        *listed = next;
+    }
+
+    /// A new button for `network`, last in the list.
+    fn item(self: &Rc<Self>, network: &NetworkShown) -> gtk::Button {
+        let button = item();
+        let (ssid, secured) = (network.ssid.clone(), network.secured);
+        button.connect_clicked(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| view.clicked(&ssid, secured)
+        ));
+        self.list.append(&button);
+        button
     }
 
     /// A click on a network: a new one with a password is asked its password here first;
     /// otherwise the source connects to it or leaves it.
     fn clicked(&self, ssid: &[u8], secured: bool) {
+        self.cut_short.set(None);
+        self.say_left(None);
         let networks = self.source.shown().networks;
         let asked = |network: &&NetworkShown| network.ssid == ssid && network.secured == secured;
         let asks = networks
@@ -487,13 +697,14 @@ impl View {
     }
 
     /// Conectar, and Enter: the login goes to the source, and the form goes.
-    fn join_company(&self) {
+    fn join_company(&self, by: Sent) {
         let Some(ssid) = self.company.asked.borrow().clone() else {
             return;
         };
         let form = self.company.form();
         if form.acceptable() {
             self.company.close();
+            self.rest_after_sending(by);
             self.source.join_enterprise(&ssid, &form);
         }
     }
@@ -508,13 +719,14 @@ impl View {
     }
 
     /// Conectar, and Enter: the password goes to the source, and the field goes.
-    fn join(&self) {
+    fn join(&self, by: Sent) {
         let Some((ssid, any_length)) = self.password.asked.borrow().clone() else {
             return;
         };
         let password = self.password.entry.text();
         if network::acceptable(&password, any_length) {
             self.password.close();
+            self.rest_after_sending(by);
             self.source.join(&ssid, &password);
         }
     }
@@ -545,10 +757,7 @@ pub(crate) fn note_refused(label: &gtk::Label, reason: &str) {
         return;
     }
     glib::idle_add_local_once(|| SAID.set(String::new()));
-    // not the label: GTK says nothing of one that was hidden until now
-    if let Some(window) = label.root() {
-        window.announce(reason, gtk::AccessibleAnnouncementPriority::Medium);
-    }
+    koema_shell::accessibility::announce(label, reason);
 }
 
 /// A network's button: its icon, its name, a lock and its state.
@@ -668,12 +877,12 @@ impl Password {
         self.entry.connect_activate(glib::clone!(
             #[weak]
             view,
-            move |_| view.join()
+            move |_| view.join(Sent::Enter)
         ));
         self.connect.connect_clicked(glib::clone!(
             #[weak]
             view,
-            move |_| view.join()
+            move |_| view.join(Sent::Click)
         ));
         self.cancel.connect_clicked(glib::clone!(
             #[weak]
@@ -836,7 +1045,7 @@ impl Hidden {
             entry.connect_activate(glib::clone!(
                 #[weak]
                 view,
-                move |_| view.join_hidden()
+                move |_| view.join_hidden(Sent::Enter)
             ));
         }
         self.security.connect_selected_notify(glib::clone!(
@@ -856,7 +1065,7 @@ impl Hidden {
         self.connect.connect_clicked(glib::clone!(
             #[weak]
             view,
-            move |_| view.join_hidden()
+            move |_| view.join_hidden(Sent::Click)
         ));
         self.cancel.connect_clicked(glib::clone!(
             #[weak]
@@ -1225,7 +1434,7 @@ impl Company {
             row.entry.connect_activate(glib::clone!(
                 #[weak]
                 view,
-                move |_| view.join_company()
+                move |_| view.join_company(Sent::Enter)
             ));
         }
         self.eap.connect_selected_notify(glib::clone!(
@@ -1248,7 +1457,7 @@ impl Company {
         self.connect.connect_clicked(glib::clone!(
             #[weak]
             view,
-            move |_| view.join_company()
+            move |_| view.join_company(Sent::Click)
         ));
         self.cancel.connect_clicked(glib::clone!(
             #[weak]

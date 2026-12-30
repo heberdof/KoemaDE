@@ -353,12 +353,7 @@ fn content(parts: &Parts, open_apps: Option<OpenApps>, opener: &gtk::Widget) -> 
     // an account that may not install apps has no group, and nothing is read for it
     if accounts::parental::current().may_install() {
         let weak = Rc::downgrade(&menu);
-        store::start(move |mut loaded| {
-            if accounts::parental::current().has_age() {
-                accounts::parental::set_ages(&loaded.index.records, &loaded.ages);
-            }
-            // only the Controle parental needs them
-            loaded.ages = Vec::new();
+        store::start(move |loaded| {
             if let Some(menu) = weak.upgrade() {
                 *menu.store_index.borrow_mut() = Some(Arc::new(loaded));
                 let text = menu.store_text.borrow().clone();

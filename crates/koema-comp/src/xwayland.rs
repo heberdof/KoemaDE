@@ -61,13 +61,24 @@ impl State {
     /// can be set before any child starts: an X11 app that connects early waits until it is
     /// ready.
     pub fn start_xwayland(&mut self, loop_handle: LoopHandle<'static, State>) {
+        self.run_xwayland(loop_handle, &[]);
+    }
+
+    /// The same with more arguments for XWayland, for a test: a build for release has no such way
+    /// in. One started again after a crash does not get them.
+    #[cfg(debug_assertions)]
+    pub fn start_xwayland_with(&mut self, loop_handle: LoopHandle<'static, State>, args: &[&str]) {
+        self.run_xwayland(loop_handle, args);
+    }
+
+    fn run_xwayland(&mut self, loop_handle: LoopHandle<'static, State>, args: &[&str]) {
         self.xwayland.loop_handle = Some(loop_handle.clone());
         let spawned = crate::spawn::with_signals_unblocked(|| {
             XWayland::spawn(
                 &self.display_handle,
                 None,
                 std::iter::empty::<(String, String)>(),
-                std::iter::empty::<String>(),
+                args,
                 // no abstract socket: any sandbox with the network would reach it
                 false,
                 Stdio::null(),
@@ -234,6 +245,10 @@ impl XwmHandler for State {
 
     fn new_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
 
+    fn ping_acked(&mut self, _xwm: XwmId, window: X11Surface, _timestamp: u32) {
+        self.x11_window_is_there(&window);
+    }
+
     fn new_override_redirect_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
 
     fn map_window_request(&mut self, _xwm: XwmId, surface: X11Surface) {
@@ -250,6 +265,9 @@ impl XwmHandler for State {
         self.tile_new_window(&window);
         // unless a rule sent it to an Área de Trabalho not shown
         if self.space.elements().any(|w| *w == window) {
+            if self.question_opens(&window, false) {
+                return self.left_behind(&window);
+            }
             self.focus_window(Some(window), SERIAL_COUNTER.next_serial(), By::Turn);
         }
     }
@@ -365,12 +383,16 @@ impl XwmHandler for State {
 
     fn unmaximize_request(&mut self, _xwm: XwmId, surface: X11Surface) {
         if let Some(window) = self.x11_window(&surface) {
+            if window.is_maximized() {
+                self.last_press_may_have_taken(&window);
+            }
             self.set_maximized(&window, false);
         }
     }
 
     fn minimize_request(&mut self, _xwm: XwmId, surface: X11Surface) {
         if let Some(window) = self.x11_window(&surface) {
+            self.last_press_may_have_taken(&window);
             self.minimize_window_by(&window, By::Itself);
         }
     }

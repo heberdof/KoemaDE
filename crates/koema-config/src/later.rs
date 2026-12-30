@@ -60,9 +60,24 @@ pub fn anything_to_write() -> bool {
     !waiting().is_empty()
 }
 
+/// The names of the files whose changes wait, each once, in the order they are to be written.
+pub fn files_to_write() -> Vec<String> {
+    let mut names = Vec::new();
+    for change in waiting().iter() {
+        let name = change.file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 /// Makes the change that waits first, which waits no more even if it is refused; those after it in the
-/// same file were chosen on what it would leave, so they are dropped with it.
+/// same file were chosen on what it would leave, so they are dropped with it. Called in two threads, the
+/// second waits for the first: both would make the same change, and take two off.
 pub fn write_next() -> Written {
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let first = waiting()
         .front()
         .map(|first| (first.file.clone(), first.change.clone()));

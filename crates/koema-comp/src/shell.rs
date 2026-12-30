@@ -18,6 +18,7 @@ use std::{
 };
 
 use gettextrs::gettext;
+use koema_config::own_program::runs;
 use smithay::reexports::{
     rustix::{
         io::{Errno, FdFlags, fcntl_setfd},
@@ -218,18 +219,13 @@ pub const SCREENCAST_PORTAL: &str = "/usr/lib/xdg-desktop-portal-wlr";
 /// parameter so that a test can point it elsewhere). As [`runs_painel`], this keeps the other
 /// programs out, not one of the same user posing as it.
 pub fn runs_screencast_portal(pid: i32, portal: &Path) -> bool {
-    let portal = std::fs::canonicalize(portal).ok();
-    let running = std::fs::read_link(format!("/proc/{pid}/exe"));
-    matches!((portal, running), (Some(portal), Ok(running)) if portal == running)
+    std::fs::canonicalize(portal).is_ok_and(|portal| runs(pid.unsigned_abs(), portal))
 }
 
 /// Whether the process `pid` runs the Painel de Configurações beside `koema-comp`, Koema Comp's own
 /// executable, found as [`find_shell`] finds the shell: the other program Koema Comp trusts
 /// (ADR 0001). A program of the same user could still pose as it; this keeps the others out.
 pub fn runs_painel(pid: i32, koema_comp: &Path) -> bool {
-    let painel = Some(koema_comp.with_file_name("koema-painel"))
-        .filter(|sibling| sibling.is_file())
-        .and_then(|sibling| std::fs::canonicalize(sibling).ok());
-    let running = std::fs::read_link(format!("/proc/{pid}/exe"));
-    matches!((painel, running), (Some(painel), Ok(running)) if painel == running)
+    let painel = koema_comp.with_file_name("koema-painel");
+    painel.is_file() && std::fs::canonicalize(painel).is_ok_and(|painel| runs(pid.unsigned_abs(), painel))
 }

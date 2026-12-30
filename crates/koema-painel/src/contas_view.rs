@@ -23,6 +23,7 @@ use std::{
 use gettextrs::gettext;
 use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
 use koema_autologin::Action;
+use koema_painel::atualizacoes::live_session;
 use koema_painel::usuarios::{
     Autologin, autologin_command, autologin_failure_text, autologin_state, greetd_file,
 };
@@ -33,7 +34,7 @@ use koema_shell::accounts::{
 use crate::{
     layout::{self, Group},
     network_view::{escape, labelled, note, secret_line, status_label, wrapped},
-    service::ServiceLine,
+    service::{self, ServiceLine, acts, hold, holding, say},
     usuarios_view::{typed, wipe},
 };
 
@@ -46,7 +47,8 @@ struct View {
     /// The section of the accounts and its card, with a row for each account and under it what the
     /// services say.
     accounts: (gtk::Box, Group),
-    rows: RefCell<Vec<gtk::Box>>,
+    /// By the uid.
+    rows: RefCell<Vec<(u64, gtk::Box)>>,
     /// The section that adds an account: its line, the form and the question before a delete.
     adding: (gtk::Box, Group),
     add_line: ServiceLine,
@@ -355,7 +357,7 @@ impl View {
                     if view.form.root.is_visible() && !view.form.running.get() {
                         view.close_form();
                     }
-                    view.close_confirm();
+                    view.give_up_deleting();
                 }
             }
         });
@@ -363,7 +365,7 @@ impl View {
         confirm.cancel.connect_clicked(glib::clone!(
             #[weak(rename_to = view)]
             self,
-            move |_| view.close_confirm()
+            move |_| view.give_up_deleting()
         ));
         confirm.delete.connect_clicked(glib::clone!(
             #[weak(rename_to = view)]
@@ -402,7 +404,7 @@ impl View {
         let state = self.autologin.borrow().clone();
         note(
             &self.login_note,
-            (state == Autologin::Absent && !absent).then(|| {
+            (state == Autologin::Absent && !absent && !live_session()).then(|| {
                 gettext("O login automático precisa do greetd do KoemaOS: o arquivo de configuração dele não existe neste sistema.")
             })
             .as_deref(),
@@ -410,21 +412,30 @@ impl View {
         note(&self.error, self.source.error().as_deref());
         // the rows are made again at each change: they are few, and what they show is the service's
         self.building.set(true);
-        for row in self.rows.borrow_mut().drain(..) {
+        let held = service::held(&self.rows.borrow());
+        for (_, row) in self.rows.borrow_mut().drain(..) {
             self.accounts.1.remove(&row);
         }
         for account in &accounts {
             let row = self.row(account, &accounts, &state);
             self.accounts.1.append(&row);
-            self.rows.borrow_mut().push(row);
+            self.rows.borrow_mut().push((account.uid, row));
         }
         self.building.set(false);
+        if let Some(held) = held {
+            service::hold_again(&held, &self.rows.borrow());
+        }
     }
 
     /// The row of `account`.
     fn row(self: &Rc<Self>, account: &Listed, all: &[Listed], state: &Autologin) -> gtk::Box {
         let who = &account.account;
-        let row = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .accessible_role(gtk::AccessibleRole::Group)
+            .build();
+        holding(&row);
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         let picture = gtk::Image::from_icon_name("avatar-default-symbolic");
         icon_follows_text(&picture, "pixel-size", PHOTO);
@@ -461,6 +472,7 @@ impl View {
             details.push_str(" · ");
             details.push_str(&gettext("sua conta"));
         }
+        say(&row, &clean_name(shown), &details);
         let details = status_label_with(&details);
         info.append(&name);
         info.append(&details);
@@ -488,11 +500,15 @@ impl View {
                 Kind::Administrator
             },
         );
-        promote.connect_clicked(glib::clone!(
-            #[weak(rename_to = view)]
-            self,
-            move |_| view.source.set_kind(&path, becomes)
-        ));
+        acts(
+            &promote,
+            &row,
+            glib::clone!(
+                #[weak(rename_to = view)]
+                self,
+                move || view.source.set_kind(&path, becomes)
+            ),
+        );
         let erase = gtk::Button::with_label(&gettext("Apagar"));
         erase.set_sensitive(delete_why.is_none());
         let target = account.clone();
@@ -504,8 +520,12 @@ impl View {
         controls.append(&promote);
         controls.append(&erase);
         row.append(&controls);
+        row.add_css_class("account-row");
 
-        // the automatic login
+        // the automatic login: in the live session it is the live system's own, not this file's
+        if live_session() {
+            return row;
+        }
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let label = gtk::Label::builder()
             .label(gettext("Login automático"))
@@ -534,7 +554,6 @@ impl View {
         line.append(&label);
         line.append(&switch);
         row.append(&line);
-        row.add_css_class("account-row");
         row
     }
 
@@ -550,6 +569,16 @@ impl View {
         self.form.root.set_visible(false);
         self.add.set_visible(true);
         self.add.grab_focus();
+    }
+
+    /// Cancelar, and Esc, in the question: the keyboard on the line of its account.
+    fn give_up_deleting(&self) {
+        if let Some(account) = self.confirm.target.borrow().as_ref()
+            && let Some((_, row)) = self.rows.borrow().iter().find(|(uid, _)| *uid == account.uid)
+        {
+            hold(row);
+        }
+        self.close_confirm();
     }
 
     fn close_confirm(&self) {
@@ -619,6 +648,10 @@ impl View {
             return;
         };
         let remove_files = self.confirm.files.is_active();
+        // before the question goes, or the keyboard would go to whatever is beside it
+        if let Some((_, row)) = self.rows.borrow().iter().find(|(uid, _)| *uid == account.uid) {
+            hold(row);
+        }
         self.confirm.root.set_visible(false);
         // asked again against the list as it is now: the rule is the page's, not only the button's
         let all = self.source.accounts();

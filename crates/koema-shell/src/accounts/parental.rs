@@ -16,9 +16,9 @@
 //! installed app whose menu entry the index knows and whose rating is above the age is blocked as
 //! one the administrator listed ([`Control::allows`]). An installed Flatpak (`X-Flatpak`) is also
 //! looked up by its Flatpak id, in the ages the index keeps of Flathub's catalogue; where both
-//! catalogues know the app, the most severe rating counts. A Flatpak with no known rating follows
-//! [`Limits::show_unrated`], as the Loja does. A program the index does not know, or that has no
-//! rating (the system's own programs), stays; a missing or changed index can only fail to hide
+//! catalogues know the app, the most severe rating counts. A Flatpak or a game with no known rating
+//! follows [`Limits::show_unrated`], as the Loja does. Any other program the index does not know, or
+//! that has no rating (the system's own programs), stays; a missing or changed index can only fail to hide
 //! by age, never unblocks what the list blocks.
 //!
 //! No service or no interface files is "no control". An answer that is there but cannot be read
@@ -39,7 +39,7 @@ use super::{
     dbus::{ACCOUNTS, ACCOUNTS_PATH, CHANGE_TIMEOUT_MS, PROPERTIES, USER},
     refusal_text,
 };
-use crate::system_objects::TIMEOUT_MS;
+use crate::{loja_ages::Aged, system_objects::TIMEOUT_MS};
 
 /// How long until an answer that could not be read is asked for again.
 const AGAIN_S: u32 = 5;
@@ -309,6 +309,13 @@ fn flatpak_ids(info: &gio::AppInfo) -> Vec<String> {
         .collect()
 }
 
+/// Whether the app's file puts it among the games.
+fn is_game(info: &gio::AppInfo) -> bool {
+    info.downcast_ref::<gio_unix::DesktopAppInfo>()
+        .and_then(|file| file.categories())
+        .is_some_and(|all| all.split(';').any(|one| one == "Game"))
+}
+
 /// The ref of an installed Flatpak app, `app/ID/arch/branch`, read from where its app file really
 /// is (`.../app/ID/<arch>/<branch>/<commit>/export/...`), as malcontent's program asks the Flatpak
 /// installation; the current architecture and `stable` when the file is not in such a place.
@@ -389,8 +396,8 @@ impl Control {
         *self != Self::Unreadable && self.effective().allows(info) && self.allows_age(info)
     }
 
-    /// Whether the age limit lets the app be: it has no say over an app the Loja's index does not
-    /// know, or knows with no rating. An account with no age limit reads nothing.
+    /// Whether the age limit lets the app be: it has no say over a program of the system that is
+    /// no game and that the Loja's index does not know, or knows with no rating. An account with no age limit reads nothing.
     fn allows_age(&self, info: &gio::AppInfo) -> bool {
         let limits = self.effective();
         if !self.has_age() {
@@ -400,7 +407,18 @@ impl Control {
         let known = RATED.with(|ages| ages.borrow().get(crate::loja_index::key(&id)).cloned());
         let flatpak = flatpak_ids(info);
         if flatpak.is_empty() {
-            return known.is_none_or(|levels| limits.allows_rating(Some(&levels)));
+            let allows = |levels: &HashMap<String, String>| limits.allows_rating(Some(levels));
+            return match known {
+                Some(levels) => allows(&levels),
+                // until the ages are known a game waits, as a Flatpak does
+                None if is_game(info) => !AGES_AWAITED.get() && limits.allows_rating(None),
+                // another program of the system says no age and stays; until the ages are known what the
+                // account's own index has above the age waits: that one only hides
+                None => {
+                    !AGES_AWAITED.get()
+                        || HINTS.with(|hints| hints.borrow().get(crate::loja_index::key(&id)).is_none_or(allows))
+                }
+            };
         }
         // a Flatpak: what either catalogue says, all of it, and no word at all is "no rating"
         let found: Vec<HashMap<String, String>> = known
@@ -408,7 +426,8 @@ impl Control {
             .chain(FLAT_RATED.with(|ages| flatpak.iter().filter_map(|id| ages.borrow().get(id).cloned()).collect::<Vec<_>>()))
             .collect();
         if found.is_empty() {
-            return limits.allows_rating(None);
+            // until the index is current, what is above the age looks like what has no rating: it waits
+            return !AGES_AWAITED.get() && limits.allows_rating(None);
         }
         found.iter().all(|levels| limits.allows_rating(Some(levels)))
     }
@@ -725,12 +744,23 @@ fn parse(values: &HashMap<String, Variant>) -> Option<Limits> {
     })
 }
 
+/// How long an index that could not be made is left before it is tried again: twice as long each time.
+const FIRST_PAUSE_S: u32 = 5;
+const LONGEST_PAUSE_S: u32 = 300;
+
 thread_local! {
     /// The rated apps of the Loja's index by menu entry, once read (only for an account with an age).
     static RATED: RefCell<HashMap<String, HashMap<String, String>>> = RefCell::default();
     /// The same for the apps only Flathub's catalogue has, by Flatpak id.
     static FLAT_RATED: RefCell<HashMap<String, HashMap<String, String>>> = RefCell::default();
-    static AGES_ASKED: Cell<bool> = const { Cell::new(false) };
+    /// The catalogues the ages are of ([`crate::loja_index::stamp`]).
+    static AGES_OF: Cell<Option<u64>> = const { Cell::new(None) };
+    /// What the Menu's index, a file the account can write, says of the ages, by menu entry.
+    static HINTS: RefCell<HashMap<String, HashMap<String, String>>> = RefCell::default();
+    /// The ages are not yet those of the catalogue there is.
+    static AGES_AWAITED: Cell<bool> = const { Cell::new(false) };
+    /// Says when apps are installed or removed, for as long as it is kept.
+    static APP_FILES: RefCell<Option<gio::AppInfoMonitor>> = const { RefCell::new(None) };
     static SESSION: RefCell<Option<Source>> = const { RefCell::new(None) };
     #[allow(clippy::type_complexity)]
     static WATCHERS: RefCell<Vec<Rc<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
@@ -739,13 +769,26 @@ thread_local! {
 /// Starts following the session user's own Controle parental on `connection` (the shell, once).
 pub fn start_session(connection: Option<&gio::DBusConnection>, uid: u32) {
     let source = Source::start(connection, uid, |_| {
-        notify();
-        // an account with an age needs the apps' ages; one with none reads and pays nothing
+        // an account with an age needs the apps' ages; one with none reads and pays nothing. Before
+        // the watchers, which list the apps by what is known
         if current().has_age() {
             ask_ages();
         }
+        notify();
     });
     SESSION.with(|session| *session.borrow_mut() = Some(source));
+    // the first app from Flathub comes with its catalogue: the index is of an older one then.
+    let files = gio::AppInfoMonitor::get();
+    files.connect_changed(|_| {
+        if current().has_age() {
+            ask_ages();
+            // whoever listed the apps before this lists them again, without what waits
+            if AGES_AWAITED.get() {
+                notify();
+            }
+        }
+    });
+    APP_FILES.with(|kept| *kept.borrow_mut() = Some(files));
 }
 
 fn notify() {
@@ -757,38 +800,70 @@ fn notify() {
 
 /// Keeps the ages of the rated apps among `records`, and those Flathub's catalogue says (`flat`),
 /// and tells the watchers when they changed.
-pub fn set_ages(records: &[crate::loja_index::Record], flat: &[crate::loja_index::Aged]) {
-    let flat: HashMap<String, HashMap<String, String>> =
-        flat.iter().map(|age| (age.id.clone(), age.levels.iter().cloned().collect())).collect();
+pub fn set_ages(system: &[Aged], flat: &[Aged]) {
+    let by_id = |all: &[Aged]| -> HashMap<String, HashMap<String, String>> {
+        all.iter().map(|age| (age.id.clone(), age.levels.iter().cloned().collect())).collect()
+    };
+    let (ages, flat) = (by_id(system), by_id(flat));
     let flat_changed = FLAT_RATED.with(|kept| kept.replace(flat.clone())) != flat;
-    let ages: HashMap<_, _> = records
-        .iter()
-        .filter(|record| !record.entry.is_empty())
-        .filter_map(|record| Some((record.entry.clone(), record.levels()?)))
-        .collect();
     if RATED.with(|kept| kept.replace(ages.clone())) != ages || flat_changed {
         notify();
     }
 }
 
-/// Reads the Loja's index, once, off the main loop. An account that may not install has no Menu
-/// reading it for the group "Na Loja", so it also has the Loja write it, once per catalogue; an
-/// account that may install gets the ages from the Menu's own reading ([`set_ages`]), so that
-/// two writers never meet.
+/// Adds to `ages` the ones this session knows and they do not say.
+fn keep_known(ages: &mut crate::loja_ages::Ages) {
+    for (kept, said) in [(&RATED, &mut ages.system), (&FLAT_RATED, &mut ages.flathub)] {
+        let ids: std::collections::HashSet<_> = said.iter().map(|age| age.id.clone()).collect();
+        kept.with(|kept| {
+            let known = kept.borrow().clone().into_iter().filter(|(id, _)| !ids.contains(id));
+            said.extend(known.map(|(id, levels)| Aged { id, levels: levels.into_iter().collect() }));
+        });
+    }
+}
+
+/// Whether the ages known are those of the catalogue there is now; also with no catalogue at all, as
+/// there is nothing to wait for then. A stat of the catalogue's files.
+fn ages_are_current() -> bool {
+    let stamp = crate::loja_index::stamp(&crate::loja_index::catalogue_dir());
+    stamp == 0 || AGES_OF.get() == Some(stamp)
+}
+
+/// Asks the Loja for the ages, off the main loop, whether or not the Menu is ever opened. Until they
+/// are those of the catalogue there is, what is not known waits out of sight ([`AGES_AWAITED`]): ages
+/// that cannot be had do not let it through, and are asked for again for as long as the account has an
+/// age.
 fn ask_ages() {
-    use crate::loja_index as index;
-    if AGES_ASKED.replace(true) {
+    if ages_are_current() || AGES_AWAITED.replace(true) {
         return;
     }
-    glib::spawn_future_local(async move {
-        let read = || index::read_with_ages(&index::path()).map(|(_, records, ages)| (records, ages));
-        if let Ok(Some((records, ages))) = gio::spawn_blocking(read).await {
-            set_ages(&records, &ages);
+    glib::spawn_future_local(async {
+        use crate::loja_index as index;
+        if let Ok(Some((_, records))) = gio::spawn_blocking(|| index::read(&index::path())).await {
+            let hints = records.into_iter().filter_map(|record| Some((record.entry.clone(), record.levels()?)));
+            HINTS.with(|kept| *kept.borrow_mut() = hints.collect());
+            notify();
         }
-        if current().may_install() {
-            return;
+        let mut pause = FIRST_PAUSE_S;
+        while !ages_are_current() && current().has_age() {
+            let program = crate::own_program::own_program("koema-loja");
+            if let Ok(Some(mut ages)) = gio::spawn_blocking(move || crate::loja_ages::ask(&program)).await {
+                AGES_OF.set(Some(ages.stamp));
+                // of a catalogue partly broken: what it does not say now, it may have said before
+                if ages.stamp == 0 {
+                    keep_known(&mut ages);
+                }
+                set_ages(&ages.system, &ages.flathub);
+            }
+            if !ages_are_current() {
+                glib::timeout_future_seconds(pause).await;
+                pause = (pause * 2).min(LONGEST_PAUSE_S);
+            }
         }
-        let wrote = gio::spawn_blocking(|| {
+        AGES_AWAITED.set(false);
+        notify();
+        // for the next session's wait; an account that may not install has no Menu that writes it
+        let _ = gio::spawn_blocking(|| {
             index::write_again(
                 &index::path(),
                 &index::catalogue_dir(),
@@ -796,11 +871,6 @@ fn ask_ages() {
             )
         })
         .await;
-        if wrote.is_ok_and(|wrote| wrote) {
-            if let Ok(Some((records, ages))) = gio::spawn_blocking(read).await {
-                set_ages(&records, &ages);
-            }
-        }
     });
 }
 

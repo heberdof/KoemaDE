@@ -7,6 +7,7 @@
 //! the PNGs in `KOEMA_PICTURES`; the same tests make the pictures of before and after.
 use koema_config::appearance::ColorScheme;
 
+use super::ring::{contrast, pixel_of};
 use super::*;
 
 /// The monitors the pictures are on, by name, and their sizes.
@@ -58,16 +59,48 @@ fn open_with(name: &str, size: (i32, i32), files: &[(&str, &str)]) -> (KoemaComp
 
 /// Puts the look `look` of [`LOOKS`] in the folder of configuration, with `motion` after the
 /// accessibility's table, and waits for the Painel to follow it.
-fn put_on(
+pub(super) fn put_on(
     koema_comp: &mut KoemaComp,
     painel: &mut Painel,
     config: &Path,
     look: (&str, &str, &str),
     motion: &str,
 ) {
-    std::fs::write(config.join("appearance.toml"), format!("{}{motion}", look.1)).unwrap();
-    std::fs::write(config.join("shell.toml"), look.2).unwrap();
-    koema_comp.wait(painel, Duration::from_secs(2));
+    let output = koema_comp.outputs[0].clone();
+    let mut screen = camera::Screen::new(&output);
+    for (file, now) in [
+        ("appearance.toml", format!("{}{motion}", look.1)),
+        ("shell.toml", look.2.to_owned()),
+    ] {
+        // what is left of the first change is not the second's
+        koema_comp.until_still(painel, STILL, Duration::from_secs(10));
+        let file = config.join(file);
+        let old = std::fs::read_to_string(&file).unwrap_or_default();
+        let before = screen.frame(&mut koema_comp.state, true);
+        std::fs::write(&file, &now).unwrap();
+        // a change of the motion alone draws nothing
+        let of_the_look = |text: &str| text.strip_suffix(motion).unwrap_or(text).to_owned();
+        if of_the_look(&old) == of_the_look(&now) {
+            continue;
+        }
+        // one point in a hundred: a caret or a clock is less, and is drawn with no look come
+        let began = Instant::now();
+        loop {
+            koema_comp.wait(painel, Duration::from_millis(100));
+            let after = screen.frame(&mut koema_comp.state, true);
+            let points = before.as_chunks::<4>().0.iter().zip(after.as_chunks::<4>().0);
+            if points.filter(|(a, b)| a != b).count() * 100 > before.len() / 4 {
+                break;
+            }
+            assert!(
+                began.elapsed() < TIMEOUT,
+                "{}: never drawn after {} changed",
+                look.0,
+                file.display()
+            );
+        }
+    }
+    koema_comp.until_still(painel, STILL, Duration::from_secs(10));
 }
 
 /// The Ilha's preview and a Widget dragged: the Widget held over the preview's middle, then over
@@ -274,6 +307,7 @@ fn pictures_of_the_dimmed_lines_of_other_pages() {
             let name = |what: &str| format!("esmaecido-{monitor}-{}-{what}", look.0);
             // the Galeria all off, with its way out above it, and the keyboard there
             koema_comp.search(&mut painel, &seen, "pilha da janela");
+            koema_comp.until(&mut painel, &seen, "the Ilha's page", |page| page.says("Escolha os Widgets da Ilha e arraste-os na prévia para mudar a ordem."));
             shoot_after(&mut koema_comp, &mut painel, &mut camera, &name("galeria"), 600);
             // a page of switches and sliders that are off, and a search to one: the keyboard on its line
             koema_comp.search(&mut painel, &seen, "mouse e touchpad");
@@ -998,29 +1032,6 @@ fn pictures_of_the_calendar_in_the_preview_and_in_the_real_ilha() {
     );
 }
 
-/// The WCAG contrast of two colours.
-fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
-    let light = |c: [u8; 3]| {
-        let channel = |v: u8| {
-            let v = f64::from(v) / 255.0;
-            if v <= 0.03928 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * channel(c[0]) + 0.7152 * channel(c[1]) + 0.0722 * channel(c[2])
-    };
-    let (a, b) = (light(a), light(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
-
-/// The colour of the pixel `(x, y)` of a picture of the monitor, `width` px wide.
-fn pixel_of(rgba: &[u8], width: usize, (x, y): (usize, usize)) -> [u8; 3] {
-    let at = (y * width + x) * 4;
-    [rgba[at], rgba[at + 1], rgba[at + 2]]
-}
-
 /// The Ilha of the preview is told from its stage by 3 to 1 or more, in each look: its fill is
 /// the Tema's own, translucent over the stage, and what sets it off is its edge. Read from the
 /// pixels, along a line across the preview in the middle of the Ilha's height: the first pixel
@@ -1127,7 +1138,7 @@ fn the_galerias_choice_of_bar_is_found_with_its_section() {
     });
 }
 
-/// A search that leads to a dimmed option leaves the keyboard on what unlocks it when the page
+/// A search that leads to a dimmed option leaves the keyboard on what unlocks it when the line
 /// says what that is, and on the line itself when it does not.
 #[test]
 fn the_keyboard_stays_on_a_dimmed_line_it_was_led_to_or_on_what_unlocks_it() {
@@ -1154,17 +1165,26 @@ fn the_keyboard_stays_on_a_dimmed_line_it_was_led_to_or_on_what_unlocks_it() {
         page.find("slider", "Velocidade das animações")
             .is_some_and(|speed| !speed.sensitive)
     );
-    // a Galeria that is all off says the way out above its lines: the keyboard goes there
-    koema_comp.search(&mut painel, &seen, "pilha da janela");
-    koema_comp.until(
-        &mut painel,
-        &seen,
-        "the keyboard on the way out of the file's error",
-        |page| {
-            page.find("button", "Abrir o arquivo")
-                .is_some_and(|open| open.focused)
-        },
-    );
+    // a Galeria that is all off says the way out above its lines, far from this one: the keyboard goes
+    // to the line, in view, and what is on it is still off
+    for (search, name, control) in [
+        ("pilha da janela", "Pilha da janela ativa", "switch"),
+        ("largura da barra main", "Largura da barra “main”", "radio button"),
+    ] {
+        koema_comp.search(&mut painel, &seen, search);
+        koema_comp.until(&mut painel, &seen, &format!("the keyboard on {name:?}"), |page| {
+            page.holder("group", name).is_some_and(|line| line.focused)
+        });
+        koema_comp.wait(&mut painel, Duration::from_secs(1));
+        let page = koema_comp.read(&mut painel, &seen);
+        let line = page.holder("group", name).unwrap();
+        let (top, bottom) = seen.top_and_bottom(line);
+        let (start, end) = seen.top_and_bottom(page.all("window")[0]);
+        assert!(top >= 0 && bottom <= end - start - 47, "{name}: {top} to {bottom} of {end}");
+        assert!(page.holding("group", name).all(control).iter().all(|control| !control.sensitive));
+        // what a screen reader says as the keyboard comes
+        assert_eq!(line.name, name);
+    }
 }
 
 /// How a text button the page puts at rest is seen: the colour
@@ -1356,5 +1376,316 @@ fn pictures_of_the_text_buttons_at_rest() {
             &format!("botoes-{set}-lead-{}", look.0),
             2000,
         );
+    }
+}
+
+/// A line of the Galeria and an option in a gear, found by the search, are highlighted by their
+/// fill alone: no ring of the accent around the row, beside the keyboard's on the control, nor a
+/// third outline inside the gear's block. Read with "Menos movimento", whose highlight stands still.
+#[test]
+fn a_line_of_the_galeria_and_an_option_of_a_gear_found_have_no_ring_of_their_own() {
+    let island = "[[bar]]\nname = \"desk\"\nright = [\"window_title\"]\n";
+    let (mut koema_comp, mut painel, config, seen) =
+        open_with("pa-um-anel", (1920, 1080), &[("island.toml", island)]);
+    let output = koema_comp.outputs[0].clone();
+    let width = output.current_mode().unwrap().size.w as usize;
+    let mut screen = camera::Screen::new(&output);
+    let still = "[accessibility]\nreduce_motion = true\n";
+    std::fs::write(config.join("appearance.toml"), still).unwrap();
+    koema_comp.wait(&mut painel, Duration::from_secs(2));
+    // the row of the Galeria found, or whose gear has the option found
+    for (search, name) in [
+        ("timer e cronometro", "Timer e cronômetro"),
+        ("letras do titulo", "Título da janela ativa"),
+    ] {
+        koema_comp.search(&mut painel, &seen, search);
+        koema_comp.wait(&mut painel, Duration::from_millis(700));
+        // the picture first: the highlight lasts 2 s, and a reading of the page can take longer
+        let picture = screen.frame(&mut koema_comp.state, true);
+        let page = koema_comp.read(&mut painel, &seen);
+        let row = page
+            .holder("group", name)
+            .unwrap_or_else(|| panic!("{}", page.dump()));
+        let (x, y, w, h) = seen.extents(row);
+        let (left, top) = koema_comp.on_screen((32 + x, 32 + y));
+        let (left, top, w, h) = (left as usize, top as usize, w as usize, h as usize);
+        let look = |rgba: &[u8]| {
+            (top..top + h)
+                .flat_map(|row| (left - 16..left + w).map(move |column| (column, row)))
+                .map(|at| pixel_of(rgba, width, at))
+                .collect::<Vec<_>>()
+        };
+        let found = look(&picture);
+        // the still highlight is over after 2 s
+        koema_comp.wait(&mut painel, Duration::from_secs(3));
+        let rest = look(&screen.frame(&mut koema_comp.state, true));
+        assert_ne!(found, rest, "{name}: not highlighted");
+        // no ring at the row's edge, at rest either: the keyboard is on a control inside it
+        let middle = h / 2 * (w + 16);
+        let edge = rest[middle..middle + 32]
+            .iter()
+            .copied()
+            .map(chroma)
+            .max()
+            .unwrap();
+        assert!(
+            edge < 80,
+            "{name}: a ring at the edge of the row: {edge} from grey"
+        );
+        // and the highlight adds none
+        let added = (found.iter().zip(&rest))
+            .filter(|(found, rest)| chroma(**found) >= 80 && chroma(**rest) < 80)
+            .count();
+        assert!(
+            added < 40,
+            "{name}: the highlight draws a ring: {added} pixels of the accent"
+        );
+    }
+}
+
+/// The same two highlights, in both Temas.
+#[test]
+#[ignore]
+fn pictures_of_a_line_of_the_galeria_and_an_option_of_a_gear_found() {
+    let Some(mut camera) = camera::Camera::new() else {
+        return;
+    };
+    let island = "[[bar]]\nname = \"desk\"\nright = [\"window_title\"]\n";
+    let (mut koema_comp, mut painel, config, seen) =
+        open_with("pa-um-anel-fotos", (1920, 1080), &[("island.toml", island)]);
+    for look in [LOOKS[0], LOOKS[1]] {
+        put_on(&mut koema_comp, &mut painel, &config, look, "");
+        for (what, search) in [
+            ("galeria", "timer e cronometro"),
+            ("engrenagem", "letras do titulo"),
+        ] {
+            koema_comp.search(&mut painel, &seen, search);
+            let name = format!("{what}-{}", look.0);
+            shoot_after(&mut koema_comp, &mut painel, &mut camera, &name, 400);
+        }
+    }
+}
+
+/// A control of a line of the page `search` leads to, with the keyboard on it.
+fn on_a_control(koema_comp: &mut KoemaComp, painel: &mut Painel, seen: &Seen, search: &str, name: &str) {
+    if name == "Nome" {
+        koema_comp.usuarios(painel, seen);
+        koema_comp.tab_to(painel, seen, "text box", name);
+    } else {
+        koema_comp.go(painel, seen, search);
+    }
+    // the highlight of the search is over
+    koema_comp.until_still(painel, STILL, Duration::from_secs(10));
+}
+
+/// Longer without a new picture than the Painel takes between two of an animation.
+pub(super) const STILL: Duration = Duration::from_millis(500);
+
+/// Presses `key` and waits for the picture it makes, and for the last one of what it began.
+fn press(koema_comp: &mut KoemaComp, painel: &mut Painel, key: u32) {
+    let before = koema_comp.painel_pictures();
+    koema_comp.type_key(painel, key);
+    koema_comp.until_drawn(painel, before, Duration::from_secs(10));
+    koema_comp.until_still(painel, STILL, Duration::from_secs(10));
+}
+
+/// A line of each kind of control: how the search finds it, its name and what the control is.
+const LINES_WITH_A_CONTROL: [(&str, &str, &str); 3] = [
+    ("alternador de areas", "Alternador de Áreas de Trabalho", "chave"),
+    ("usuarios", "Nome", "campo"),
+    ("imagem ocupa a tela", "Como a imagem ocupa a tela", "lista"),
+];
+
+/// GTK gives `:focus-visible` to the boxes above a control with the keyboard too: the line it is in
+/// has no ring, in each look. That the control has one is what `focus_rings` reads.
+#[test]
+fn the_keyboard_on_a_control_does_not_ring_its_line() {
+    let (mut koema_comp, mut painel, config, seen, _fake) = open_accounts("pa-anel-unico", true);
+    let output = koema_comp.outputs[0].clone();
+    let width = output.current_mode().unwrap().size.w as usize;
+    let mut screen = camera::Screen::new(&output);
+    let mut wrong = Vec::new();
+    for look in [LOOKS[0], LOOKS[1], LOOKS[3]] {
+        put_on(&mut koema_comp, &mut painel, &config, look, "");
+        for (search, name, _) in LINES_WITH_A_CONTROL {
+            on_a_control(&mut koema_comp, &mut painel, &seen, search, name);
+            let page = koema_comp.read(&mut painel, &seen);
+            let line = page
+                .holder("group", name)
+                .unwrap_or_else(|| panic!("{}", page.dump()));
+            let (x, y, _, h) = seen.extents(line);
+            let (left, middle) = koema_comp.on_screen((32 + x, 32 + y + h / 2));
+            let at = (left as usize, middle as usize);
+            // the ring of a line is the accent, far over this, down the whole of its edge
+            let edge = edge_chroma_until(&mut koema_comp, &mut painel, &mut screen, width, at, |edge| {
+                edge < 80
+            });
+            if edge >= 80 {
+                wrong.push(format!("{}, {name}: a ring at the edge of the line", look.0));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The ring of a switch is told from the switch, on and off: the background shows between the two,
+/// 2 points of it, in each look. Read down the middle of the switch, where its edge is straight.
+#[test]
+fn the_ring_of_a_switch_stands_two_points_off_it() {
+    let (mut koema_comp, mut painel, config, seen, _fake) = open_accounts("pa-anel-chave", true);
+    let output = koema_comp.outputs[0].clone();
+    let width = output.current_mode().unwrap().size.w as usize;
+    let mut screen = camera::Screen::new(&output);
+    let (search, name, _) = LINES_WITH_A_CONTROL[0];
+    let mut wrong = Vec::new();
+    for look in [LOOKS[0], LOOKS[1], LOOKS[3]] {
+        put_on(&mut koema_comp, &mut painel, &config, look, "");
+        on_a_control(&mut koema_comp, &mut painel, &seen, search, name);
+        let mut column = |koema_comp: &mut KoemaComp, painel: &mut Painel| {
+            let page = koema_comp.read(painel, &seen);
+            let switch = page
+                .find("switch", name)
+                .unwrap_or_else(|| panic!("{}", page.dump()));
+            let (x, y, w, h) = seen.extents(switch);
+            let (x, top) = koema_comp.on_screen((48 + x + w / 2, 47 + y));
+            let (x, top) = (x as usize, top as usize);
+            let rgba = screen.frame(&mut koema_comp.state, true);
+            let rows = top - 12..top + h as usize / 2;
+            (
+                switch.chosen,
+                rows.map(|row| pixel_of(&rgba, width, (x, row)))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let first = column(&mut koema_comp, &mut painel);
+        press(&mut koema_comp, &mut painel, SPACE);
+        let second = column(&mut koema_comp, &mut painel);
+        press(&mut koema_comp, &mut painel, TAB);
+        let (_, without) = column(&mut koema_comp, &mut painel);
+        assert_ne!(first.0, second.0, "{}: the switch turned", look.0);
+        let edge = without.iter().position(|pixel| *pixel != without[0]).unwrap();
+        for (on, with) in [first, second] {
+            let ring: Vec<usize> = (0..edge).filter(|row| with[*row] != without[*row]).collect();
+            if ring != [edge - 4, edge - 3] {
+                wrong.push(format!(
+                    "{}, on {on}: the switch from {edge}, its ring {ring:?}",
+                    look.0
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The rings that stand off what they are around, as the switch's does, with 2 points of the background
+/// between: the chosen of a few, the chosen Tema, the chosen layout and a button that shows a colour.
+/// Read down the middle of each, in each look.
+#[test]
+fn the_rings_of_what_may_have_their_colour_stand_two_points_off_it() {
+    let (mut koema_comp, mut painel, config, seen, _fake) = open_accounts("pa-anel-escolhido", true);
+    let output = koema_comp.outputs[0].clone();
+    let width = output.current_mode().unwrap().size.w as usize;
+    let mut screen = camera::Screen::new(&output);
+    let mut wrong = Vec::new();
+    let light_contrast = ("alto-contraste-claro", LOOKS[3].1, LOOKS[1].2);
+    for look in [LOOKS[0], LOOKS[1], LOOKS[3], light_contrast] {
+        put_on(&mut koema_comp, &mut painel, &config, look, "");
+        let tema = if look.2 == LOOKS[1].2 {
+            "Koema Claro"
+        } else {
+            "Koema Escuro"
+        };
+        for (search, role, name) in [
+            ("alinhamento", "toggle button", "Ao centro"),
+            ("temas", "toggle button", tema),
+            ("cor do fundo", "button", "Cor do fundo"),
+            ("layout padrao", "grid cell", "BSP"),
+        ] {
+            on_a_control(&mut koema_comp, &mut painel, &seen, search, "");
+            koema_comp.tab_to(&mut painel, &seen, role, name);
+            koema_comp.until_still(&mut painel, STILL, Duration::from_secs(10));
+            let mut column = |koema_comp: &mut KoemaComp, painel: &mut Painel| {
+                let page = koema_comp.read(painel, &seen);
+                let button = page.find(role, name).unwrap_or_else(|| panic!("{}", page.dump()));
+                assert!(button.chosen || role == "button", "{}", page.dump());
+                let (x, y, w, h) = seen.extents(button);
+                let (x, top) = koema_comp.on_screen((48 + x + w / 2, 47 + y));
+                let (x, top) = (x as usize, top as usize);
+                let rgba = screen.frame(&mut koema_comp.state, true);
+                (top - 12..top + h as usize / 2)
+                    .map(|row| pixel_of(&rgba, width, (x, row)))
+                    .collect::<Vec<_>>()
+            };
+            let with = column(&mut koema_comp, &mut painel);
+            press(&mut koema_comp, &mut painel, TAB);
+            let without = column(&mut koema_comp, &mut painel);
+            let ring: Vec<usize> = (0..with.len())
+                .filter(|row| with[*row] != without[*row])
+                .collect();
+            // the ring, 2 points of what is behind the button, not of the ring's colour, and the button
+            let stands_off = matches!(ring[..], [first, last] if last == first + 1
+                && contrast(without[last + 1], with[last]) >= 3.0
+                && without[last + 1] == without[last + 2]
+                && without[last + 3] != without[last + 2]);
+            if !stands_off {
+                wrong.push(format!("{}, {name}: its ring {ring:?} in {without:?}", look.0));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The same lines, for the eyes.
+#[test]
+#[ignore]
+fn pictures_of_the_keyboard_on_a_control_of_a_line() {
+    let Some(mut camera) = camera::Camera::new() else {
+        return;
+    };
+    let (mut koema_comp, mut painel, config, seen, _fake) = open_accounts("pa-anel-fotos", true);
+    for look in LOOKS {
+        put_on(&mut koema_comp, &mut painel, &config, look, "");
+        let more = [
+            ("alinhamento", "", "escolhida"),
+            ("cantos das janelas", "", "deslizante"),
+            (
+                "temas",
+                if look.0 == "claro" {
+                    "Koema Claro"
+                } else {
+                    "Koema Escuro"
+                },
+                "tema",
+            ),
+            ("cor do fundo", "Cor do fundo", "cor"),
+            ("buscar na internet", "", "sem-efeito"),
+        ];
+        for (search, name, what) in LINES_WITH_A_CONTROL.into_iter().chain(more) {
+            on_a_control(&mut koema_comp, &mut painel, &seen, search, name);
+            // the search leads to the first of the page's
+            match what {
+                "tema" => koema_comp.tab_to(&mut painel, &seen, "toggle button", name),
+                "cor" => koema_comp.tab_to(&mut painel, &seen, "button", name),
+                _ => {}
+            }
+            shoot_after(
+                &mut koema_comp,
+                &mut painel,
+                &mut camera,
+                &format!("{what}-{}", look.0),
+                100,
+            );
+            if what == "chave" {
+                koema_comp.type_key(&mut painel, SPACE);
+                shoot_after(
+                    &mut koema_comp,
+                    &mut painel,
+                    &mut camera,
+                    &format!("chave-virada-{}", look.0),
+                    1000,
+                );
+                koema_comp.type_key(&mut painel, SPACE);
+            }
+        }
     }
 }

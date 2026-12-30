@@ -73,6 +73,7 @@ pub fn attach(column: &gtk::Box, system_bus: Option<&gio::DBusConnection>, dir: 
                 view.show();
             }
         });
+        source.set_kernel(crate::atualizacoes_doors::kernel());
         let (list_section, list) = layout::section(&gettext("Pacotes a atualizar"));
         View {
             source,
@@ -340,9 +341,10 @@ impl View {
         if let Some(suspension) = suspension {
             let said = suspension.paragraphs().join("\n\n");
             self.suspended.describe(&said);
-            if !line.is_visible() && line.parent().is_some_and(|card| card.is_mapped()) {
+            // the line above is there whenever the card is; this one's own row is hidden with it
+            if !line.is_visible() && self.state.root().is_mapped() {
                 let all = format!("{}\n{said}", suspension::title());
-                line.announce(&all, gtk::AccessibleAnnouncementPriority::Medium);
+                koema_shell::accessibility::announce(line, &all);
             }
         }
         line.set_visible(suspension.is_some());

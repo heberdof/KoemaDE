@@ -180,6 +180,7 @@ fn a_click_outside_a_menu_of_the_bar_closes_only_it_and_the_window_gets_the_keyb
         presses + 1,
         "the press reached the window"
     );
+    assert_eq!(app.client.events.button_releases, 1, "and so did its release");
 
     menu.destroy(); // as GTK does when told
     koema_comp.roundtrip(&mut shell);

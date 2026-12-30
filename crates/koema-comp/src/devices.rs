@@ -107,6 +107,10 @@ impl State {
     pub fn device_removed(&mut self, id: &str) {
         self.devices.retain(|device| device.id() != id);
         self.count_devices();
+        // the only mouse unplugged, or another TTY, which takes them all away
+        if !self.devices.iter().any(|device| device.is_pointer()) {
+            self.release_buttons();
+        }
     }
 
     /// From now on the devices are known, none until the first is added: the real session's.

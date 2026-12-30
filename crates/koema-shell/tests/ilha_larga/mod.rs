@@ -716,6 +716,22 @@ fn the_name_between_two_verses_does_not_take_the_weather_the_verses_leave() {
     );
 }
 
+/// The file's `[offset:]` moves the verses the player announces, both ways.
+#[test]
+fn the_offset_of_the_lyrics_moves_the_verse_the_ilha_shows() {
+    let mut world = verses_world("ilha-larga-offset", "");
+    let text = "[00:00.00]primeiro\n[05:00.00]segundo";
+    announce(&mut world, &format!("[offset:+300000]\n{text}"), "segundo");
+    announce(&mut world, &format!("[offset:-300000]\n{text}"), SONG);
+}
+
+/// A verse and its translation at one time: the Ilha shows the verse, the first in the file.
+#[test]
+fn of_a_verse_and_its_translation_the_ilha_shows_the_verse() {
+    let mut world = verses_world("ilha-larga-traducao", "");
+    announce(&mut world, "[00:00.00]verso\n[00:00.00]tradução", "verso");
+}
+
 /// Lyrics with no times never take the title's place, and no room is kept for them.
 #[test]
 fn lyrics_with_no_times_keep_no_room_in_the_title() {

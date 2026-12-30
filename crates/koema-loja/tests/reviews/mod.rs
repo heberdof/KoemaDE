@@ -7,7 +7,10 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::server::{Reply, Server};
+use crate::{
+    keyboard_elsewhere::{SEARCH, focused},
+    server::{Reply, Server},
+};
 
 const STATE_FILE: &str = "home/.local/state/koema/odrs-user";
 
@@ -160,6 +163,37 @@ fn an_empty_and_an_offline_page_say_it_in_one_quiet_sentence_and_no_stars_come()
 }
 
 #[test]
+fn the_window_to_write_a_review_and_the_line_of_the_fila_on_the_page_leave_no_widget_alive() {
+    let server = Server::start();
+    server.set("GET /ratings", ratings());
+    server.set("POST /fetch", Reply::json(json!([])));
+    let (setup, sobras) = counting_what_is_left("sobras-escrever-conta", setup(&server));
+    let (mut koema_comp, mut loja, world) = open("sobras-escrever", &setup);
+    cantiga(&mut koema_comp, &mut loja, &world);
+    // the page stays open all along: closing the window is what has the count written
+    let write_and_cancel = |koema_comp: &mut KoemaComp, loja: &mut Loja| {
+        koema_comp.wait(loja, Duration::from_secs(1));
+        let _ = std::fs::remove_file(&sobras);
+        let screen = koema_comp.until(loja, &world.seen, "the button", |s| s.find("button", "Escrever uma avaliação").is_some());
+        seen_click(&world, &screen, "button", "Escrever uma avaliação");
+        let card = koema_comp.until(loja, &world.seen, "the card", |s| s.find("button", "Enviar").is_some());
+        seen_click(&world, &card, "button", "Cancelar");
+        koema_comp.run_until(loja, "the count of what is left", |_| std::fs::read_to_string(&sobras).is_ok_and(|text| text.ends_with('\n')));
+        std::fs::read_to_string(&sobras).unwrap()
+    };
+    let left = write_and_cancel(&mut koema_comp, &mut loja);
+    assert!(left.starts_with("0 "), "widgets of the window are alive: {left}");
+    // the question of the removal is asked in the line, which goes with Cancelar
+    let screen = koema_comp.until(&mut loja, &world.seen, "Remover", |s| s.find("button", "Remover").is_some());
+    seen_click(&world, &screen, "button", "Remover");
+    let screen = koema_comp.until(&mut loja, &world.seen, "the question", |s| s.find("button", "Cancelar").is_some());
+    seen_click(&world, &screen, "button", "Cancelar");
+    koema_comp.until(&mut loja, &world.seen, "Remover again", |s| s.find("button", "Cancelar").is_none() && s.find("button", "Remover").is_some());
+    let left = write_and_cancel(&mut koema_comp, &mut loja);
+    assert!(left.starts_with("0 "), "widgets of the line are alive: {left}");
+}
+
+#[test]
 fn a_review_is_written_only_for_an_installed_app_and_nothing_is_sent_before_enviar() {
     let server = Server::start();
     server.set("GET /ratings", ratings());
@@ -249,6 +283,123 @@ fn a_review_is_written_only_for_an_installed_app_and_nothing_is_sent_before_envi
     assert_eq!(body["user_display"], "maria");
     assert_eq!(body.as_object().unwrap().len(), 9);
     assert_eq!(loja.ended, None);
+}
+
+/// Opens the page of Cantiga, writes a review and sends it.
+fn send_a_review(koema_comp: &mut KoemaComp, loja: &mut Loja, world: &World) {
+    cantiga(koema_comp, loja, world);
+    let screen = koema_comp.until(loja, &world.seen, "the button", |s| s.find("button", "Escrever uma avaliação").is_some());
+    seen_click(world, &screen, "button", "Escrever uma avaliação");
+    koema_comp.until(loja, &world.seen, "the stars", |s| s.find("toggle button", "1 estrela").is_some_and(|b| b.focused));
+    press(koema_comp, loja, TAB, 4);
+    koema_comp.type_key(loja, SPACE);
+    koema_comp.type_key(loja, TAB);
+    koema_comp.type_text(loja, "otimo app");
+    koema_comp.type_key(loja, TAB);
+    koema_comp.type_text(loja, "gostei muito");
+    let card = koema_comp.until(loja, &world.seen, "Enviar", |s| s.find("button", "Enviar").is_some_and(|b| b.sensitive));
+    seen_click(world, &card, "button", "Enviar");
+}
+
+/// Opens the page of Cantiga and votes on its first review, through the card of the first vote.
+fn send_a_vote(koema_comp: &mut KoemaComp, loja: &mut Loja, world: &World) {
+    cantiga(koema_comp, loja, world);
+    let screen = koema_comp.until(loja, &world.seen, "the reviews", |s| s.says("Titulo 3"));
+    seen_click(world, &screen, "button", "Útil");
+    let card = koema_comp.until(loja, &world.seen, "Votar", |s| s.find("button", "Votar").is_some_and(|b| b.sensitive));
+    seen_click(world, &card, "button", "Votar");
+}
+
+/// Waits until the service has the request on `path`, which it holds; then the person goes to the search, or stays.
+fn held_and_away(koema_comp: &mut KoemaComp, loja: &mut Loja, world: &World, server: &Server, path: &str, away: bool) {
+    koema_comp.run_until(loja, "the service has it", |_| server.requests().iter().any(|r| r.path == path));
+    koema_comp.wait(loja, Duration::from_millis(500));
+    if away {
+        koema_comp.chord(loja, &[CTRL, F]);
+        koema_comp.until(loja, &world.seen, "the search", |s| focused(s) == SEARCH);
+    }
+}
+
+/// What has the keyboard and what was said once the answer is on the page, and the second it waits is over.
+fn after_the_answer(koema_comp: &mut KoemaComp, loja: &mut Loja, world: &World, said: &seen::Announcements, words: &str) -> (String, Vec<String>) {
+    koema_comp.until(loja, &world.seen, words, |s| !names_with(s, words).is_empty());
+    koema_comp.wait(loja, Duration::from_millis(1500));
+    (focused(&koema_comp.read(loja, &world.seen)), said.take())
+}
+
+#[test]
+fn a_review_that_is_answered_is_said_and_leaves_the_keyboard_where_it_was() {
+    let (thanks, refused) = ("Obrigado! A sua avaliação foi enviada.", "Não foi enviada.");
+    for (away, reply, words) in [
+        (true, json!({"success": true, "review_id": 41}), thanks),
+        (true, json!({"success": false, "msg": "no"}), refused),
+        (false, json!({"success": true, "review_id": 41}), thanks),
+    ] {
+        let server = Server::start();
+        server.set("GET /ratings", ratings());
+        server.set("POST /fetch", Reply::json(json!([])));
+        server.set("POST /submit", Reply::Held);
+        let (mut koema_comp, mut loja, world) = open("avaliacao-longe", &setup(&server));
+        send_a_review(&mut koema_comp, &mut loja, &world);
+        held_and_away(&mut koema_comp, &mut loja, &world, &server, "/submit", away);
+        let said = world.seen.announcements();
+        server.set("POST /submit", Reply::json(reply));
+        judge(after_the_answer(&mut koema_comp, &mut loja, &world, &said, words), away, words);
+    }
+}
+
+#[test]
+fn a_vote_that_is_answered_is_said_and_leaves_the_keyboard_where_it_was() {
+    let (thanks, refused) = ("Você votou nesta avaliação. Obrigado.", "O serviço");
+    for (away, reply, words) in [
+        (true, json!({"success": true, "msg": "ok"}), thanks),
+        (true, json!({"success": false, "msg": "no"}), refused),
+        (false, json!({"success": true, "msg": "ok"}), thanks),
+    ] {
+        let server = Server::start();
+        server.set("GET /ratings", ratings());
+        server.set("POST /fetch", many(3));
+        server.set("POST /upvote", Reply::Held);
+        let (mut koema_comp, mut loja, world) = open("voto-longe", &setup(&server));
+        send_a_vote(&mut koema_comp, &mut loja, &world);
+        held_and_away(&mut koema_comp, &mut loja, &world, &server, "/upvote", away);
+        let said = world.seen.announcements();
+        server.set("POST /upvote", Reply::json(reply));
+        judge(after_the_answer(&mut koema_comp, &mut loja, &world, &said, words), away, words);
+    }
+}
+
+/// A service that answers at once does so while the card closes and the keyboard goes back to the page, which stops a
+/// screen reader: the answer waits a second for that, and is said after it.
+#[test]
+fn an_answer_that_comes_at_once_is_said_after_the_keyboard_has_settled() {
+    type Send = fn(&mut KoemaComp, &mut Loja, &World);
+    let review = ("/submit", json!({"success": true, "review_id": 41}), send_a_review as Send, "Obrigado! A sua avaliação foi enviada.");
+    let vote = ("/upvote", json!({"success": true, "msg": "ok"}), send_a_vote as Send, "Você votou nesta avaliação. Obrigado.");
+    for (path, reply, send, words) in [review, vote] {
+        let server = Server::start();
+        server.set("GET /ratings", ratings());
+        server.set("POST /fetch", many(3));
+        server.set(&format!("POST {path}"), Reply::json(reply));
+        let (mut koema_comp, mut loja, world) = open("resposta-na-hora", &setup(&server));
+        let said = world.seen.announcements();
+        send(&mut koema_comp, &mut loja, &world);
+        let heard = std::cell::RefCell::new(Vec::new());
+        koema_comp.run_until(&mut loja, "it is said", |_| {
+            heard.borrow_mut().extend(said.take());
+            !heard.borrow().is_empty()
+        });
+        let after = server.requests().iter().find(|r| r.path == path).unwrap().came.elapsed();
+        assert!(after > Duration::from_millis(900), "{path}: {heard:?} said after {after:?}");
+        let (keyboard, more) = after_the_answer(&mut koema_comp, &mut loja, &world, &said, words);
+        assert_eq!((keyboard.as_str(), heard.into_inner(), more), ("group Cantiga", vec![words.to_owned()], vec![]), "{path}");
+    }
+}
+
+/// The keyboard is where the person had it, the search or the page, and the answer is heard once.
+fn judge((keyboard, said): (String, Vec<String>), away: bool, words: &str) {
+    assert_eq!(keyboard, if away { SEARCH } else { "group Cantiga" }, "said: {said:?}");
+    assert!(said.len() == 1 && said[0].starts_with(words), "{said:?}");
 }
 
 #[test]
@@ -409,4 +560,139 @@ fn pictures_of_the_reviews() {
     seen_click(&world, &screen, "button", "Escrever uma avaliação");
     koema_comp.until(&mut loja, &world.seen, "the card", |s| s.find("heading", "Escrever uma avaliação").is_some());
     pictures::shoot(&mut koema_comp, &mut loja, &mut camera, "avaliacoes-escrever-estreita");
+}
+
+fn accepted() -> Reply {
+    Reply::json(json!({"success": true, "review_id": 41, "msg": "ok"}))
+}
+
+/// The page of Cantiga with three reviews, for a service that answers a review and a vote only when let.
+fn slow_service(name: &str) -> (Server, KoemaComp, Loja, World) {
+    let server = Server::start();
+    server.set("GET /ratings", ratings());
+    server.set("POST /fetch", many(3));
+    for route in ["POST /submit", "POST /upvote"] {
+        server.set(route, Reply::Held);
+    }
+    let (koema_comp, loja, world) = open(name, &setup(&server));
+    (server, koema_comp, loja, world)
+}
+
+/// An installation starts, and `finish` of the made-up PackageKit makes the page that is open again.
+fn something_installs(koema_comp: &mut KoemaComp, loja: &mut Loja, world: &World) {
+    flatpak::open_card(koema_comp, loja, world, "compilador", "Compilador Fácil");
+    flatpak::press(koema_comp, loja, world, "Instalar");
+    koema_comp.run_until(loja, "it runs", |_| world.packagekit.as_ref().unwrap().updating());
+    koema_comp.chord(loja, &[CTRL, F]);
+    for _ in 0.."compilador".len() {
+        koema_comp.type_key(loja, BACKSPACE);
+    }
+}
+
+/// The page is made again while the review is on its way: the new one still says so, and says and tells the answer.
+#[test]
+fn the_page_made_again_while_a_review_goes_still_says_so_and_then_the_answer() {
+    let (server, mut koema_comp, mut loja, world) = slow_service("avaliar-refeita");
+    something_installs(&mut koema_comp, &mut loja, &world);
+    send_a_review(&mut koema_comp, &mut loja, &world);
+    held_and_away(&mut koema_comp, &mut loja, &world, &server, "/submit", false);
+    world.packagekit.as_ref().unwrap().finish();
+    koema_comp.wait(&mut loja, Duration::from_secs(2));
+    let page = koema_comp.read(&mut loja, &world.seen);
+    let write = |s: &seen::Screen| s.find("button", "Escrever uma avaliação").unwrap().sensitive;
+    assert!(page.says("Enviando a sua avaliação…") && !write(&page), "{}", page.dump());
+    let said = world.seen.announcements();
+    server.set("POST /submit", accepted());
+    let page = koema_comp.until(&mut loja, &world.seen, "the answer", |s| s.says("Obrigado! A sua avaliação foi enviada."));
+    assert!(write(&page), "{}", page.dump());
+    koema_comp.wait(&mut loja, Duration::from_secs(2));
+    assert_eq!(said.take(), ["Obrigado! A sua avaliação foi enviada."]);
+}
+
+/// The same for a vote: it is not asked for twice, and the new page says that it was given.
+#[test]
+fn the_page_made_again_while_a_vote_goes_says_the_answer() {
+    let (server, mut koema_comp, mut loja, world) = slow_service("votar-refeita");
+    something_installs(&mut koema_comp, &mut loja, &world);
+    send_a_vote(&mut koema_comp, &mut loja, &world);
+    held_and_away(&mut koema_comp, &mut loja, &world, &server, "/upvote", false);
+    world.packagekit.as_ref().unwrap().finish();
+    koema_comp.wait(&mut loja, Duration::from_secs(2));
+    let page = koema_comp.read(&mut loja, &world.seen);
+    assert_eq!(page.all("button").iter().filter(|b| b.name == "Útil" && !b.sensitive).count(), 1, "{}", page.dump());
+    let said = world.seen.announcements();
+    server.set("POST /upvote", accepted());
+    koema_comp.until(&mut loja, &world.seen, "the answer", |s| s.says("Você votou nesta avaliação. Obrigado."));
+    koema_comp.wait(&mut loja, Duration::from_secs(2));
+    assert_eq!(said.take(), ["Você votou nesta avaliação. Obrigado."]);
+}
+
+/// Who left the page finds the answer there on coming back.
+#[test]
+fn the_answer_to_a_review_that_came_with_the_person_elsewhere_is_there_on_coming_back() {
+    let (server, mut koema_comp, mut loja, world) = slow_service("avaliar-volta");
+    send_a_review(&mut koema_comp, &mut loja, &world);
+    held_and_away(&mut koema_comp, &mut loja, &world, &server, "/submit", false);
+    pictures::section(&mut koema_comp, &mut loja, &world, "Configurações");
+    server.set("POST /submit", accepted());
+    koema_comp.wait(&mut loja, Duration::from_secs(2));
+    koema_comp.chord(&mut loja, &[CTRL, F]);
+    for _ in 0.."cantiga".len() {
+        koema_comp.type_key(&mut loja, BACKSPACE);
+    }
+    cantiga(&mut koema_comp, &mut loja, &world);
+    koema_comp.until(&mut loja, &world.seen, "the answer", |s| s.says("Obrigado! A sua avaliação foi enviada."));
+}
+
+/// After the first, a vote goes at once: the keyboard stays in the review while it goes and after the answer, and is
+/// never on nothing.
+#[test]
+fn a_vote_that_goes_at_once_leaves_the_keyboard_in_its_review() {
+    for (case, answer) in [("sim", accepted()), ("nao", Reply::json(json!({"success": false, "msg": "no"})))] {
+        let (server, mut koema_comp, mut loja, world) = slow_service(&format!("votar-de-novo-{case}"));
+        server.set("POST /upvote", accepted());
+        send_a_vote(&mut koema_comp, &mut loja, &world);
+        koema_comp.until(&mut loja, &world.seen, "voted", |s| s.says("Você votou nesta avaliação. Obrigado."));
+        koema_comp.wait(&mut loja, Duration::from_millis(1500));
+        server.set("POST /upvote", Reply::Held);
+        flatpak::focus(&mut koema_comp, &mut loja, &world, "button", "Útil");
+        koema_comp.type_key(&mut loja, ENTER);
+        koema_comp.wait(&mut loja, Duration::from_secs(1));
+        let on = focused(&koema_comp.read(&mut loja, &world.seen));
+        assert!(on == "group Longo" || on.starts_with("group Titulo "), "{case}: on its way: «{on}»");
+        server.set("POST /upvote", answer);
+        koema_comp.wait(&mut loja, Duration::from_secs(2));
+        assert_eq!(focused(&koema_comp.read(&mut loja, &world.seen)), on, "{case}: answered");
+    }
+}
+
+/// "Ler tudo" goes once pressed: the keyboard stays in the review, and Tab goes on from there.
+#[test]
+fn ler_tudo_leaves_the_keyboard_in_the_review() {
+    let (_server, mut koema_comp, mut loja, world) = slow_service("ler-tudo");
+    cantiga(&mut koema_comp, &mut loja, &world);
+    koema_comp.until(&mut loja, &world.seen, "the reviews", |s| s.says("Titulo 3"));
+    flatpak::focus(&mut koema_comp, &mut loja, &world, "button", "Ler tudo");
+    koema_comp.type_key(&mut loja, ENTER);
+    let page = koema_comp.until(&mut loja, &world.seen, "the button goes", |s| s.find("button", "Ler tudo").is_none());
+    assert_eq!(focused(&page), "group Longo");
+    koema_comp.type_key(&mut loja, TAB);
+    koema_comp.wait(&mut loja, Duration::from_millis(500));
+    assert_eq!(focused(&koema_comp.read(&mut loja, &world.seen)), "button Útil");
+}
+
+/// Who stayed on the page hears that it was refused, and the keyboard is not moved.
+#[test]
+fn a_refusal_is_heard_and_leaves_the_keyboard_where_it_is() {
+    type Send = fn(&mut KoemaComp, &mut Loja, &World);
+    let refused = "O serviço recusou: no";
+    for (path, send, words) in [("/submit", send_a_review as Send, format!("Não foi enviada. {refused} O que você escreveu continua guardado: toque em Escrever uma avaliação para tentar de novo.")), ("/upvote", send_a_vote, refused.to_owned())] {
+        let (server, mut koema_comp, mut loja, world) = slow_service(&format!("recusa-{}", &path[1..]));
+        send(&mut koema_comp, &mut loja, &world);
+        held_and_away(&mut koema_comp, &mut loja, &world, &server, path, false);
+        let (said, before) = (world.seen.announcements(), focused(&koema_comp.read(&mut loja, &world.seen)));
+        server.set(&format!("POST {path}"), Reply::json(json!({"success": false, "msg": "no"})));
+        koema_comp.wait(&mut loja, Duration::from_millis(2500));
+        assert_eq!((said.take(), focused(&koema_comp.read(&mut loja, &world.seen))), (vec![words], before), "{path}");
+    }
 }

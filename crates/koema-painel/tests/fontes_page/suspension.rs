@@ -227,27 +227,43 @@ fn a_list_that_cannot_be_read_is_said_during_a_suspension_too() {
     assert!(!page.says("O sistema está atualizado"), "{}", page.dump());
 }
 
+/// A fetch that ends when the sender says so, one end for each word sent; after ten seconds by
+/// itself, as long as the stand-in waits for it.
+fn held_fetch() -> (std::sync::mpsc::Sender<()>, Fetch) {
+    let (answer, told) = std::sync::mpsc::channel();
+    let fetch = Fetch::Ends(Box::new(move || {
+        let _ = told.recv_timeout(Duration::from_secs(10));
+    }));
+    (answer, fetch)
+}
+
 /// The list is being read again when the wait for the state ends: nothing starts, and the page says so.
 #[test]
 fn a_click_that_could_not_start_the_update_says_so() {
+    // the fetch ends when the test says so, not by a clock: the list must be held before that
+    let (answer, fetch) = held_fetch();
     let (mut koema_comp, mut painel, config, seen, fake) =
         open_updates_with("suspensao-ocupado", Some(two_updates()), |runtime_dir| put(runtime_dir, &released()));
     let pkexec = Pkexec::start(
         &runtime_of(&config).join("bin"),
-        Fetch::Ends(Box::new(|| thread::sleep(Duration::from_millis(1500)))),
+        fetch,
     );
     let pk = fake.packagekit.as_ref().unwrap();
     koema_comp.atualizacoes(&mut painel, &seen);
     let page = koema_comp.until(&mut painel, &seen, "the list", |page| button(page, "Atualizar tudo"));
     seen.click(page.find("button", "Atualizar tudo").unwrap());
-    koema_comp.until(&mut painel, &seen, "the wait", |_| !pkexec.asked().is_empty());
+    let log = runtime_of(&config).join("painel.log");
+    // no reading of the page in these two waits: one takes seconds on a loaded machine
+    koema_comp.run_until(&mut painel, &log, "the wait", |_| !pkexec.asked().is_empty());
     pk.script.lock().unwrap().hold_list = true;
     pk.change_updates(two_updates());
-    koema_comp.until(&mut painel, &seen, "the list is read", |_| pk.listing());
+    koema_comp.run_until(&mut painel, &log, "the list is read", |_| pk.listing());
+    answer.send(()).unwrap();
     koema_comp.until(&mut painel, &seen, "it did not start", |page| page.says(FAILED));
     assert!(pk.asked_of("UpdatePackages").is_empty());
     pk.release_list();
     let page = koema_comp.until(&mut painel, &seen, "the button again", |page| button(page, "Atualizar tudo"));
+    answer.send(()).unwrap(); // and the second fetch ends at once
     seen.click(page.find("button", "Atualizar tudo").unwrap());
     koema_comp.until(&mut painel, &seen, "the second try", |page| pk.updating() && !page.says(FAILED));
 }
@@ -255,19 +271,25 @@ fn a_click_that_could_not_start_the_update_says_so() {
 /// What did not start was that click: with the list read again and empty, the system is up to date.
 #[test]
 fn a_click_that_could_not_start_says_nothing_of_a_list_that_is_now_empty() {
+    // the fetch ends when the test says so, not by a clock: the list must be held before that
+    let (answer, fetch) = held_fetch();
     let (mut koema_comp, mut painel, config, seen, fake) =
         open_updates_with("suspensao-ocupado-vazia", Some(two_updates()), |runtime_dir| put(runtime_dir, &released()));
     let pkexec = Pkexec::start(
         &runtime_of(&config).join("bin"),
-        Fetch::Ends(Box::new(|| thread::sleep(Duration::from_millis(1500)))),
+        fetch,
     );
     let pk = fake.packagekit.as_ref().unwrap();
     koema_comp.atualizacoes(&mut painel, &seen);
     let page = koema_comp.until(&mut painel, &seen, "the list", |page| button(page, "Atualizar tudo"));
     seen.click(page.find("button", "Atualizar tudo").unwrap());
-    koema_comp.until(&mut painel, &seen, "the wait", |_| !pkexec.asked().is_empty());
+    let log = runtime_of(&config).join("painel.log");
+    // no reading of the page in these two waits: one takes seconds on a loaded machine
+    koema_comp.run_until(&mut painel, &log, "the wait", |_| !pkexec.asked().is_empty());
     pk.script.lock().unwrap().hold_list = true;
     pk.change_updates(Vec::new());
+    koema_comp.run_until(&mut painel, &log, "the list is read", |_| pk.listing());
+    answer.send(()).unwrap();
     koema_comp.until(&mut painel, &seen, "it did not start", |page| page.says(FAILED));
     pk.release_list();
     koema_comp.until(&mut painel, &seen, "up to date", |page| page.says("O sistema está atualizado") && !page.says(FAILED));

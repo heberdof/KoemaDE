@@ -10,11 +10,12 @@
 //! that a screen reader is told.
 
 use std::{
-    cell::RefCell,
-    io,
+    cell::{Cell, RefCell},
+    io::{self, Write},
     path::PathBuf,
     rc::Rc,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use gettextrs::gettext;
@@ -99,6 +100,8 @@ struct Ui {
     restart: gtk::Button,
     power_off: gtk::Button,
     state: RefCell<State>,
+    /// Something went wrong that the screen reader has not said yet.
+    unsaid: Cell<bool>,
     client: Option<Arc<Mutex<Client>>>,
     session: Vec<String>,
     power: RefCell<Option<Power>>,
@@ -193,7 +196,7 @@ fn build(app: &gtk::Application, config: &Config) {
         safe_video.set_label(&match safe_video_reason(&command_line) {
             // the trial of a new driver or kernel never reached the screen, and GRUB came here
             Some("tentado") => gettext(
-                "Vídeo seguro: o último início não chegou à tela, e o KoemaOS voltou sozinho para este modo. O driver da placa de vídeo não foi carregado. Para consertar, entre, abra um terminal e rode: sudo koema-hw instalar",
+                "Vídeo seguro: o último início não chegou à tela, e o KoemaOS voltou sozinho para este modo. O driver da placa de vídeo não foi carregado. Para tentar de novo o mesmo driver, entre, abra um terminal e rode: sudo koema-hw instalar. Se a tela não aparecer outra vez, use este modo até sair uma versão nova do driver.",
             ),
             Some("seguro") => gettext(
                 "Vídeo seguro: depois de uma atualização faltou o driver da placa de vídeo para o kernel novo. Para consertar, entre, abra um terminal e rode: sudo koema-hw instalar",
@@ -283,6 +286,7 @@ fn build(app: &gtk::Application, config: &Config) {
             asked: false,
             user: String::new(),
         }),
+        unsaid: Cell::new(false),
         client,
         session: config.session.clone(),
         power: RefCell::default(),
@@ -364,9 +368,15 @@ fn follow_logind(ui: &Rc<Ui>) {
 impl Ui {
     /// What the person did with Enter or the button: the user typed, or an answer given.
     fn submit(self: &Rc<Self>) {
-        let (stage, busy, asked) = {
+        let (stage, busy, asked, hidden) = {
             let state = self.state.borrow();
-            (state.stage, state.busy, state.question.is_some())
+            let question = state.question.as_ref();
+            (
+                state.stage,
+                state.busy,
+                question.is_some(),
+                question.is_some_and(|question| !question.echo),
+            )
         };
         if busy {
             return;
@@ -375,6 +385,7 @@ impl Ui {
             Stage::Idle => {
                 let user = self.user.text().trim().to_owned();
                 if user.is_empty() {
+                    self.user.grab_focus();
                     return;
                 }
                 {
@@ -384,6 +395,11 @@ impl Ui {
                     state.user = user.clone();
                 }
                 self.send(Request::CreateSession { username: user });
+            }
+            // an empty password is no answer, and PAM would count it as a wrong one: Enter held down gave
+            // one at each question, and three lock the account. One without a password is asked nothing
+            Stage::Auth if hidden && self.answer.text_length() == 0 => {
+                self.answer.grab_focus();
             }
             Stage::Auth if asked => {
                 // the password leaves the entry only here, and the entry is emptied after it
@@ -449,6 +465,7 @@ impl Ui {
         let reply = match reply {
             Ok(reply) => reply,
             Err(error) => {
+                self.unsaid.set(true);
                 let mut state = self.state.borrow_mut();
                 state.stage = Stage::Broken;
                 state.question = None;
@@ -512,6 +529,13 @@ impl Ui {
                 self.answer.set_text("");
             }
             (Stage::Auth | Stage::Starting, Response::Error { description, .. }) => {
+                self.unsaid.set(true);
+                // as it came, for the journal: the sentence on the screen does not say which failure it was.
+                // Only PAM's, a function and a code: greetd's own may repeat the message it was sent, and so
+                // what was typed
+                if description.starts_with("pam_") {
+                    let _ = writeln!(io::stderr(), "koema-login: {description}");
+                }
                 {
                     let mut state = self.state.borrow_mut();
                     let said = pam::failure(&description);
@@ -547,11 +571,7 @@ impl Ui {
             .filter(|control| control.is_visible() && control.is_sensitive())
             .collect();
         let count = usable.len();
-        // the keyboard of an entry is in the text inside it
-        let has_it = |control: &&gtk::Widget| {
-            control.is_focus() || control.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN)
-        };
-        let next = match usable.iter().position(has_it) {
+        let next = match usable.iter().position(|control| has_the_keyboard(control)) {
             Some(at) if back => at + count - 1,
             Some(at) => at + 1,
             None if back => count.wrapping_sub(1),
@@ -571,7 +591,35 @@ impl Ui {
         let asking = state.question.is_some() && !state.busy;
         // back from a conversation with greetd: the field is where the person types again
         let came_back = idle && !self.user.is_editable();
-        self.user.set_sensitive(idle && !state.busy);
+        let power = self.power.borrow();
+        let free = |action| {
+            power
+                .as_ref()
+                .is_some_and(|power| power_menu::allowed(power.service(), Session::default(), action))
+        };
+        let controls: [(&gtk::Widget, bool); 6] = [
+            (self.user.upcast_ref(), idle && !state.busy),
+            (self.answer.upcast_ref(), asking),
+            (self.enter.upcast_ref(), !state.busy && (idle || asking)),
+            (
+                self.cancel.upcast_ref(),
+                !state.busy && state.stage == Stage::Auth,
+            ),
+            (self.restart.upcast_ref(), free(Action::Restart)),
+            (self.power_off.upcast_ref(), free(Action::PowerOff)),
+        ];
+        // GTK hands the keyboard of a control that is hidden, as the answer's field is below, to the
+        // next one, and the next key would press it: a second Enter restarted the computer
+        if controls
+            .iter()
+            .any(|(control, usable)| !usable && has_the_keyboard(control))
+        {
+            gtk::prelude::RootExt::set_focus(&self.window, None::<&gtk::Widget>);
+        }
+        let was_asked = self.answer.is_sensitive();
+        for (control, usable) in controls {
+            control.set_sensitive(usable);
+        }
         self.user.set_editable(idle);
         match &state.question {
             Some(question) => {
@@ -592,39 +640,50 @@ impl Ui {
                 self.answer.set_visible(false);
             }
         }
-        let was_asked = self.answer.is_sensitive();
-        self.answer.set_sensitive(asking);
-        self.enter.set_sensitive(!state.busy && (idle || asking));
         self.cancel
             .set_visible(!matches!(state.stage, Stage::Idle | Stage::Broken));
-        self.cancel
-            .set_sensitive(!state.busy && state.stage == Stage::Auth);
         let power_error = self.power_error.borrow();
         let (notices, errors) = lines(&state, power_error.as_deref());
         self.notices.set_label(&notices);
         self.notices.set_visible(!notices.is_empty());
         self.notes.set_label(&errors);
         self.notes.set_visible(!errors.is_empty());
-        let power = self.power.borrow();
-        let free = |action| {
-            power
-                .as_ref()
-                .is_some_and(|power| power_menu::allowed(power.service(), Session::default(), action))
-        };
-        self.restart.set_sensitive(free(Action::Restart));
-        self.power_off.set_sensitive(free(Action::PowerOff));
         // the keyboard goes where the person types next
-        if asking && !was_asked {
+        let nowhere = gtk::prelude::RootExt::focus(&self.window).is_none();
+        if asking && (!was_asked || nowhere) {
             self.answer.grab_focus();
         } else if idle
             && !state.busy
             // a refresh takes the keyboard from nothing of the screen: not from a power button,
             // nor from the field, whose text a new focus would select
-            && (came_back || gtk::prelude::RootExt::focus(&self.window).is_none())
+            && (came_back || nowhere)
         {
             self.user.grab_focus();
         }
+        // once greetd is done with it, as it is on the screen: what PAM said of the account is why
+        if !state.busy && self.unsaid.take() {
+            let (notices, errors) = lines(&state, None);
+            say_refusal(&self.window, &format!("{notices}\n{errors}"));
+        }
     }
+}
+
+/// Has the screen reader say why the password was refused, in the words the screen shows: nobody goes
+/// to look for them. The lock screen says its own with it too.
+pub fn say_refusal(window: &gtk::ApplicationWindow, said: &str) {
+    let (window, said) = (window.downgrade(), said.trim().to_owned());
+    // shortcut: a second for the keyboard to be back in the field, since a screen reader stops talking
+    // when the keyboard moves; wait for the move itself if a slow machine cuts it
+    glib::timeout_add_local_once(Duration::from_secs(1), move || {
+        if let Some(window) = window.upgrade() {
+            koema_shell::accessibility::announce(&window, &said);
+        }
+    });
+}
+
+/// Whether the keyboard is on `control`: that of an entry is in the text inside it.
+fn has_the_keyboard(control: &gtk::Widget) -> bool {
+    control.is_focus() || control.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN)
 }
 
 /// The two blocks of text under the field: what PAM said (a notice: the password expired, a lock's

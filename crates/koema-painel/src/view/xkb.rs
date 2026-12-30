@@ -1,10 +1,7 @@
 //! The lists of [`Control::Xkb`]: one row for each chosen, with its buttons to move it and take it
 //! out, a search to add one from the system's registry and, for the layouts, a field to try them.
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 use gettextrs::gettext;
 use gtk4::{self as gtk, prelude::*};
@@ -13,7 +10,8 @@ use koema_painel::{
     xkb::{XkbChoice, XkbList},
 };
 
-use super::{Write, clear};
+use super::Write;
+use crate::service::{self, Refocus, hold};
 
 /// The most results shown: the registry has hundreds.
 const RESULTS: usize = 30;
@@ -29,7 +27,7 @@ pub struct XkbView {
     found: Rc<RefCell<Vec<&'static XkbChoice>>>,
     write: Write,
     /// The row and the button the keyboard goes to once the list is shown again after a change.
-    refocus: Rc<Cell<Option<(usize, usize)>>>,
+    refocus: Refocus,
 }
 
 impl XkbView {
@@ -90,7 +88,25 @@ impl XkbView {
         if self.shown.borrow().as_ref() == Some(list) {
             return;
         }
-        clear(&self.rows);
+        service::make_again(&self.rows, &self.refocus, || self.fill(list));
+        self.search.set_sensitive(!list.is_full());
+        self.search.set_placeholder_text(Some(&if list.is_full() {
+            format!("{} {}", gettext("A lista está cheia; o máximo é"), list.max)
+        } else {
+            gettext("Buscar para acrescentar")
+        }));
+        self.search
+            .update_property(&[gtk::accessible::Property::Label(&format!(
+                "{}: {}",
+                gettext("Buscar para acrescentar"),
+                model.name
+            ))]);
+        self.test.set_visible(list.test_field);
+        *self.shown.borrow_mut() = Some(list.clone());
+        show_found(&self.shown, &self.found, &self.results, &self.search.text());
+    }
+
+    fn fill(&self, list: &XkbList) {
         if list.chosen.is_empty() {
             let none = gtk::Label::builder()
                 .label(&list.none)
@@ -98,13 +114,15 @@ impl XkbView {
                 .wrap(true)
                 .build();
             none.add_css_class("card-description");
-            self.rows.append(&none);
+            // a row too, which has the keyboard once the last one is taken out
+            let row = service::row(&list.none);
+            row.append(&none);
+            self.rows.append(&row);
         }
         let shown = Rc::new(list.clone());
         let last = list.chosen.len().saturating_sub(1);
         for (i, choice) in list.chosen.iter().enumerate() {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            row.add_css_class("app-row");
+            let row = service::row(&choice.name);
             let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
             text.set_hexpand(true);
             // level with the buttons, which are taller than a line of text
@@ -143,13 +161,13 @@ impl XkbView {
                     choice.name
                 ))]);
                 let (write, list, focus) = (self.write.clone(), shown.clone(), self.refocus.clone());
-                let target = match kind {
-                    0 => (i.saturating_sub(1), 0),
-                    1 => (i + 1, 1),
-                    _ => (i.min(last.saturating_sub(1)), 2),
-                };
+                let line = row.downgrade();
                 button.connect_clicked(move |_| {
-                    focus.set(Some(target));
+                    match kind {
+                        0 => focus.set(Some((i - 1, 0))),
+                        1 => focus.set(Some((i + 1, 1))),
+                        _ => line.upgrade().iter().for_each(hold),
+                    }
                     write(Some(match kind {
                         2 => list.removed(i),
                         _ => list.moved(i, kind == 0),
@@ -158,42 +176,6 @@ impl XkbView {
                 row.append(&button);
             }
             self.rows.append(&row);
-        }
-        self.search.set_sensitive(!list.is_full());
-        self.search.set_placeholder_text(Some(&if list.is_full() {
-            format!("{} {}", gettext("A lista está cheia; o máximo é"), list.max)
-        } else {
-            gettext("Buscar para acrescentar")
-        }));
-        self.search
-            .update_property(&[gtk::accessible::Property::Label(&format!(
-                "{}: {}",
-                gettext("Buscar para acrescentar"),
-                model.name
-            ))]);
-        self.test.set_visible(list.test_field);
-        *self.shown.borrow_mut() = Some(list.clone());
-        show_found(&self.shown, &self.found, &self.results, &self.search.text());
-        self.refocus_button();
-    }
-
-    /// The moved one's button, or the next one's after one taken out; another of the row's
-    /// buttons when that one cannot be used there.
-    fn refocus_button(&self) {
-        let Some((index, kind)) = self.refocus.take() else {
-            return;
-        };
-        let row = std::iter::successors(self.rows.first_child(), |w| w.next_sibling()).nth(index);
-        let buttons: Vec<gtk::Widget> =
-            std::iter::successors(row.and_then(|row| row.first_child()), |w| w.next_sibling())
-                .filter(|w| w.is::<gtk::Button>())
-                .collect();
-        if let Some(button) = buttons
-            .get(kind)
-            .filter(|b| b.is_sensitive())
-            .or(buttons.iter().find(|b| b.is_sensitive()))
-        {
-            button.grab_focus();
         }
     }
 }

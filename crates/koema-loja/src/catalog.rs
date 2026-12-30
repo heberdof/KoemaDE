@@ -252,6 +252,11 @@ pub fn session_languages() -> Vec<String> {
 /// The apps of the catalogue in `dir`, the texts in `languages`. Reading is slow (a catalogue is
 /// tens of megabytes of text): the window reads it away from its main loop.
 pub fn read(dir: &Path, languages: &[String]) -> Result<Catalog, Error> {
+    read_telling(dir, languages).map(|(catalogue, _)| catalogue)
+}
+
+/// [`read`], and whether every file was read to its end: of a broken one, some apps or all are missing.
+pub fn read_telling(dir: &Path, languages: &[String]) -> Result<(Catalog, bool), Error> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join("xml"))
         .map_err(|_| Error::Missing)?
         .filter_map(|entry| Some(entry.ok()?.path()))
@@ -275,7 +280,7 @@ pub fn read(dir: &Path, languages: &[String]) -> Result<Catalog, Error> {
     apps.sort_by_cached_key(|app| crate::search::fold(&app.name));
     match (read_any, last_error) {
         (false, Some(why)) => Err(Error::Unreadable(why)),
-        _ => Ok(Catalog { apps }),
+        (_, why) => Ok((Catalog { apps }, why.is_none())),
     }
 }
 

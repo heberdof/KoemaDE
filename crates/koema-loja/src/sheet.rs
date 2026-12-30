@@ -56,6 +56,16 @@ impl Card {
         }
     }
 
+    /// Why the guarded buttons are out of reach, for a screen reader.
+    pub fn why_not(&self, why: Option<&str>) {
+        for button in self.guarded.borrow().iter() {
+            match why {
+                Some(why) => button.update_property(&[gtk::accessible::Property::Description(why)]),
+                None => button.reset_property(gtk::AccessibleProperty::Description),
+            }
+        }
+    }
+
     fn enable(&self) {
         if self.elapsed.get() && self.ready.get() {
             for button in self.guarded.borrow().iter() {
@@ -207,10 +217,18 @@ impl Loja {
         Some(this)
     }
 
+    /// Takes `card` down when it is the one that is up.
+    pub fn close_this_card(&self, card: &Rc<Card>) {
+        if self.sheets.current.borrow().as_ref().is_some_and(|up| Rc::ptr_eq(up, card)) {
+            self.close_card();
+        }
+    }
+
     /// Takes the card down and gives the page back, the keyboard where it was.
     pub fn close_card(&self) {
         let Some(card) = self.sheets.current.borrow_mut().take() else { return };
         self.sheets.closed.set(Some(Instant::now()));
+        crate::memory::note_what_is_left(card.scrim.upcast_ref());
         if let Some(overlay) = &*self.sheets.overlay.borrow() {
             overlay.remove_overlay(&card.scrim);
             if let Some(page) = overlay.child() {

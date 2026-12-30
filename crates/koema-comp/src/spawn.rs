@@ -4,18 +4,66 @@ use std::{
     os::unix::process::CommandExt,
     process::Command,
     sync::{
-        Mutex,
+        Mutex, Once, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
 
-/// Makes `command` start with no signal blocked. Koema Comp blocks SIGTERM, SIGINT and SIGHUP to
+/// The soft limit of open files Koema Comp was started with, once it has raised its own.
+static STARTED_WITH: OnceLock<libc::rlim_t> = OnceLock::new();
+
+/// Lets Koema Comp open as many files as the system allows it. Every client costs it some, an
+/// installed system starts a program with 1024, and past the limit the session ends with it. What
+/// it starts does not get this one: see [`own_open_files`].
+pub fn raise_open_files() {
+    // once: a second caller at the same time would keep the raised limit as the one it started with
+    static RAISED: Once = Once::new();
+    // SAFETY: plain libc calls on a value on this stack
+    RAISED.call_once(|| unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+            return;
+        }
+        let started_with = std::mem::replace(&mut limit.rlim_cur, limit.rlim_max);
+        if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) == 0 {
+            let _ = STARTED_WITH.set(started_with);
+        }
+    });
+}
+
+/// Makes `command` start with the limit of open files Koema Comp was started with, not the one it
+/// raised for itself: a program that goes over every number up to the limit takes for ever with a
+/// huge one, and one that uses `select` breaks past 1024. Every program started here goes through
+/// this or [`unblock_signals`], but for XWayland, which Smithay starts: it raises its own limit to the
+/// hard one as it starts, whatever it was given.
+pub fn own_open_files(command: &mut Command) -> &mut Command {
+    let Some(&started_with) = STARTED_WITH.get() else {
+        return command;
+    };
+    // SAFETY: runs between fork and exec; both calls are async-signal-safe and allocate nothing
+    unsafe {
+        command.pre_exec(move || {
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            limit.rlim_cur = started_with;
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Makes `command` start with no signal blocked, and with [its own limit of open
+/// files](own_open_files). Koema Comp blocks SIGTERM, SIGINT and SIGHUP to
 /// read them from its event loop, and a child inherits the block: without this the Koema Shell
 /// and every app started by Koema Comp could not be ended by `kill`, nor by Ctrl + C.
 pub fn unblock_signals(command: &mut Command) -> &mut Command {
     // SAFETY: runs between fork and exec; both calls are async-signal-safe and allocate nothing
     unsafe {
-        command.pre_exec(|| {
+        own_open_files(command).pre_exec(|| {
             let mut none = std::mem::zeroed();
             libc::sigemptyset(&mut none);
             if libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()) != 0 {

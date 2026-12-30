@@ -192,13 +192,54 @@ fn came_from(offer: &Offer, site: &str) -> String {
     gettext("{primeiro}, que mandou buscar o arquivo em {site}").replacen("{primeiro}", &asked, 1).replacen("{site}", site, 1)
 }
 
-/// Moves a file over the empty one that claimed the name, also from another disk: the downloads
-/// folder may be on one.
-fn move_over(from: &Path, claimed: &mut std::fs::File, to: &Path) -> std::io::Result<()> {
-    std::fs::rename(from, to).or_else(|_| {
-        std::io::copy(&mut std::fs::File::open(from)?, claimed)?;
-        claimed.sync_all()?;
-        std::fs::remove_file(from)
+/// Makes an empty file in `dir` under `base`, or under the next free name of it: an existing file is
+/// never overwritten.
+fn claim(dir: &Path, base: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let (stem_part, ext) = match base.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
+        _ => (base, String::new()),
+    };
+    for n in 1.. {
+        let candidate = match n {
+            1 => dir.join(base),
+            n => dir.join(format!("{stem_part} ({n}){ext}")),
+        };
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(file) => return Ok((candidate, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+/// Moves `from` to a free name in `dir`; when that fails, takes the empty file away again.
+fn move_to_free_name(from: &Path, dir: &Path, base: &str) -> std::io::Result<PathBuf> {
+    let (to, _) = claim(dir, base)?;
+    std::fs::rename(from, &to).inspect_err(|_| {
+        let _ = std::fs::remove_file(&to);
+    })?;
+    Ok(to)
+}
+
+/// Moves `from` into `dir`, which may be on another disk: there it is copied under a name that ends
+/// in ".part" and gets its own name only when whole, so a copy cut in the middle never looks whole.
+fn move_into(from: &Path, dir: &Path, base: &str) -> std::io::Result<PathBuf> {
+    move_to_free_name(from, dir, base).or_else(|_| {
+        let (part, mut file) = claim(dir, &format!("{base}.part"))?;
+        let copied = std::fs::File::open(from)
+            .and_then(|mut whole| std::io::copy(&mut whole, &mut file))
+            .and_then(|_| file.sync_all())
+            .and_then(|()| move_to_free_name(&part, dir, base));
+        let to = copied.inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+        })?;
+        // the new name too reaches the disk before the screen says it is saved: the person may pull it
+        // out then. The file is whole already, so nothing that fails from here on is an error
+        let _ = file.sync_all();
+        let _ = std::fs::File::open(dir).and_then(|dir| dir.sync_all());
+        let _ = std::fs::remove_file(from);
+        Ok(to)
     })
 }
 
@@ -211,30 +252,9 @@ fn save_downloaded(from: &Path, name: &str) -> Result<PathBuf, Error> {
     let base = Path::new(name).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let base = desktop::clean_text(base.trim_start_matches('.'), 120);
     let base = if base.is_empty() { "AppImage".to_owned() } else { base };
-    let (stem_part, ext) = match base.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => (stem.to_owned(), format!(".{ext}")),
-        _ => (base.clone(), String::new()),
-    };
-    for n in 1.. {
-        let candidate = match n {
-            1 => dir.join(&base),
-            n => dir.join(format!("{stem_part} ({n}){ext}")),
-        };
-        // the name is claimed before it is used: an existing file is never overwritten
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
-            Ok(mut claimed) => {
-                if let Err(e) = move_over(from, &mut claimed, &candidate) {
-                    let _ = std::fs::remove_file(&candidate);
-                    return Err(Error::io(gettext("guardar o arquivo"), e));
-                }
-                let _ = std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o644));
-                return Ok(candidate);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(Error::io(gettext("guardar o arquivo"), e)),
-        }
-    }
-    unreachable!()
+    let saved = move_into(from, &dir, &base).map_err(|e| Error::io(gettext("guardar o arquivo"), e))?;
+    let _ = std::fs::set_permissions(&saved, std::fs::Permissions::from_mode(0o644));
+    Ok(saved)
 }
 
 fn failed(error: &Error) -> End {
@@ -664,6 +684,13 @@ impl Loja {
                     Err(end) => return end,
                 };
                 if only_save {
+                    // pressed as the download ended: nothing was saved yet
+                    if handle.cancelled() {
+                        let _ = std::fs::remove_file(&downloaded.path);
+                        return End::Cancelled;
+                    }
+                    // from here it is too late to cancel, and the button goes
+                    handle.running(None, Some(gettext("Guardando…")), false);
                     let name = offer.file_name.clone();
                     let path = downloaded.path.clone();
                     return match gio::spawn_blocking(move || save_downloaded(&path, &name)).await {
@@ -841,9 +868,10 @@ impl Loja {
         link.strip.append(&row);
         link.strip.set_visible(true);
         let submit = {
-            let (weak, entry, notice) = (Rc::downgrade(self), entry.clone(), notice.clone());
+            // held weakly: this is a handler of the field itself, which would keep it alive for ever
+            let (weak, entry, notice) = (Rc::downgrade(self), entry.downgrade(), notice.downgrade());
             move || {
-                let Some(loja) = weak.upgrade() else { return };
+                let (Some(loja), Some(entry), Some(notice)) = (weak.upgrade(), entry.upgrade(), notice.upgrade()) else { return };
                 match address::parse_pasted(&entry.text()) {
                     Ok(url) => {
                         notice.set_visible(false);
@@ -1214,10 +1242,15 @@ mod tests {
         let from = Path::new("/dev/shm").join(format!("koema-loja-mover-{}", std::process::id()));
         std::fs::write(&from, b"bytes").unwrap();
         assert_ne!(std::fs::metadata("/dev/shm").unwrap().dev(), std::fs::metadata(&here).unwrap().dev(), "the test needs two disks");
-        let to = here.join("App.AppImage");
-        let mut claimed = std::fs::OpenOptions::new().write(true).create_new(true).open(&to).unwrap();
-        move_over(&from, &mut claimed, &to).unwrap();
+        // neither a file with the name nor what an earlier cut left is written over
+        std::fs::write(here.join("App.AppImage"), b"older").unwrap();
+        std::fs::write(here.join("App.AppImage.part"), b"ol").unwrap();
+        let to = move_into(&from, &here, "App.AppImage").unwrap();
+        assert_eq!(to, here.join("App (2).AppImage"));
         assert_eq!(std::fs::read(&to).unwrap(), b"bytes");
+        assert_eq!(std::fs::read(here.join("App.AppImage")).unwrap(), b"older");
+        assert_eq!(std::fs::read(here.join("App.AppImage.part")).unwrap(), b"ol");
+        assert_eq!(std::fs::read_dir(&here).unwrap().count(), 3, "something is left behind");
         assert!(!from.exists());
         std::fs::remove_dir_all(here).unwrap();
     }

@@ -13,10 +13,10 @@ const TITLES: [&str; 3] = ["Primeira", "Segunda", "Terceira"];
 #[ignore]
 fn pictures_of_the_alternador_de_janelas_in_both_temas_over_both_papeis_de_parede() {
     let Some(mut camera) = Camera::new() else { return };
-    let runtime_dir = runtime_dir("fotos-alternador");
+    let runtime_dir = runtime_dir("fotos-alternador-janelas");
     pin(&runtime_dir, &[]);
     let config = runtime_dir.join("config/koema");
-    let seen = Seen::start("fotos-alternador");
+    let seen = Seen::start("fotos-alternador-janelas");
     let mut koema_comp = KoemaComp::new();
     let output = koema_comp.add_monitor("1", SIZE);
     let mut shell = real_shell(&runtime_dir, None, None, Some(&seen));

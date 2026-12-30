@@ -2,13 +2,13 @@
 //! Flathub, the catalogue, what a transaction would do before it does it, the transaction, the
 //! permissions in plain words, the updates and the removal. The pages and the Fila are built over it.
 //!
-//! Flatpak is not in the image (turning the Fonte on installs it), so nothing of the Loja links to
-//! libflatpak. The work is done by `koema-flatpak-ajudante`, the only thing that does, started for
-//! one job and speaking JSON lines (`protocol`); that it is missing, dies or lies is an error of its
-//! own here. The rules the whole crate keeps: the SYSTEM installation, where polkit asks for what
-//! needs it; Flathub is the only remote added, by its address and key in the code, never without
-//! checking the signatures; the person's other remotes are shown as they are and never touched; what
-//! runs is what was planned, or nothing runs; and "no permissions" never means an app is safe.
+//! The package of the Loja depends on Flatpak, but the Loja itself does not link to libflatpak. The
+//! work is done by `koema-flatpak-ajudante`, the only thing that does, started for one job and
+//! speaking JSON lines (`protocol`); that it is missing, dies or lies is an error of its own here.
+//! The rules the whole crate keeps: the SYSTEM installation, where polkit asks for what needs it;
+//! Flathub is the only remote added, by its address and key in the code, never without checking the
+//! signatures; the person's other remotes are shown as they are and never touched; what runs is
+//! what was planned, or nothing runs; and "no permissions" never means an app is safe.
 
 use std::path::PathBuf;
 

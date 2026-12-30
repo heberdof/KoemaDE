@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use koema_comp::{BTN_LEFT, frame::TITLE_BAR_HEIGHT};
 use smithay::{
+    backend::input::{ButtonState, InputTime},
     utils::Rectangle,
     wayland::{
         compositor::{SurfaceAttributes, with_states},
@@ -543,4 +544,98 @@ fn an_x11_window_is_drawn_with_the_title_bar_corners_border_and_shadow() {
     assert!(b > r + 60 && b > g + 40, "the active border, not ({r}, {g}, {b})");
     let shadow = pixel(&image, left - 4, top + 100);
     assert!(shadow[..3].iter().all(|&c| c < 26), "a shadow, not {shadow:?}");
+}
+
+/// The click after the one that closed an X11 window, or had it minimised, is nobody's: the window
+/// behind hears nothing.
+#[test]
+fn the_click_after_the_one_that_took_an_x11_window_away_is_nobodys() {
+    for minimise in [false, true] {
+        let mut koema_comp = XHeadless::new();
+        let mut behind = koema_comp.open_app(300, 200);
+        koema_comp.place(&behind, 0, 0);
+        let app = koema_comp.open_x11_app_without_frame("Na frente");
+        let window = koema_comp.x11_window(&app).unwrap();
+        koema_comp.click_at_time(100.0, 100.0, 1000);
+        if minimise {
+            let root = app.conn.setup().roots[0].root;
+            let change = intern(&app.conn, "WM_CHANGE_STATE");
+            const ICONIC: u32 = 3;
+            let event = ClientMessageEvent::new(32, app.window, change, [ICONIC, 0, 0, 0, 0]);
+            let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+            app.conn.send_event(false, root, mask, event).unwrap();
+        } else {
+            app.conn.unmap_window(app.window).unwrap();
+        }
+        app.conn.flush().unwrap();
+        koema_comp.pump_until("the window gone", |k| {
+            k.state.space.elements().all(|w| *w != window)
+        });
+        assert_eq!(koema_comp.state.is_minimized(&window), minimise);
+        koema_comp.click_at_time(100.0, 100.0, 1150);
+        koema_comp.roundtrip(&mut behind.client);
+        let heard = behind.client.events.button_presses.len();
+        assert_eq!(heard, 0, "minimise: {minimise}");
+        koema_comp.click_at_time(100.0, 100.0, 1600);
+        koema_comp.roundtrip(&mut behind.client);
+        let heard = behind.client.events.button_presses.len();
+        assert_eq!(heard, 1, "minimise: {minimise}");
+    }
+}
+
+/// The click after the one an X11 program answers by restoring its window is nobody's, as with a
+/// Wayland one.
+#[test]
+fn the_click_after_the_one_that_restored_an_x11_window_is_nobodys() {
+    let mut koema_comp = XHeadless::new();
+    let mut behind = koema_comp.open_app(300, 200);
+    koema_comp.place(&behind, 0, 0);
+    let app = koema_comp.open_x11_app_without_frame("Na frente");
+    let window = koema_comp.x11_window(&app).unwrap();
+    koema_comp
+        .state
+        .space
+        .map_element(window.clone(), (600, 300), false);
+    let ask = |action: u32| {
+        let state = intern(&app.conn, "_NET_WM_STATE");
+        let [across, down] =
+            ["HORZ", "VERT"].map(|way| intern(&app.conn, &format!("_NET_WM_STATE_MAXIMIZED_{way}")));
+        let event = ClientMessageEvent::new(32, app.window, state, [action, across, down, 1, 0]);
+        let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        let root = app.conn.setup().roots[0].root;
+        app.conn.send_event(false, root, mask, event).unwrap();
+        app.conn.flush().unwrap();
+    };
+    ask(1);
+    koema_comp.pump_until("the window maximised", |_| window.is_maximized());
+    koema_comp.click_at_time(100.0, 100.0, 1000);
+    ask(0);
+    koema_comp.pump_until("the window restored", |_| !window.is_maximized());
+    for (at, heard) in [(1150, 0), (1600, 1)] {
+        koema_comp.click_at_time(100.0, 100.0, at);
+        koema_comp.roundtrip(&mut behind.client);
+        assert_eq!(behind.client.events.button_presses.len(), heard, "at {at}");
+    }
+}
+
+/// With Koema Comp's own title bar, a click soon after a long hold on minimise is nobody's, as with
+/// a Wayland window; a slower one minimises the window behind.
+#[test]
+fn a_click_soon_after_a_long_hold_does_not_reach_the_x11_window_behind() {
+    for (after, reaches) in [(150, false), (350, true)] {
+        let mut koema_comp = XHeadless::new();
+        let apps = ["Atrás", "Na frente"].map(|title| koema_comp.open_x11_app(title, false));
+        let [behind, front] = apps.each_ref().map(|app| koema_comp.x11_window(app).unwrap());
+        koema_comp.motion(300.0 - 2.5 * 46.0, 16.0);
+        let mut click = |pressed: u32, released: u32| {
+            for (state, at) in [(ButtonState::Pressed, pressed), (ButtonState::Released, released)] {
+                let time = InputTime::from_millis(at);
+                koema_comp.state.pointer_button(BTN_LEFT, state, time);
+            }
+            [&behind, &front].map(|window| koema_comp.state.is_minimized(window))
+        };
+        assert_eq!(click(1000, 1500), [false, true]);
+        let again = 1500 + after;
+        assert_eq!(click(again, again + 50), [reaches, true], "{after} ms after");
+    }
 }

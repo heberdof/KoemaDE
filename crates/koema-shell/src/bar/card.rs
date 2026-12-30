@@ -66,8 +66,8 @@ impl Card {
         }
     }
 
-    /// Says `text` on `monitor`, in the card of the last change if it is there, and to a screen
-    /// reader; `set_icon` draws the icon. Under the Ilha, born from the widget given and told to
+    /// Says `text` on `monitor`, in the card of the last change if it is there; whoever shows it has a
+    /// screen reader say it, if that does not by itself. `set_icon` draws the icon. Under the Ilha, born from the widget given and told to
     /// `koema-comp`, when `ilha` is; else at the bottom.
     pub fn show(
         &self,
@@ -98,8 +98,6 @@ impl Card {
         };
         set_icon(&icon);
         label.set_label(text);
-        // said aloud
-        label.announce(text, gtk::AccessibleAnnouncementPriority::Medium);
         // told, before it has its layer surface, what it is born from and goes back into, as an
         // Aviso is
         if let Some((koema_comp, origin)) = ilha {

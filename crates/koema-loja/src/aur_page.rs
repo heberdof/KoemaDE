@@ -5,7 +5,7 @@
 //! interpreted), and the "Instalar" that accepts exactly what was seen. Then the dependencies' recipes
 //! are shown the same way, one by one, and only then the Fila builds and installs.
 
-use std::{cell::{Cell, RefCell}, collections::HashMap, rc::{Rc, Weak}};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, rc::{Rc, Weak}};
 
 use gettextrs::{gettext, ngettext, pgettext};
 use gtk4::{self as gtk, glib, prelude::*};
@@ -34,6 +34,8 @@ thread_local! {
     static FLOW: RefCell<Option<Flow>> = const { RefCell::new(None) };
     /// The package whose recipe changed while the person was reading: its page says so once.
     static CHANGED: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The package whose window comes back once its page says what it needs, with the label of its yes.
+    static AGAIN: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
 }
 
 /// What the person asked for and is being walked through: the recipes of the dependencies to see, and
@@ -44,6 +46,46 @@ struct Flow {
     answers: Vec<(String, String)>,
     /// The dependencies whose recipes are still to be seen, by package name.
     pending: Vec<String>,
+    shown: Said,
+    /// The yes of the package asked for: a dependency's is another one.
+    yes: String,
+}
+
+/// What the screen said would be installed when the person pressed the yes of each window of the walk.
+#[derive(Default)]
+struct Said {
+    /// The package said for each need that several answer.
+    picks: HashMap<String, String>,
+    /// With whether it comes from the AUR.
+    names: HashSet<(String, bool)>,
+}
+
+impl Said {
+    fn now(ctx: &Ctx) -> Self {
+        let mut shown = Self { names: HashSet::from([(ctx.info.name.clone(), true)]), ..Self::default() };
+        if let NeedsState::Ready(needs) = &*ctx.needs.borrow() {
+            shown.names.extend(needs.repo.iter().map(|name| (name.clone(), false)));
+            shown.names.extend(needs.aur.iter().map(|need| (need.name.clone(), true)));
+            for choice in &needs.choices {
+                shown.picks.insert(choice.need.clone(), choice.picked.clone());
+                shown.names.insert(picked_from(choice));
+            }
+        }
+        shown
+    }
+
+    /// Whether all that `needs` brings was said. A recipe that was not accepted yet has its own page to say it.
+    fn all_of(&self, needs: &Needs) -> bool {
+        let accepted = needs.aur.iter().filter(|need| need.accepted).map(|need| (need.name.clone(), true));
+        needs.repo.iter().map(|name| (name.clone(), false)).chain(accepted).all(|name| self.names.contains(&name))
+            && needs.choices.iter().all(|choice| self.picks.get(&choice.need).map_or_else(|| self.names.contains(&picked_from(choice)), |picked| *picked == choice.picked))
+    }
+}
+
+/// The package picked for a need, with whether it comes from the AUR.
+fn picked_from(choice: &Choice) -> (String, bool) {
+    let aur = choice.options.iter().any(|o| o.name == choice.picked && matches!(o.from, Where::Aur { .. }));
+    (choice.picked.clone(), aur)
 }
 
 /// What the worker brings: the AUR's word on the package, its recipe and what the checker says of it.
@@ -69,6 +111,14 @@ struct Ctx {
     alerts: gtk::Box,
     /// What the recipe needs, as last seen; whoever shows it is in `watchers`.
     needs: RefCell<NeedsState>,
+    /// How many times it was asked: only the last question is answered.
+    asked: Cell<u32>,
+    /// A question is on its way: what is said may be about to change.
+    asking: Cell<bool>,
+    /// How many times the yes was pressed: only the last one goes on.
+    yeses: Cell<u32>,
+    /// The window of the recipe.
+    window: RefCell<Weak<crate::sheet::Card>>,
     watchers: RefCell<Vec<Watcher>>,
 }
 
@@ -106,6 +156,8 @@ impl Loja {
                 *flow = None;
             }
         });
+        // taken now: a page that does not load must not leave it for a later visit
+        let again = AGAIN.with(|again| again.borrow_mut().take()).filter(|(package, _)| package == name).map(|(_, yes)| yes);
         let (cancel, weak, name) = (self.page.borrow().clone(), Rc::downgrade(self), name.to_owned());
         glib::spawn_future_local(async move {
             let (asked, stop) = (name.clone(), cancel.clone());
@@ -118,15 +170,16 @@ impl Loja {
                 body.remove(&child);
             }
             match loaded {
-                Ok(Ok(reviewed)) => loja.render_aur(&body, reviewed),
+                Ok(Ok(reviewed)) => loja.render_aur(&body, reviewed, again),
                 Ok(Err(why)) => body.append(&status("dialog-warning-symbolic", &gettext("Não consegui abrir a receita"), &why)),
                 Err(_) => body.append(&status("dialog-warning-symbolic", &gettext("Não consegui abrir a receita"), &gettext("Tente de novo daqui a pouco."))),
             }
+            loja.name_the_page();
         });
         scrolled(&column, crate::views::WIDE).upcast()
     }
 
-    fn render_aur(self: &Rc<Self>, body: &gtk::Box, reviewed: Reviewed) {
+    fn render_aur(self: &Rc<Self>, body: &gtk::Box, reviewed: Reviewed, again: Option<String>) {
         let Reviewed { info, recipe, review, system } = reviewed;
         let system = system || self.protection.borrow().can_remove(&info.name) == Some(false);
         let recipe = Rc::new(recipe);
@@ -138,6 +191,10 @@ impl Loja {
             system,
             alerts: gtk::Box::new(gtk::Orientation::Vertical, 8),
             needs: RefCell::new(NeedsState::Waiting),
+            asked: Cell::new(0),
+            asking: Cell::new(false),
+            yeses: Cell::new(0),
+            window: RefCell::default(),
             watchers: RefCell::default(),
         });
         clear(&ctx);
@@ -145,6 +202,7 @@ impl Loja {
         let (head, action) = self.aur_head(&info);
         body.append(&head);
         let slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        crate::actions::may_rest(&slot);
         if system {
             body.append(&text(
                 &gettext("{} já está nos repositórios do sistema. Uma receita do AUR não pode tomar o lugar dele, e por isso a Loja não oferece instalar esta.")
@@ -164,8 +222,21 @@ impl Loja {
         body.append(&facts(&info));
         let needs = gtk::Box::new(gtk::Orientation::Vertical, 8);
         body.append(&needs);
-        self.fill_needs(&needs, &ctx);
+        self.fill_needs(&needs, &ctx, &action);
         self.watch_actions(&ctx, &action, &slot);
+        if let Some(yes) = again.filter(|_| !system) {
+            let opened = Cell::new(false);
+            watch(&ctx, move |ctx| {
+                if !matches!(*ctx.needs.borrow(), NeedsState::Waiting)
+                    && !opened.replace(true)
+                    && let Some(loja) = ctx.loja.upgrade()
+                {
+                    let listed = matches!(*ctx.needs.borrow(), NeedsState::Ready(_));
+                    loja.open_recipe(ctx, &yes, listed.then(back));
+                }
+                !opened.get()
+            });
+        }
         // the recipe changed under the person's eyes: the window comes back, saying so
         if changed && !system {
             let said = gettext("A receita mudou enquanto você lia. Esta é a nova: leia outra vez antes de aceitar.");
@@ -191,7 +262,7 @@ impl Loja {
         badges.append(&self.badge(&info.name));
         words.append(&badges);
         head.append(&words);
-        let action = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let action = crate::actions::resting_place(&info.name);
         action.set_valign(gtk::Align::Center);
         head.append(&action);
         (head.upcast(), action)
@@ -209,20 +280,54 @@ impl Loja {
             &gettext("Ao aceitar, você diz que quer montar este programa neste computador. A senha de administrador será pedida na hora de instalar."),
             &["description-text"],
         ));
-        // what the Loja picked where several packages serve, with "Trocar"
+        // what the program needs, as the page says it, and what the Loja picked where several packages serve
+        let lines = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        content.append(&lines);
         let picks = Picks::new();
         content.append(&picks.holder());
-        watch(ctx, {
-            let picks = picks.clone();
-            move |ctx| match &*ctx.needs.borrow() {
-                _ if !picks.alive() => false,
-                NeedsState::Ready(needs) => {
+        let asking = text(&gettext("Vendo do que ele precisa…"), &["description-text"]);
+        content.append(&asking);
+        let card: Rc<RefCell<Weak<crate::sheet::Card>>> = Rc::default();
+        let show = {
+            let (picks, card, before) = (picks.clone(), card.clone(), Cell::new(ctx.asking.get()));
+            let (lines, asking) = (lines.downgrade(), asking.downgrade());
+            move |ctx: &Rc<Ctx>| {
+                let (Some(lines), Some(asking), true) = (lines.upgrade(), asking.upgrade(), picks.alive()) else { return false };
+                if let NeedsState::Ready(needs) = &*ctx.needs.borrow() {
                     picks.show(ctx, &needs.choices);
-                    true
                 }
-                _ => true,
+                while let Some(line) = lines.first_child() {
+                    lines.remove(&line);
+                }
+                let waiting = matches!(*ctx.needs.borrow(), NeedsState::Waiting);
+                let said = if waiting { Vec::new() } else { needs_said(ctx) };
+                for line in &said {
+                    lines.append(&text(line, &["description-text"]));
+                }
+                lines.set_visible(!said.is_empty());
+                let now = ctx.asking.get();
+                asking.set_visible(now);
+                if let Some(card) = card.borrow().upgrade() {
+                    card.allow(!now);
+                    card.why_not(now.then(|| asking.label()).as_deref());
+                }
+                // heard too: why the yes is out of reach when that lasts, and what the program needs once it is back
+                if before.replace(now) && !now {
+                    crate::actions::announce_once_settled(&lines, said.join(" "));
+                } else if now {
+                    let (ctx, asked, asking) = (Rc::downgrade(ctx), ctx.asked.get(), asking.downgrade());
+                    glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+                        if let (Some(ctx), Some(asking)) = (ctx.upgrade(), asking.upgrade())
+                            && ctx.asking.get()
+                            && ctx.asked.get() == asked
+                        {
+                            crate::actions::announce_once_settled(&asking, asking.label().into());
+                        }
+                    });
+                }
+                true
             }
-        });
+        };
         // the files are put together when first asked for, by the button or by a finding's line
         let files = Rc::new(RefCell::new(HashMap::new()));
         let recipe = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -263,20 +368,23 @@ impl Loja {
             .child(&content)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
-            .max_content_height(480)
+            .max_content_height((self.window.height() - 240).max(200))
             .build();
         let go = {
-            let ctx = ctx.clone();
+            let (ctx, label) = (ctx.clone(), yes.to_owned());
             crate::sheet::Choice::yes(yes, move || {
-                let ctx = ctx.clone();
-                glib::spawn_future_local(async move { accept_and_go(ctx).await });
+                // before the acceptance, which takes its time: what is said after the yes was not read
+                let (ctx, shown, label) = (ctx.clone(), Said::now(&ctx), label.clone());
+                glib::spawn_future_local(async move { accept_and_go(ctx, shown, &label).await });
             })
         };
         let choices = vec![go, crate::sheet::Choice::new(&gettext("Cancelar"), || {})];
         let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
         body.append(&scroll);
-        if let Some(card) = self.open_card(&gettext("Receita da comunidade (AUR)"), &body, choices) {
-            card.ready();
+        if let Some(up) = self.open_card(&gettext("Receita da comunidade (AUR)"), &body, choices) {
+            *card.borrow_mut() = Rc::downgrade(&up);
+            *ctx.window.borrow_mut() = Rc::downgrade(&up);
+            watch(ctx, show);
         }
     }
 }
@@ -501,13 +609,66 @@ impl FileView {
         if let Some(start) = buffer.iter_at_line(*at) {
             let mut end = start;
             end.forward_to_line_end();
+            // the cursor at the start of the line, the rest of it selected
             buffer.select_range(&start, &end);
-            let mark = buffer.create_mark(None, &start, true);
-            view.scroll_mark_onscreen(&mark);
-            buffer.delete_mark(&mark);
-            view.grab_focus();
+            bring_the_cursor_into_sight(view);
         }
     }
+}
+
+/// Gives `view` the keyboard and scrolls, in its own box and in the window, to the line of its cursor. The
+/// view may have been put on the window just now: what is scrolled before it has its size and its place is
+/// lost, so it is done at each frame until nothing moves any more.
+fn bring_the_cursor_into_sight(view: &gtk::TextView) {
+    /// Frames in a row with everything in the same place, and longer than any window takes to get there, in
+    /// microseconds of the frame clock: a fast monitor has more frames, not more time.
+    const STILL: u32 = 3;
+    const AT_MOST: i64 = 1_000_000;
+    let of = |widget: &gtk::Widget| widget.parent().and_then(|parent| parent.ancestor(gtk::ScrolledWindow::static_type())).and_downcast::<gtk::ScrolledWindow>();
+    let Some(file) = of(view.upcast_ref()) else { return };
+    let Some(window) = of(file.upcast_ref()) else { return };
+    let Some(viewport) = window.child().and_downcast::<gtk::Viewport>() else { return };
+    // the window's own scroll to what takes the keyboard goes by a place that is not known yet
+    viewport.set_scroll_to_focus(false);
+    view.grab_focus();
+    viewport.set_scroll_to_focus(true);
+    let (began, still, before) = (Cell::new(None), Cell::new(0), Cell::new(None));
+    // held weakly: the view holds this, and a window closed meanwhile would stay in memory with it
+    let (file, window, viewport) = (file.downgrade(), window.downgrade(), viewport.downgrade());
+    view.add_tick_callback(move |view, clock| {
+        let (Some(file), Some(window), Some(viewport)) = (file.upgrade(), window.upgrade(), viewport.upgrade()) else { return glib::ControlFlow::Break };
+        // whoever went on to something else is not brought back
+        if !view.is_focus() {
+            return glib::ControlFlow::Break;
+        }
+        let now = clock.frame_time();
+        let first = began.get().unwrap_or(now);
+        began.set(Some(first));
+        let there = (view.height() > 0).then(|| {
+            view.scroll_mark_onscreen(&view.buffer().get_insert());
+            // the place in the content, which does not change as the window scrolls
+            let place = file.compute_bounds(&viewport.child()?)?;
+            let (top, height) = (f64::from(place.y()), f64::from(place.height()));
+            let line = view.iter_location(&view.buffer().iter_at_mark(&view.buffer().get_insert()));
+            let line_top = top + f64::from(view.buffer_to_window_coords(gtk::TextWindowType::Widget, 0, line.y()).1);
+            let scroll = window.vadjustment();
+            let found = scroll.value();
+            // the whole file's box when it fits, and the line whatever fits
+            scroll.clamp_page(top, top + height);
+            scroll.clamp_page(line_top, line_top + f64::from(line.height()));
+            // a scroll that was under way (to the button just pressed, reached by Tab) goes on over `clamp_page`;
+            // setting the value ends it. A frame that had something to put back is not a still one
+            scroll.set_value(scroll.value());
+            Some((line_top, found, found == scroll.value()))
+        });
+        let there = there.flatten();
+        let same = there == before.replace(there);
+        still.set(if same && there.is_some_and(|(.., kept)| kept) { still.get() + 1 } else { 0 });
+        match still.get() >= STILL || now - first >= AT_MOST {
+            true => glib::ControlFlow::Break,
+            false => glib::ControlFlow::Continue,
+        }
+    });
 }
 
 /// An expander named for the file, size and hint; the text of the file goes in when it is first opened.
@@ -532,7 +693,7 @@ fn file_view(file: &koema_aur::File, open: bool, files: &Rc<RefCell<HashMap<Stri
         if slot_ref.borrow().is_some() {
             return;
         }
-        let (shown, starts) = cut_lines(&koema_aur::marks::visible_bytes(&bytes));
+        let (shown, starts) = cut_lines(&koema_aur::marks::visible_recipe_bytes(&bytes));
         let (view, scroll) = text_view(&shown, &label);
         holder_ref.append(&scroll);
         *slot_ref.borrow_mut() = Some((view, starts));
@@ -578,36 +739,44 @@ fn load(name: &str, cancel: &gio::Cancellable) -> Result<Reviewed, String> {
 
 impl Loja {
     /// What the package needs, said before the person accepts anything.
-    fn fill_needs(self: &Rc<Self>, holder: &gtk::Box, ctx: &Rc<Ctx>) {
+    fn fill_needs(self: &Rc<Self>, holder: &gtk::Box, ctx: &Rc<Ctx>, action: &gtk::Box) {
         let (section, group) = layout::section(&gettext("O que ele precisa"));
         holder.append(&section);
         let picks = Picks::new();
         let (lines, marker) = (RefCell::new(Vec::<gtk::Widget>::new()), holder.downgrade());
+        // what is said is made again in a place of its own, before the picks: these never leave the card, or the
+        // keyboard on "Trocar" would be lost
+        let sentences = layout::Group::new();
+        sentences.root.set_css_classes(&[]);
+        group.append(&sentences.root);
         group.append(&picks.holder());
+        // what is on its way is not changed: the picks are only read until the order ends
+        let order = {
+            let (picks, action, loja, key) = (picks.clone(), action.downgrade(), Rc::downgrade(self), key(&ctx.info.name));
+            move || {
+                let (Some(loja), Some(action), true) = (loja.upgrade(), action.upgrade(), picks.alive()) else { return false };
+                picks.allow(!loja.queue.of(&key).is_some_and(|task| task.state().active()), &action);
+                true
+            }
+        };
+        order();
+        self.watch_page(order);
         watch(ctx, move |ctx| {
             if marker.upgrade().is_none() || !picks.alive() {
                 return false;
             }
             for line in lines.take() {
-                group.remove(&line);
+                sentences.remove(&line);
             }
-            let mut said = Vec::new();
-            match &*ctx.needs.borrow() {
-                NeedsState::Waiting => said.push(gettext("Vendo do que ele precisa…")),
-                NeedsState::Failed(why) => said.push(gettext("Não consegui ver do que ele precisa: {}").replace("{}", why)),
-                NeedsState::Ready(needs) => {
-                    said = needs_lines(needs, &ctx.recipe);
-                    picks.show(ctx, &needs.choices);
-                }
+            if let NeedsState::Ready(needs) = &*ctx.needs.borrow() {
+                picks.show(ctx, &needs.choices);
             }
-            // the picks come after what is said of the needs
-            group.remove(&picks.holder());
+            let said = needs_said(ctx);
             for line in said {
                 let line = paragraph(&line);
-                group.append(&line);
+                sentences.append(&line);
                 lines.borrow_mut().push(line);
             }
-            group.append(&picks.holder());
             true
         });
         load_needs(ctx);
@@ -650,14 +819,20 @@ impl Loja {
             return;
         }
         *built.borrow_mut() = state;
-        let had_focus = action.focus_child().is_some() || slot.focus_child().is_some();
+        let had_focus = crate::actions::has_keyboard(action) || crate::loja::inside(slot);
+        let pressed = crate::actions::focused_label(action);
+        // both before the keyboard is moved: GTK takes it from a place still hidden and hands it on
+        slot.set_visible(pending.is_some());
+        action.set_visible(!busy);
+        if had_focus {
+            // what had the keyboard goes: it rests here, and GTK does not hand it on
+            crate::actions::rest_on(if pending.is_some() { slot } else { action });
+        }
         for parent in [action, slot] {
             while let Some(child) = parent.first_child() {
                 parent.remove(&child);
             }
         }
-        slot.set_visible(pending.is_some());
-        action.set_visible(!busy);
         if let Some(task) = pending {
             let card = layout::Group::new();
             card.append(&self.task_line(&task, had_focus));
@@ -700,15 +875,9 @@ impl Loja {
                 action.append(&go);
             }
         }
-        if had_focus {
-            let weak = action.downgrade();
-            glib::idle_add_local_once(move || {
-                if let Some(action) = weak.upgrade()
-                    && let Some(button) = crate::sheet::last_button(action.upcast_ref())
-                {
-                    button.grab_focus();
-                }
-            });
+        // the line of a request that ended badly keeps the keyboard it has
+        if had_focus && slot.first_child().is_none() {
+            crate::actions::rest(action, pressed);
         }
     }
 
@@ -801,24 +970,37 @@ async fn forget_when_gone(client: &koema_loja::packagekit::Client, name: &str) {
     .await;
 }
 
+/// What the page and the window say of the needs now.
+fn needs_said(ctx: &Ctx) -> Vec<String> {
+    match &*ctx.needs.borrow() {
+        NeedsState::Waiting => vec![gettext("Vendo do que ele precisa…")],
+        NeedsState::Failed(why) => vec![gettext("Não consegui ver do que ele precisa: {}").replace("{}", why)],
+        NeedsState::Ready(needs) => needs_lines(needs, &ctx.recipe),
+    }
+}
+
 /// What is said of the needs before anything is accepted: how many recipes are to be seen, what comes
 /// from the repositories, what is only for building, and what stops it.
 fn needs_lines(needs: &Needs, recipe: &Recipe) -> Vec<String> {
     let mut lines = Vec::new();
     let to_see: Vec<&str> = needs.aur.iter().filter(|n| !n.accepted).map(|n| n.name.as_str()).collect();
-    let seen = needs.aur.iter().filter(|n| n.accepted).count();
-    match (to_see.len(), seen) {
-        (0, 0) => lines.push(gettext("Não precisa de nada de outras receitas do AUR.")),
-        (0, _) => lines.push(gettext("Precisa de pacotes do AUR, e você já aceitou as receitas deles.")),
-        (n, _) => lines.push(
+    let seen: Vec<&str> = needs.aur.iter().filter(|n| n.accepted).map(|n| n.name.as_str()).collect();
+    if needs.aur.is_empty() {
+        lines.push(gettext("Não precisa de nada de outras receitas do AUR."));
+    }
+    if !to_see.is_empty() {
+        lines.push(
             ngettext(
                 "Precisa de {} pacote do AUR além deste: {}. A Loja vai mostrar a receita dele para você ler e aceitar antes de montar qualquer coisa. Pode haver outras depois dessa.",
                 "Precisa de {} pacotes do AUR além deste: {}. A Loja vai mostrar a receita de cada um para você ler e aceitar antes de montar qualquer coisa. Pode haver outras depois dessas.",
-                n as u32,
+                to_see.len() as u32,
             )
-            .replacen("{}", &n.to_string(), 1)
+            .replacen("{}", &to_see.len().to_string(), 1)
             .replacen("{}", &to_see.join(", "), 1),
-        ),
+        );
+    }
+    if !seen.is_empty() {
+        lines.push(gettext("Do AUR, com receitas que você já aceitou, a Loja vai montar antes: {}.").replace("{}", &seen.join(", ")));
     }
     if !needs.repo.is_empty() {
         let building = only_to_build(recipe, &needs.repo);
@@ -877,6 +1059,7 @@ fn watch(ctx: &Rc<Ctx>, show: impl Fn(&Rc<Ctx>) -> bool + 'static) {
 
 fn publish(ctx: &Rc<Ctx>, state: NeedsState) {
     *ctx.needs.borrow_mut() = state;
+    ctx.asking.set(false);
     notify(ctx);
 }
 
@@ -896,9 +1079,13 @@ fn load_needs(ctx: &Rc<Ctx>) {
     let Some(loja) = ctx.loja.upgrade() else { return };
     let (recipe, cancel, have, answers) = (ctx.recipe.clone(), loja.page.borrow().clone(), loja.installed_map(), answers_now());
     let ctx = ctx.clone();
+    let asked = ctx.asked.get() + 1;
+    ctx.asked.set(asked);
+    ctx.asking.set(true);
     glib::spawn_future_local(async move {
         let said = aur_run::needs(&aur(), &Pacman::system(), &recipe, &have, &answers, &cancel).await;
-        if cancel.is_cancelled() {
+        // an older question answered after a newer one would put back a pick the person has changed since
+        if cancel.is_cancelled() || ctx.asked.get() != asked {
             return;
         }
         publish(&ctx, match said {
@@ -912,7 +1099,7 @@ fn load_needs(ctx: &Rc<Ctx>) {
 fn answer(ctx: &Rc<Ctx>, need: &str, picked: &str) {
     FLOW.with(|flow| {
         let mut flow = flow.borrow_mut();
-        let flow = flow.get_or_insert_with(|| Flow { name: ctx.info.name.clone(), base: ctx.info.base.clone(), answers: Vec::new(), pending: Vec::new() });
+        let flow = flow.get_or_insert_with(|| Flow { name: ctx.info.name.clone(), base: ctx.info.base.clone(), answers: Vec::new(), pending: Vec::new(), shown: Said::default(), yes: String::new() });
         flow.answers.retain(|(n, _)| n != need);
         flow.answers.push((need.to_owned(), picked.to_owned()));
     });
@@ -921,20 +1108,27 @@ fn answer(ctx: &Rc<Ctx>, need: &str, picked: &str) {
             choice.picked = picked.to_owned();
         }
     }
-    notify(ctx);
     // what the answer brings with it (another package's needs) is asked again
     load_needs(ctx);
+    notify(ctx);
 }
 
 /// The lines "Para {need}: {picked}" with a "Trocar" each, in a box that is part of a page or window.
 struct Picks {
     holder: gtk::Box,
+    /// What is said above the rows.
+    said: gtk::Widget,
     rows: RefCell<Vec<PickRow>>,
+    /// "Trocar" is out of reach.
+    off: Cell<bool>,
 }
 
 struct PickRow {
     need: String,
     options: Vec<koema_aur::deps::Candidate>,
+    widget: gtk::Box,
+    change: gtk::Button,
+    list: gtk::Box,
     line: gtk::Label,
     radios: Vec<gtk::ToggleButton>,
     /// The radios are being set by the code, not by the person.
@@ -945,7 +1139,18 @@ impl Picks {
     fn new() -> Rc<Self> {
         let holder = gtk::Box::new(gtk::Orientation::Vertical, 8);
         holder.set_visible(false);
-        Rc::new(Self { holder, rows: RefCell::default() })
+        let said = text(
+            &gettext("Mais de um pacote serve para o que este programa precisa. A Loja escolheu um de cada; você pode trocar."),
+            &["description-text"],
+        );
+        said.set_margin_top(8);
+        said.set_margin_start(16);
+        said.set_margin_end(16);
+        holder.append(&said);
+        holder.set_accessible_role(gtk::AccessibleRole::Group);
+        holder.update_property(&[gtk::accessible::Property::Label(&gettext("O que ele precisa"))]);
+        crate::actions::may_rest(&holder);
+        Rc::new(Self { holder, said: said.upcast(), rows: RefCell::default(), off: Cell::new(false) })
     }
 
     fn holder(&self) -> gtk::Box {
@@ -956,49 +1161,77 @@ impl Picks {
         self.holder.parent().is_some()
     }
 
-    /// The rows for `choices`: made again when the options changed, else only said again (so that the
-    /// keyboard stays where it is).
+    /// Whether the picks can be changed; when they no longer can, the keyboard that is on them rests on `place`.
+    fn allow(&self, can: bool, place: &gtk::Box) {
+        if self.off.replace(!can) != can {
+            return;
+        }
+        if !can && crate::loja::inside(&self.holder) {
+            crate::actions::rest_on(place);
+        }
+        for row in &*self.rows.borrow() {
+            row.change.set_sensitive(can);
+            // an open list would still take a pick
+            row.list.set_visible(can && row.list.is_visible());
+            row.change.update_state(&[gtk::accessible::State::Expanded(Some(row.list.is_visible()))]);
+        }
+    }
+
+    /// The rows for `choices`. A row stays, and with it the keyboard, while its need has the same options: only what it
+    /// says is set again. One whose options changed is made again, and gives its keyboard to the new one of its need; if
+    /// the need itself went away, the keyboard rests above the rows.
     fn show(&self, ctx: &Rc<Ctx>, choices: &[Choice]) {
-        let same = {
-            let rows = self.rows.borrow();
-            rows.len() == choices.len() && rows.iter().zip(choices).all(|(row, choice)| row.need == choice.need && row.options == choice.options)
-        };
-        if same {
-            for (row, choice) in self.rows.borrow().iter().zip(choices) {
-                row.line.set_label(&pick_text(choice));
-                row.quiet.set(true);
-                for (radio, option) in row.radios.iter().zip(&row.options) {
-                    radio.set_active(option.name == choice.picked);
-                }
-                row.quiet.set(false);
-            }
-            return;
-        }
-        while let Some(child) = self.holder.first_child() {
-            self.holder.remove(&child);
-        }
-        self.rows.borrow_mut().clear();
-        self.holder.set_visible(!choices.is_empty());
-        if choices.is_empty() {
-            return;
-        }
-        let said = text(
-            &gettext("Mais de um pacote serve para o que este programa precisa. A Loja escolheu um de cada; você pode trocar."),
-            &["description-text"],
-        );
-        said.set_margin_top(8);
-        said.set_margin_start(16);
-        said.set_margin_end(16);
-        self.holder.append(&said);
+        let mut old = self.rows.take();
+        let keyboard = self.holder.root().and_then(|root| root.focus());
+        let held = keyboard.as_ref().is_some_and(|on| *on == self.holder || on.is_ancestor(&self.holder));
+        let left = keyboard.and_then(|on| old.iter().find(|row| on.is_ancestor(&row.widget)).map(|row| row.need.clone()));
+        let mut above = self.said.clone();
+        let mut rows = Vec::new();
         for choice in choices {
-            let (widget, row) = pick_row(ctx, choice);
-            self.holder.append(&widget);
-            self.rows.borrow_mut().push(row);
+            let row = match old.iter().position(|row| row.need == choice.need && row.options == choice.options) {
+                Some(kept) => old.swap_remove(kept),
+                None => {
+                    let row = pick_row(ctx, choice);
+                    self.holder.append(&row.widget);
+                    row
+                }
+            };
+            row.say(choice);
+            row.change.set_sensitive(!self.off.get());
+            self.holder.reorder_child_after(&row.widget, Some(&above));
+            above = row.widget.clone().upcast();
+            rows.push(row);
         }
+        self.said.set_visible(!choices.is_empty());
+        // empty, it stays for the keyboard that rests on it
+        self.holder.set_visible(!choices.is_empty() || held);
+        // before the old row goes: GTK would give its keyboard to the first control it finds
+        if let Some(need) = left.filter(|need| old.iter().any(|row| row.need == *need)) {
+            match rows.iter().find(|row| row.need == need) {
+                Some(row) => drop(row.change.grab_focus()),
+                // the need went away: not to the "Trocar" of another one, which the next Enter would open
+                None => crate::actions::rest_on(&self.holder),
+            }
+        }
+        for row in old {
+            self.holder.remove(&row.widget);
+        }
+        self.rows.replace(rows);
     }
 }
 
-fn pick_row(ctx: &Rc<Ctx>, choice: &Choice) -> (gtk::Box, PickRow) {
+impl PickRow {
+    fn say(&self, choice: &Choice) {
+        self.line.set_label(&pick_text(choice));
+        self.quiet.set(true);
+        for (radio, option) in self.radios.iter().zip(&self.options) {
+            radio.set_active(option.name == choice.picked);
+        }
+        self.quiet.set(false);
+    }
+}
+
+fn pick_row(ctx: &Rc<Ctx>, choice: &Choice) -> PickRow {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
     column.set_margin_start(16);
     column.set_margin_end(16);
@@ -1023,9 +1256,11 @@ fn pick_row(ctx: &Rc<Ctx>, choice: &Choice) -> (gtk::Box, PickRow) {
     let quiet = Rc::new(Cell::new(false));
     let mut radios: Vec<gtk::ToggleButton> = Vec::new();
     let weak = Rc::downgrade(ctx);
+    // these are handlers of the list and of the button themselves: held weakly, or neither is ever freed
     let close = {
-        let (list, change) = (list.clone(), change.clone());
+        let (list, change) = (list.downgrade(), change.downgrade());
         Rc::new(move || {
+            let (Some(list), Some(change)) = (list.upgrade(), change.upgrade()) else { return };
             list.set_visible(false);
             change.update_state(&[gtk::accessible::State::Expanded(Some(false))]);
             change.grab_focus();
@@ -1071,8 +1306,10 @@ fn pick_row(ctx: &Rc<Ctx>, choice: &Choice) -> (gtk::Box, PickRow) {
     actions.add_action(&closer);
     list.insert_action_group("pick", Some(&actions));
     {
-        let (list, radios) = (list.clone(), radios.clone());
+        let (list, radios) = (list.downgrade(), radios.iter().map(|radio| radio.downgrade()).collect::<Vec<_>>());
         change.connect_clicked(move |change| {
+            let Some(list) = list.upgrade() else { return };
+            let radios: Vec<_> = radios.iter().filter_map(|radio| radio.upgrade()).collect();
             let open = !list.is_visible();
             list.set_visible(open);
             change.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
@@ -1084,13 +1321,32 @@ fn pick_row(ctx: &Rc<Ctx>, choice: &Choice) -> (gtk::Box, PickRow) {
         });
     }
     column.append(&list);
-    (column, PickRow { need: choice.need.clone(), options: choice.options.clone(), line, radios, quiet })
+    // on the page, before the Esc that goes back (in the window its own Esc comes first, and asks the list)
+    let keys = gtk::EventControllerKey::new();
+    let open = list.downgrade();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key != gtk::gdk::Key::Escape || !open.upgrade().is_some_and(|list| list.is_visible()) {
+            return glib::Propagation::Proceed;
+        }
+        close();
+        glib::Propagation::Stop
+    });
+    column.add_controller(keys);
+    PickRow { need: choice.need.clone(), options: choice.options.clone(), widget: column, change, list, line, radios, quiet }
+}
+
+/// What was being installed is given up: a dependency looked at later is only itself.
+pub fn end_walk() {
+    FLOW.with(|flow| *flow.borrow_mut() = None);
+    AGAIN.with(|again| *again.borrow_mut() = None);
 }
 
 /// The accept button: the recipe is fetched once more, and only if it is still exactly what was seen
 /// (by digest) is it recorded as accepted; then the walk goes on.
-async fn accept_and_go(ctx: Rc<Ctx>) {
+async fn accept_and_go(ctx: Rc<Ctx>, shown: Said, yes: &str) {
     let Some(loja) = ctx.loja.upgrade() else { return };
+    let turn = ctx.yeses.get() + 1;
+    ctx.yeses.set(turn);
     let cancel = loja.page.borrow().clone();
     let (base, seen_digest) = (ctx.info.base.clone(), ctx.recipe.digest.clone());
     let (recipe, info) = ((*ctx.recipe).clone(), ctx.info.clone());
@@ -1104,7 +1360,7 @@ async fn accept_and_go(ctx: Rc<Ctx>) {
         aur.accept(&recipe, info.maintainer.as_deref(), now()).map(|_| true).map_err(|e| e.to_string())
     })
     .await;
-    if cancel.is_cancelled() {
+    if cancel.is_cancelled() || ctx.yeses.get() != turn {
         return;
     }
     match accepted {
@@ -1113,12 +1369,16 @@ async fn accept_and_go(ctx: Rc<Ctx>) {
                 let mut flow = flow.borrow_mut();
                 // what the person answered before accepting stays
                 let kept = flow.as_ref().filter(|f| f.name == ctx.info.name).map(|f| f.answers.clone()).unwrap_or_default();
-                match flow.as_mut().filter(|f| f.pending.iter().any(|p| p == &ctx.info.name)) {
-                    Some(flow) => flow.pending.retain(|p| p != &ctx.info.name),
-                    None => *flow = Some(Flow { name: ctx.info.name.clone(), base: ctx.info.base.clone(), answers: kept, pending: Vec::new() }),
+                // the page of a dependency; it stays in `pending` until the answer, or its page made again would end the walk
+                match flow.as_mut().filter(|f| f.name != ctx.info.name) {
+                    Some(flow) => {
+                        flow.shown.picks.extend(shown.picks);
+                        flow.shown.names.extend(shown.names);
+                    }
+                    None => *flow = Some(Flow { name: ctx.info.name.clone(), base: ctx.info.base.clone(), answers: kept, pending: Vec::new(), shown, yes: yes.to_owned() }),
                 }
             });
-            continue_walk(&loja, &ctx).await;
+            continue_walk(&loja, &ctx, turn).await;
         }
         Ok(Ok(false)) => {
             CHANGED.with(|changed| *changed.borrow_mut() = Some(ctx.info.name.clone()));
@@ -1143,9 +1403,26 @@ fn alert(ctx: &Ctx, said: &str) {
     ctx.alerts.set_visible(true);
 }
 
+/// Why the window of the recipe is back, with the list as it is now.
+fn back() -> String {
+    gettext("Nada foi instalado. Esta é a lista atual do que este programa precisa: confira antes de aceitar.")
+}
+
+/// The window of the package asked for again, with what it needs now, for another yes.
+fn bring_back(loja: &Rc<Loja>, ctx: &Rc<Ctx>, name: String, yes: String) {
+    if ctx.info.name == name {
+        loja.open_recipe(ctx, &yes, Some(back()));
+    } else {
+        AGAIN.with(|again| *again.borrow_mut() = Some((name.clone(), yes)));
+        loja.go(Route::Aur(name));
+    }
+}
+
 /// After an acceptance: what is still to be seen or chosen, or the Fila.
-async fn continue_walk(loja: &Rc<Loja>, ctx: &Rc<Ctx>) {
-    let Some((name, base, answers)) = FLOW.with(|f| f.borrow().as_ref().map(|f| (f.name.clone(), f.base.clone(), f.answers.clone()))) else { return };
+async fn continue_walk(loja: &Rc<Loja>, ctx: &Rc<Ctx>, turn: u32) {
+    let Some((name, base, answers, yes)) = FLOW.with(|f| f.borrow().as_ref().map(|f| (f.name.clone(), f.base.clone(), f.answers.clone(), f.yes.clone()))) else { return };
+    // of this page, taken before anything is waited for: whoever leaves it is taken nowhere by the answer
+    let cancel = loja.page.borrow().clone();
     let aur = aur();
     let root = {
         let (aur, base) = (aur.clone(), base.clone());
@@ -1154,14 +1431,31 @@ async fn continue_walk(loja: &Rc<Loja>, ctx: &Rc<Ctx>) {
     let Ok(Ok(Some(root))) = root else {
         return alert(ctx, &gettext("A receita aceita não pôde ser lida de volta. Nada foi instalado."));
     };
-    let cancel = loja.page.borrow().clone();
     let have = loja.installed_map();
-    let needs = match aur_run::needs(&aur, &Pacman::system(), &root.recipe, &have, &answers, &cancel).await {
+    let needs = aur_run::needs(&aur, &Pacman::system(), &root.recipe, &have, &answers, &cancel).await;
+    if cancel.is_cancelled() || ctx.yeses.get() != turn {
+        return;
+    }
+    // a pick changed since the yes: the screen says the new one, and this answer is about the old one
+    let picks = |answers: Vec<(String, String)>| answers.into_iter().collect::<HashMap<_, _>>();
+    if picks(answers) != picks(answers_now()) {
+        return bring_back(loja, ctx, name, yes);
+    }
+    let needs = match needs {
         Ok(needs) => needs,
         Err(error) => return alert(ctx, &gettext("Não consegui ver do que ele precisa: {} Nada foi instalado.").replace("{}", &error.to_string())),
     };
     if !needs.missing.is_empty() || !needs.cycles.is_empty() || needs.truncated {
         return alert(ctx, &format!("{} {}", needs_lines(&needs, &root.recipe).join(" "), gettext("Nada foi instalado.")));
+    }
+    // what the screen says is what is installed: with anything it did not say, the window comes back
+    if !FLOW.with(|f| f.borrow().as_ref().is_some_and(|flow| flow.shown.all_of(&needs))) {
+        if ctx.info.name == name {
+            // the answer to a question still on its way is older than this one
+            ctx.asked.set(ctx.asked.get() + 1);
+            publish(ctx, NeedsState::Ready(needs));
+        }
+        return bring_back(loja, ctx, name, yes);
     }
     let unseen: Vec<String> = needs.aur.iter().filter(|n| !n.accepted).map(|n| n.name.clone()).collect();
     if let Some(first) = unseen.first() {
@@ -1171,6 +1465,11 @@ async fn continue_walk(loja: &Rc<Loja>, ctx: &Rc<Ctx>) {
             }
         });
         loja.go(Route::Aur(first.clone()));
+        return;
+    }
+    // the window was still open when an earlier yes got there
+    if loja.queue.of(&key(&name)).is_some_and(|task| task.state().active()) {
+        FLOW.with(|f| *f.borrow_mut() = None);
         return;
     }
     // everything was seen: the Fila gets the job, the dependencies first
@@ -1204,6 +1503,10 @@ async fn continue_walk(loja: &Rc<Loja>, ctx: &Rc<Ctx>) {
         from: koema_loja::queue::Origin::Outside,
         run,
     });
+    // open again meanwhile, the window would ask for what is already on its way
+    if let Some(window) = ctx.window.borrow().upgrade() {
+        loja.close_this_card(&window);
+    }
     // back to the package asked for, whose page shows the Fila's line
     if *loja.route.borrow() != Route::Aur(name.clone()) {
         loja.go(Route::Aur(name));

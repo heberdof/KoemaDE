@@ -407,12 +407,16 @@ impl Loja {
             let (picks, grid, button) = (picks, grid, more.downgrade());
             more.connect_clicked(move |_| {
                 let Some(loja) = weak.upgrade() else { return };
-                let to = (shown.get() + BATCH).min(picks.len());
-                grid.push(&loja, &loaded, &picks[shown.get()..to], Self::card);
+                let (from, to) = (shown.get(), (shown.get() + BATCH).min(picks.len()));
+                grid.push(&loja, &loaded, &picks[from..to], Self::card);
                 shown.set(to);
                 if to == picks.len()
                     && let Some(button) = button.upgrade()
                 {
+                    // the keyboard goes on to the first of the new ones, not to the sidebar
+                    if let Some(first) = grid.flow.child_at_index(from as i32).filter(|_| button.is_focus()) {
+                        first.grab_focus();
+                    }
                     button.set_visible(false);
                 }
             });
@@ -723,9 +727,12 @@ impl Loja {
         let mine = Rc::new(mine);
         let fill = Rc::new({
             let (weak, loaded, mine, sizes) = (Rc::downgrade(self), loaded.clone(), mine.clone(), sizes.clone());
-            let (holder, total, by_size) = (holder.clone(), total.clone(), by_size.clone());
+            // held weakly: this is a handler of the buttons themselves, which would keep the page alive for ever
+            let (holder, total, by_size) = (holder.downgrade(), total.downgrade(), by_size.downgrade());
             move || {
-                let Some(loja) = weak.upgrade() else { return };
+                let (Some(loja), Some(holder), Some(total), Some(by_size)) = (weak.upgrade(), holder.upgrade(), total.upgrade(), by_size.upgrade()) else {
+                    return;
+                };
                 while let Some(child) = holder.first_child() {
                     holder.remove(&child);
                 }

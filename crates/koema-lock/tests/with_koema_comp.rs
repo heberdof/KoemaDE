@@ -7,6 +7,9 @@
 //! environment is cleared before the few variables it needs are set. The real `koema-lock`
 //! binary never locks in a test (`dead_output.rs` runs it with an option, which it refuses
 //! before anything else).
+//!
+//! Run the whole package (`cargo test -p koema-lock`): with `--test` alone Cargo does not build
+//! `fake_lock` again, and the tests would start an old one, without the change they are to check.
 
 #[path = "../../koema-shell/tests/short_dir/mod.rs"]
 mod short_dir;
@@ -220,7 +223,7 @@ struct Session {
     /// The lock screens started, the last one the one that is looked at.
     screens: Vec<LockScreen>,
     seen: Seen,
-    _accounts: private_accounts::Accounts,
+    accounts: private_accounts::Accounts,
     _system: Bus,
     started: u32,
 }
@@ -273,7 +276,7 @@ impl Session {
             koema_comp: KoemaComp::new(),
             runtime_dir,
             screens: Vec::new(),
-            _accounts: accounts,
+            accounts,
             _system: system,
             started: 0,
         }
@@ -484,6 +487,29 @@ impl Session {
         assert!(!log.contains(word), "{log}");
     }
 
+    /// Holds a key down for `time` and lets go of it: the screen repeats it, as it does a real one.
+    fn hold(&mut self, key: u32, time: Duration) {
+        for state in [KeyState::Pressed, KeyState::Released] {
+            self.koema_comp.millis += 100;
+            let at = InputTime::from_millis(self.koema_comp.millis);
+            self.koema_comp.state.key(Keycode::new(key + 8), state, at);
+            let until = Instant::now() + time;
+            while state == KeyState::Pressed && Instant::now() < until {
+                self.koema_comp.wait_a_moment();
+            }
+        }
+    }
+
+    /// Enter on the empty field, pressed and held, sends nothing to the check.
+    fn enter_alone_asks_nothing(&mut self) {
+        let checks = |s: &mut Self| s.screen().log().matches("a check").count();
+        let before = checks(self);
+        self.koema_comp.type_key(ENTER);
+        self.hold(ENTER, Duration::from_secs(1));
+        assert_eq!(checks(self), before);
+        assert!(self.koema_comp.state.is_locked());
+    }
+
     /// The lock screen ends with exit status 0 and the session is unlocked.
     fn unlocks(&mut self) {
         self.run_until("the session unlocked and the screen ended", |s| {
@@ -557,6 +583,150 @@ fn the_session_locks_a_wrong_password_keeps_it_locked_and_the_right_one_unlocks_
     s.koema_comp.type_key(ENTER);
     s.unlocks();
     s.never_said(PASSWORD);
+}
+
+/// A refusal is said to the screen reader once, whatever the number of monitors, with what PAM said
+/// of the account; the password never is.
+#[test]
+fn a_refusal_is_said_to_the_screen_reader_once() {
+    let mut s = Session::new("recusa-falada", "");
+    let heard = s.seen.announcements();
+    s.start_screen();
+    s.locked_with(1);
+    let second = headless_output(&mut s.koema_comp.state, 2);
+    s.koema_comp.outputs.push(second);
+    // as in the test of a monitor plugged in
+    for _ in 0..60 {
+        s.koema_comp.wait_a_moment();
+    }
+    s.locked_with(2);
+    for (wrong, says) in [
+        ("errada", "Senha incorreta."),
+        ("errada", "Senha incorreta."),
+        (
+            "travada",
+            "A conta está travada por 3 tentativas de senha erradas.\nFaltam 15 minutos para destravar.\nSenha incorreta.",
+        ),
+    ] {
+        s.type_into(wrong);
+        s.koema_comp.type_key(ENTER);
+        let mut said = Vec::new();
+        s.run_until("the refusal said", |_| {
+            said.extend(heard.take());
+            (!said.is_empty()).then_some(())
+        });
+        // and nothing more after it
+        let until = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < until {
+            s.koema_comp.wait_a_moment();
+        }
+        said.extend(heard.take());
+        assert_eq!(said, [says]);
+    }
+}
+
+/// Enter held down is one check, however many times it repeats: what comes while the password is
+/// checked, or with the field empty after the refusal, asks nothing.
+#[test]
+fn an_enter_held_down_is_one_check() {
+    let mut s = Session::new("enter-segurado", "");
+    s.start_screen();
+    s.locked_with(1);
+    s.type_into("demorada");
+    s.hold(ENTER, Duration::from_secs(4));
+    s.says("Senha incorreta.");
+    s.locked_with(1);
+    s.koema_comp.type_key(ENTER);
+    let checks = |s: &mut Session| s.screen().log().matches("a check").count();
+    assert_eq!(checks(&mut s), 1, "one attempt");
+    // the keys of this test do repeat: a letter held is many
+    s.hold(30, Duration::from_secs(2));
+    s.run_until("the letter repeated", |s| {
+        (s.field_text().chars().count() > 1).then_some(())
+    });
+    assert_eq!(checks(&mut s), 1, "nor two seconds after the late one");
+    s.koema_comp.type_key(ESC);
+    // and the field works
+    s.type_into(PASSWORD);
+    s.koema_comp.type_key(ENTER);
+    s.unlocks();
+}
+
+/// An account with no password, as the live system's: Enter on the empty field unlocks.
+#[test]
+fn with_no_password_enter_alone_unlocks() {
+    let mut s = Session::new("sem-senha", "");
+    std::fs::write(s.runtime_dir.join("no-password"), "").unwrap();
+    s.accounts.password_mode_elsewhere(2);
+    s.start_screen();
+    s.locked_with(1);
+    s.says("Maria Souza");
+    s.koema_comp.type_key(ENTER);
+    s.unlocks();
+    assert_eq!(s.screen().log().matches("a check").count(), 1);
+}
+
+/// For an account with a password Enter alone asks nothing, so that it never counts as a wrong one: with it
+/// from the start, and with it given while the session is locked.
+#[test]
+fn with_a_password_enter_alone_is_no_attempt() {
+    let mut s = Session::new("com-senha", "");
+    s.start_screen();
+    s.locked_with(1);
+    s.says("Maria Souza");
+    s.enter_alone_asks_nothing();
+    s.accounts.password_mode_elsewhere(2);
+    s.accounts.rename_elsewhere("Maria sem senha");
+    s.says("Maria sem senha");
+    s.accounts.password_mode_elsewhere(0);
+    s.accounts.rename_elsewhere("Maria com senha");
+    s.says("Maria com senha");
+    s.enter_alone_asks_nothing();
+    s.type_into(PASSWORD);
+    s.koema_comp.type_key(ENTER);
+    s.unlocks();
+}
+
+/// Nor is it one for an account whose password is only due for a change (mode 1), nor once the accounts
+/// service, which said there was none, is gone.
+#[test]
+fn enter_alone_is_no_attempt_with_a_password_due_or_the_service_gone() {
+    let mut s = Session::new("vencida-ou-sem-servico", "");
+    s.accounts.password_mode_elsewhere(1);
+    s.start_screen();
+    s.locked_with(1);
+    s.says("Maria Souza");
+    s.enter_alone_asks_nothing();
+    s.accounts.password_mode_elsewhere(2);
+    s.accounts.rename_elsewhere("Maria sem senha");
+    s.says("Maria sem senha");
+    s.accounts.service.quit();
+    s.run_until("the account forgotten", |s| {
+        (!said(&s.windows(), "Maria sem senha")).then_some(())
+    });
+    s.enter_alone_asks_nothing();
+    s.type_into(PASSWORD);
+    s.koema_comp.type_key(ENTER);
+    s.unlocks();
+}
+
+/// The accounts service only says whether Enter alone is worth sending: PAM decides. When it says no, that
+/// is one attempt, however long Enter is held and however many times it is pressed.
+#[test]
+fn enter_alone_refused_is_not_sent_again_in_the_same_lock() {
+    let mut s = Session::new("vazia-recusada", "");
+    s.accounts.password_mode_elsewhere(2);
+    s.start_screen();
+    s.locked_with(1);
+    s.says("Maria Souza");
+    s.hold(ENTER, Duration::from_secs(2));
+    s.says("Senha incorreta.");
+    s.locked_with(1);
+    assert_eq!(s.screen().log().matches("a check").count(), 1);
+    s.enter_alone_asks_nothing();
+    s.type_into(PASSWORD);
+    s.koema_comp.type_key(ENTER);
+    s.unlocks();
 }
 
 /// Both outputs dead (every write to `/dev/full` fails) and something to say on the way to the

@@ -236,6 +236,7 @@ fn listed(uid: u64, kind: Kind) -> Listed {
             real_name: String::new(),
             icon_file: None,
             kind,
+            no_password: false,
         },
     }
 }

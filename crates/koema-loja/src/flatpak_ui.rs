@@ -378,7 +378,7 @@ impl Loja {
         if let Some(name) = card.filter(|name| !name.is_empty() && !name.starts_with("Gtk")) {
             let weak = Rc::downgrade(self);
             glib::idle_add_local_once(move || {
-                if let Some(loja) = weak.upgrade() {
+                if let Some(loja) = weak.upgrade().filter(|loja| crate::actions::still_rests(&loja.holder)) {
                     named(loja.holder.upcast_ref(), &name).map(|widget| widget.grab_focus());
                 }
             });

@@ -31,6 +31,9 @@ gio-unix = "0.22.11"
 # Koema Comp's event channel is read from the main loop, as the shell reads its sockets (glib 0.22 moved
 # GLib's fd sources here); the version the shell already uses.
 glib-unix = "0.22.8"
+# GTK's own Wayland connection, whose end is seen before GTK ends the Painel with it (the shell's versions).
+gdk4-wayland = { version = "0.11.5", features = ["wayland_crate"] }
+wayland-client.workspace = true
 # What the Atualizações page asks of Flatpak and of the kept AppImages (no GTK, no libflatpak here:
 # only the helper links that), the Loja's own libraries.
 koema-flatpak = { path = "../koema-flatpak" }

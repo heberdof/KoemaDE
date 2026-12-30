@@ -97,6 +97,7 @@ fn the_account_is_read_and_its_changes_are_followed() {
                 real_name: "Maria Souza".to_owned(),
                 icon_file: None,
                 kind: Kind::Standard,
+                no_password: false,
             })
         );
         // another program renames her: `Changed` and the property both say so

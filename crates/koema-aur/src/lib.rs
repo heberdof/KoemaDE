@@ -19,6 +19,7 @@ pub mod review;
 pub mod rpc;
 pub mod sandbox;
 pub mod scan;
+mod shell;
 pub mod store;
 pub mod updates;
 

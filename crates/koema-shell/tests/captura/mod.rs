@@ -32,7 +32,10 @@ case "$*" in
     cp "$in" "$last"; exit 0;;
 esac
 [ -e "$dir/fail" ] && exit 1
-cat > "$last"
+# the frames come raw, 100 MB a second: all are read and only the start is kept, or the end of the
+# recording would wait for the disk
+head -c 65536 > "$last"
+cat > /dev/null
 "#;
 
 /// The Shell and Koema Comp with a stand-in encoder, folders of the test's own and a bus.

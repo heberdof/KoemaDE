@@ -5,11 +5,12 @@
 
 use std::{
     cell::RefCell,
+    collections::HashMap,
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
 
-use gtk4::{gio, glib};
+use gtk4::{gio, glib, prelude::*};
 
 unsafe extern "C" {
     fn malloc_trim(pad: usize) -> i32;
@@ -45,6 +46,61 @@ pub fn after_leaving_a_page() {
             PENDING.with(|pending| pending.borrow_mut().take());
             give_back();
         }));
+    });
+}
+
+thread_local! {
+    /// For the tests only: each widget seen in the window, and whether the page or the card it was in was left.
+    static NOTED: RefCell<HashMap<*mut gtk4::ffi::GtkWidget, (glib::WeakRef<gtk4::Widget>, bool)>> = RefCell::default();
+}
+
+/// Notes `widget` and what is in it.
+fn note(widget: &gtk4::Widget, left: bool) {
+    NOTED.with_borrow_mut(|noted| {
+        let (seen, was_left) = noted.entry(widget.as_ptr()).or_default();
+        // a new widget may be where one already freed was
+        if seen.upgrade().is_none() {
+            (*seen, *was_left) = (widget.downgrade(), false);
+        }
+        *was_left |= left;
+    });
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        note(&widget, left);
+        child = widget.next_sibling();
+    }
+}
+
+/// For the tests only: notes what `window` shows at each frame it paints, for what is taken off a page before it
+/// is left. It wakes nothing by itself: there is a test that counts the times the Loja wakes.
+pub fn note_what_is_shown(window: &impl IsA<gtk4::Widget>) {
+    if koema_shell::test_var!("KOEMA_LOJA_SOBRAS").is_none() {
+        return;
+    }
+    window.connect_realize(|window| {
+        let (clock, window) = (window.frame_clock().expect("a window on the screen has one"), window.as_ref().downgrade());
+        clock.connect_after_paint(move |_| {
+            if let Some(window) = window.upgrade() {
+                note(&window, false);
+            }
+        });
+    });
+}
+
+/// For the tests only: notes every widget of the `page` being left, or of the card being closed, and a moment
+/// later writes in the file `KOEMA_LOJA_SOBRAS` names how many widgets are still alive of all those left so far,
+/// and of those seen that are no longer in the window. It does not see what is in a folded file (out of the
+/// tree) nor what is not a widget.
+pub fn note_what_is_left(page: &gtk4::Widget) {
+    let Some(file) = koema_shell::test_var!("KOEMA_LOJA_SOBRAS") else { return };
+    note(page, true);
+    glib::timeout_add_local_once(Duration::from_millis(500), move || {
+        let alive = NOTED.with_borrow_mut(|noted| {
+            noted.retain(|_, (widget, _)| widget.upgrade().is_some());
+            let still = noted.values().filter_map(|(widget, left)| widget.upgrade().filter(|widget| *left || widget.root().is_none()));
+            still.map(|widget| widget.downcast_ref::<gtk4::Label>().map_or(widget.type_().name().to_owned(), |label| format!("{:?}", label.text()))).collect::<Vec<_>>()
+        });
+        let _ = std::fs::write(file, format!("{} {}\n", alive.len(), alive.join(" ")));
     });
 }
 

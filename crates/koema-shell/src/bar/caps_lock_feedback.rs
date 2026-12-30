@@ -64,6 +64,7 @@ pub fn follow(koema_comp: &Rc<KoemaComp>) {
         } else {
             gettext("Caps Lock desligado")
         };
+        // for the eyes only: Orca says this key by itself
         card.show(
             monitor,
             origin.map(|origin| (&*koema_comp, origin)),

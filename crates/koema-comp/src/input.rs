@@ -10,26 +10,94 @@ use smithay::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent, InputTime,
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
-    desktop::PopupManager,
+    desktop::{PopupGrab, PopupManager},
     input::{
         keyboard::{KeyboardSource, Keycode},
-        pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent},
+        pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent, PointerTarget},
     },
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
-    utils::{Logical, Physical, Point, SERIAL_COUNTER, Serial, Size},
+    utils::{IsAlive, Logical, Physical, Point, SERIAL_COUNTER, Serial, Size},
     wayland::seat::WaylandFocus,
 };
 
 use crate::{
-    ClientState, focus::{By, KeyboardFocusTarget}, grabs::ResizeEdge, reader_keys::Fate, state::State,
-    window::WindowElement, workspaces::WindowMode,
+    ClientState,
+    focus::{By, KeyboardFocusTarget},
+    frame::DOUBLE_CLICK_MS,
+    grabs::ResizeEdge,
+    pointer_focus::PointerFocusTarget,
+    reader_keys::Fate,
+    state::State,
+    window::WindowElement,
+    workspaces::WindowMode,
 };
 
 /// Linux evdev button codes (linux/input-event-codes.h).
 pub const BTN_LEFT: u32 = 0x110;
 pub const BTN_RIGHT: u32 = 0x111;
+/// How far apart, across or down, two presses may be and still make a double click, as in GTK.
+const DOUBLE_CLICK_DISTANCE: f64 = 5.0;
+/// How long after a click that took a window away was let go the next press is still its second one,
+/// for a button held long. Shorter than [`DOUBLE_CLICK_MS`], which counts from the press, so that
+/// whoever clicks one window after another, holding each click for 0.1 s at most, loses no more.
+const AFTER_RELEASE_MS: u32 = 300;
+
+/// A press of the left button on a window. If the click closed the window, by its «×» or by anything
+/// of its own at that place, minimised it or restored it from maximised, the press that would make
+/// it a double click is nobody's: the person did not see the window behind, whose buttons may be
+/// there too.
+pub(crate) struct WindowPress {
+    pub(crate) window: WindowElement,
+    location: Point<f64, Logical>,
+    time: InputTime,
+    released: Option<InputTime>,
+    /// The window closed, minimised or was restored since, by its program or by the click itself.
+    took_it_away: bool,
+}
+
+impl WindowPress {
+    fn is_repeated_by(&self, at: Point<f64, Logical>, time: InputTime) -> bool {
+        let far = at - self.location;
+        let since = |then: InputTime| time.millis().wrapping_sub(then.millis());
+        self.took_it_away
+            && (since(self.time) <= DOUBLE_CLICK_MS
+                || self.released.is_some_and(|then| since(then) <= AFTER_RELEASE_MS))
+            && far.x.abs() <= DOUBLE_CLICK_DISTANCE
+            && far.y.abs() <= DOUBLE_CLICK_DISTANCE
+    }
+}
 
 impl State {
+    /// `window` closed, or its program had it minimised or restored: a program only says so, not
+    /// that a click did it, so the last click on it is taken as the reason.
+    // shortcut: a shortcut of the program's own, pressed within 0.4 s of a click on it or 0.3 s of
+    // letting it go, passes as that click; note the keys pressed since if anyone meets it
+    pub(crate) fn last_press_may_have_taken(&mut self, window: &WindowElement) {
+        if let Some(press) = &mut self.last_window_press {
+            press.took_it_away |= press.window == *window;
+        }
+    }
+
+    /// The last click, on a title bar of Koema Comp's, minimised its window or restored it.
+    pub(crate) fn last_press_took_its_window(&mut self) {
+        if let Some(press) = &mut self.last_window_press {
+            press.took_it_away = true;
+        }
+    }
+
+    /// The window pressed last was hidden by its program and is shown again, at `at`: a new window
+    /// here, but the same one for the person.
+    fn pressed_window_is_back(&self, at: Point<f64, Logical>) -> bool {
+        let Some(press) = &self.last_window_press else {
+            return false;
+        };
+        self.space.element_under(at).is_some_and(|(window, _)| {
+            *window != press.window
+                && window.toplevel() == press.window.toplevel()
+                && window.x11_surface() == press.window.x11_surface()
+        })
+    }
+
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         // here, where what the user does comes in, and not where Koema Comp moves the pointer itself
         if !matches!(
@@ -109,7 +177,10 @@ impl State {
     /// A key went down or up: a shortcut's key runs it, any other is delivered to the window
     /// with keyboard focus only.
     pub fn key(&mut self, keycode: Keycode, state: KeyState, time: InputTime) {
+        self.note_typing();
         if state == KeyState::Pressed {
+            // it is for whoever has the keyboard now, not for the window that is about to
+            self.let_the_keyboard_go();
             self.typed_while_waiting();
             self.turns.used();
         }
@@ -163,7 +234,10 @@ impl State {
         // the release still reaches the app, as the press did
         if state == KeyState::Released && self.super_tap == Some(keycode) {
             self.super_tap = None;
-            self.ask_for_start_menu();
+            // it may have come up with Super already down
+            if !self.password_window_up() {
+                self.ask_for_start_menu();
+            }
         }
     }
 
@@ -177,7 +251,12 @@ impl State {
         self.cancel_switcher();
         let keyboard = self.keyboard();
         keyboard.release_source(self, KeyboardSource::MAIN);
-        for button in std::mem::take(&mut self.buttons_down) {
+        self.release_buttons();
+    }
+
+    /// Lets go the buttons held, when no release may come any more; one that does come is dropped.
+    pub(crate) fn release_buttons(&mut self) {
+        for button in self.buttons_down.clone() {
             self.pointer_button(button, ButtonState::Released, InputTime::now());
         }
     }
@@ -227,6 +306,27 @@ impl State {
         last
     }
 
+    /// What gets the pointer at `pos`. While a screenshot's area is chosen no app does, only the
+    /// capture bar, where it is shown.
+    pub(crate) fn pointer_is_for(
+        &self,
+        pos: Point<f64, Logical>,
+    ) -> Option<(PointerFocusTarget, Point<f64, Logical>)> {
+        if self.choosing_area() {
+            self.capture_bar_under(pos)
+                .map(|(surface, location)| (self.pointer_focus_of(surface), location))
+        } else {
+            let held = !self.buttons_down.is_empty();
+            let menu_gone = held && self.menu_press_held;
+            let on = self.pressed_on.as_ref();
+            let grabbed = self.seat.get_pointer().unwrap().is_grabbed();
+            let over = held && (!grabbed || on.is_some_and(|(on, _)| !on.alive()));
+            self.pointer_focus_under(pos)
+                .filter(|(under, _)| !menu_gone || self.of_the_menus_program(under))
+                .filter(|(under, _)| !over || on.is_some_and(|(_, of)| under.same_client_as(of)))
+        }
+    }
+
     /// The pointer moved to `pos`, in the space's coordinates, kept on the monitors.
     pub fn pointer_motion(&mut self, pos: Point<f64, Logical>, time: InputTime) {
         let pos = self.clamp_to_outputs(pos);
@@ -234,15 +334,13 @@ impl State {
         self.redraw_queued = true;
         let serial = SERIAL_COUNTER.next_serial();
         let pointer = self.seat.get_pointer().unwrap();
-        // choosing a screenshot's area, no app has the pointer
-        let choosing = self.choosing_area();
-        // only the capture bar, where it is shown, gets the pointer
-        let under = if choosing {
-            self.capture_bar_under(pos)
-                .map(|(surface, location)| (self.pointer_focus_of(surface), location))
-        } else {
-            self.pointer_focus_under(pos)
-        };
+        // this motion ends the grab of a menu that closed, and comes right after it closed (see
+        // `point_again`): a new way of ending that grab with a button held must note it too
+        if self.menu_with_the_pointer().is_some_and(PopupGrab::has_ended) {
+            self.menu_press_held = !self.buttons_down.is_empty();
+        }
+        let under = self.pointer_is_for(pos);
+        self.pointed_at.clone_from(&under);
         self.choosing_moved(pos);
         let event = MotionEvent {
             location: pos,
@@ -251,6 +349,9 @@ impl State {
         };
         let grabbed = pointer.is_grabbed();
         let before = pointer.current_focus();
+        if !grabbed {
+            self.release_to_x11_left_for(under.as_ref().map(|(under, _)| under));
+        }
         pointer.motion(self, under.clone(), &event);
         // the grab of a menu already closed (by Esc, say) ends on this motion and swallows it,
         // leaving the app with the pointer where it was: a click right after would land there.
@@ -263,6 +364,35 @@ impl State {
         pointer.frame(self);
         self.sync_pointer_constraint();
         self.refresh_resize_shape();
+    }
+
+    /// The pointer goes to `next`. An X11 app that had the press of a button still held, in a hold that
+    /// Koema Comp ended (a lock, a window minimised), is told the release now: the real one is not for
+    /// it, and XWayland, the pointer taken away without one, would have the button down, and the app
+    /// its grab or a drag of its own with the icon it draws, until the pointer is over an X11 window
+    /// again. Between two X11 windows XWayland sees to it by itself.
+    // shortcut: a window that closes, or that its app unmaps, under the button has no surface left to be
+    // told by, and an app that asks for its own window to be moved loses the pointer to the move untold:
+    // XWayland has the button down until then; tell it there too if an app is seen to stay in a drag
+    pub(crate) fn release_to_x11_left_for(&mut self, next: Option<&PointerFocusTarget>) {
+        let pointer = self.seat.get_pointer().unwrap();
+        let Some(focus @ PointerFocusTarget::X11(_)) = pointer.current_focus() else {
+            return;
+        };
+        if self.buttons_down.is_empty() || matches!(next, Some(PointerFocusTarget::X11(_))) {
+            return;
+        }
+        let seat = self.seat.clone();
+        for button in self.buttons_down.clone() {
+            let event = ButtonEvent {
+                button,
+                state: ButtonState::Released,
+                serial: SERIAL_COUNTER.next_serial(),
+                time: InputTime::now(),
+            };
+            focus.button(&seat, self, &event);
+        }
+        focus.frame(&seat, self);
     }
 
     /// The pointer moved to `pos` by the user's hand, on a mouse or a touchpad: with
@@ -395,11 +525,33 @@ impl State {
     pub fn pointer_button(&mut self, button: u32, state: ButtonState, time: InputTime) {
         // a press raises a window
         self.redraw_queued = true;
-        // choosing a screenshot's area, the buttons are the choice's alone
+        if button == BTN_LEFT {
+            let nobodys = std::mem::take(&mut self.press_is_nobodys);
+            if nobodys && state == ButtonState::Released {
+                return;
+            }
+            if let Some(press) = &mut self.last_window_press
+                && state == ButtonState::Released
+            {
+                // its own release only: a later one is of a press that was not on a window
+                press.released.get_or_insert(time);
+            }
+        }
+        // a grab ended with the button held left the pointer to whatever is under it
+        if state == ButtonState::Released {
+            self.point_again();
+        }
+        let was_down = self.buttons_down.contains(&button);
+        self.buttons_down.retain(|&down| down != button);
+        // choosing a screenshot's area, the buttons are the choice's alone, but for one pressed
+        // before it: letting it go ends that press
         if self.choosing_area() {
             let pointer = self.seat.get_pointer().unwrap();
             // over the capture bar (or a click that began there): the bar's
-            if pointer.current_focus().is_some() {
+            if pointer.current_focus().is_some() || (was_down && state == ButtonState::Released) {
+                if state == ButtonState::Pressed {
+                    self.button_goes_down(button);
+                }
                 let serial = SERIAL_COUNTER.next_serial();
                 pointer.button(
                     self,
@@ -415,9 +567,30 @@ impl State {
             }
             return self.choosing_button(button, state == ButtonState::Pressed);
         }
-        self.buttons_down.retain(|&down| down != button);
+        // the release of a press that chose an area, which no app heard
+        if state == ButtonState::Released && !was_down {
+            return;
+        }
+        // the press on a window that came under the pointer just now is not for it, nor its release
+        if state == ButtonState::Pressed && self.pressed_for_another() {
+            self.super_tap = None;
+            return;
+        }
+        // the click after the one that took a window away is not for the window behind it
+        if button == BTN_LEFT && state == ButtonState::Pressed {
+            let at = self.pointer_location();
+            let anothers = self.is_locked() || self.pressed_window_is_back(at);
+            self.last_window_press
+                .take_if(|last| anothers || !last.is_repeated_by(at, time));
+            if self.last_window_press.is_some() {
+                self.press_is_nobodys = true;
+                // nor is Super held over it a tap of Super
+                self.super_tap = None;
+                return;
+            }
+        }
         if state == ButtonState::Pressed {
-            self.buttons_down.push(button);
+            self.button_goes_down(button);
             self.turns.used();
         }
         let pointer = self.seat.get_pointer().unwrap();
@@ -440,6 +613,15 @@ impl State {
                 // an X11 menu: the press only reaches the app
                 Some((window, _)) if window.is_override_redirect() => {}
                 Some((window, window_location)) => {
+                    if button == BTN_LEFT {
+                        self.last_window_press = Some(WindowPress {
+                            window: window.clone(),
+                            location,
+                            time,
+                            released: None,
+                            took_it_away: false,
+                        });
+                    }
                     self.focus_window(Some(window.clone()), serial, By::Click);
                     self.window_used();
                     let start_data = GrabStartData {
@@ -516,9 +698,28 @@ impl State {
                 time,
             },
         );
+        // a move or a resize that began took the press from the app, and a menu the press closed
+        // gave it to what is under it
+        if state == ButtonState::Pressed && self.buttons_down.len() == 1 {
+            self.note_pressed_on();
+        }
         pointer.frame(self);
         // a drag from a resize strip that ended away from it loses its shape
         self.refresh_resize_shape();
+    }
+
+    /// `button` is pressed on what has the pointer.
+    fn button_goes_down(&mut self, button: u32) {
+        if self.buttons_down.is_empty() {
+            self.menu_press_held = false;
+            self.note_pressed_on();
+        }
+        self.buttons_down.push(button);
+    }
+
+    fn note_pressed_on(&mut self) {
+        self.pressed_on = (self.seat.get_pointer().unwrap().current_focus())
+            .and_then(|on| Some((on.clone(), on.surface()?.id())));
     }
 
     /// A scroll frame, delivered to the window under the pointer; over a Pilha's tab bar it goes

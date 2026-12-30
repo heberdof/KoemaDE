@@ -286,6 +286,7 @@ case "$cmd" in
       read -r -t 0.2 _
       if [ $? -le 128 ] && [ ! -f "$D/finish" ]; then
         # the standard input was closed: the cancel
+        [ -d "$D/after-cancel" ] && cp -r "$D/after-cancel/." "$D/"
         touch "$D/cancelled"
         echo '{"Failed":{"failure":"Cancelled","detail":""}}'; exit 0
       fi

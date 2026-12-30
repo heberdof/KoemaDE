@@ -177,9 +177,20 @@
   background-position: 0 50%;
 }
 
-/* a line of the Fila holds the keyboard only while its buttons are replaced: the ring is the button's */
-.koema-loja .task-line:focus-visible {
-  outline: none;
+/* where the keyboard rests when the button it was on goes away: GTK draws no ring on a box (a line of
+ * the Fila has the Painel's own) */
+.koema-loja .resting-place:focus:focus-visible {
+  outline: 2px solid alpha(@koema_accent, 0.9);
+  /* well away from the buttons: around one alone it would look like the button's own */
+  outline-offset: 8px;
+  border-radius: 6px;
+}
+
+/* the whole page: inside its edges, which touch the window's */
+.koema-loja .page-holder:focus:focus-visible {
+  outline: 2px solid alpha(@koema_accent, 0.9);
+  outline-offset: -4px;
+  border-radius: 6px;
 }
 
 /* the card over the page: a question the person answers before anything else */

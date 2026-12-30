@@ -49,15 +49,6 @@ pub struct Record {
     pub entry: String,
 }
 
-/// The age of an app that only Flathub's catalogue knows (or knows under its Flatpak id): the Menu
-/// never offers it, it only hides the installed Flatpak by it. An app with no rating has no line.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Aged {
-    /// The Flatpak id, without `.desktop`.
-    pub id: String,
-    pub levels: Vec<(String, String)>,
-}
-
 /// What the first line says of the index: for which language and which catalogue it was made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
@@ -204,19 +195,6 @@ fn parse_rating(rating: &str) -> Option<Vec<(String, String)>> {
     })
 }
 
-impl Aged {
-    fn line(&self) -> String {
-        format!("{}\t{}", clean(&self.id, 200), clean(&rating_text(&Some(self.levels.clone())), MAX_LINE / 4))
-    }
-
-    /// Two fields, where a record has ten: a reader that knows no ages skips the line.
-    fn parse(line: &str) -> Option<Self> {
-        let (id, rating) = line.split_once('\t')?;
-        (line.len() <= MAX_LINE && valid_id(id) && !rating.contains('\t')).then_some(())?;
-        Some(Self { id: id.to_owned(), levels: parse_rating(rating)? })
-    }
-}
-
 impl Record {
     fn line(&self) -> String {
         let rating = rating_text(&self.rating);
@@ -257,11 +235,6 @@ impl Record {
 
 /// Writes the index whole, through a file of its own renamed into place: a reader never sees half.
 pub fn write(file: &Path, header: &Header, records: &[Record]) -> std::io::Result<()> {
-    write_with_ages(file, header, records, &[])
-}
-
-/// [`write`], and after the records the ages of what only Flathub's catalogue knows.
-pub fn write_with_ages(file: &Path, header: &Header, records: &[Record], ages: &[Aged]) -> std::io::Result<()> {
     let folder = file.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     std::fs::create_dir_all(folder)?;
     let new = file.with_extension(format!("tsv.{}.new", std::process::id()));
@@ -270,14 +243,6 @@ pub fn write_with_ages(file: &Path, header: &Header, records: &[Record], ages: &
     writeln!(out, "{MAGIC}\t{VERSION}\t{}\t{}", clean(&header.languages, 200), header.stamp)?;
     for record in records.iter().take(MAX_RECORDS) {
         let line = record.line();
-        total += line.len() as u64 + 1;
-        if total > MAX_BYTES {
-            break;
-        }
-        writeln!(out, "{line}")?;
-    }
-    for age in ages.iter().take(MAX_RECORDS) {
-        let line = age.line();
         total += line.len() as u64 + 1;
         if total > MAX_BYTES {
             break;
@@ -310,61 +275,65 @@ pub fn is_stale(file: &Path, dir: &Path) -> bool {
     read_header(file) != Some(expected(dir))
 }
 
-/// What the writers of this process are doing: one at a time, and not again for a catalogue it
-/// could not make an index of.
-static WRITING: std::sync::Mutex<(bool, Option<Header>)> = std::sync::Mutex::new((false, None));
+/// How long the Loja may take, in seconds: about one is usual, and it is left the last of the
+/// processor. Past it, it is ended, and it failed.
+const LIMIT_S: &str = "120";
+
+/// The catalogue this process could not make an index of, which is not tried again. Held while an
+/// index is written.
+static FAILED: std::sync::Mutex<Option<Header>> = std::sync::Mutex::new(None);
+
+/// The Loja, `program`, with `option`: at the lowest priority, and ended past [`LIMIT_S`].
+pub(crate) fn unhurried(program: &Path, option: &str) -> std::process::Command {
+    let mut command = std::process::Command::new("/usr/bin/timeout");
+    command
+        .arg("--kill-after=5")
+        .arg(crate::test_var!("KOEMA_LOJA_LIMITE").unwrap_or_else(|| LIMIT_S.into()))
+        .args(["/usr/bin/nice", "-n", "19"])
+        .arg(program)
+        .arg(option)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    command
+}
 
 /// Makes the index again when `file` is stale for the catalogue `dir`: runs `program` with
 /// `--escrever-indice` at the lowest priority and waits for it, so it belongs on a thread of its
-/// own. `false` when there was nothing to do (current, or a writer of ours is at work, or it failed
-/// already for this catalogue), or it did not work.
+/// own. A second caller meanwhile waits for the first one's index. `false` when there was nothing to
+/// do (current, or it failed already for this catalogue), or it did not work.
 pub fn write_again(file: &Path, dir: &Path, program: &Path) -> bool {
     let wanted = expected(dir);
+    let current = || read_header(file).as_ref() == Some(&wanted);
     // no catalogue, nothing to index; an index that is current is left alone
-    if wanted.stamp == 0 || read_header(file).as_ref() == Some(&wanted) {
+    if wanted.stamp == 0 || current() {
         return false;
     }
-    {
-        let mut state = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        if state.0 || state.1.as_ref() == Some(&wanted) {
-            return false;
-        }
-        state.0 = true;
+    let mut failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
+    if current() {
+        return true;
     }
-    let ended = std::process::Command::new("/usr/bin/nice")
-        .args(["-n", "19"])
-        .arg(program)
-        .arg("--escrever-indice")
-        .stdin(std::process::Stdio::null())
+    if failed.as_ref() == Some(&wanted) {
+        return false;
+    }
+    let ended = unhurried(program, "--escrever-indice")
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
         .status();
     let worked = ended.is_ok_and(|status| status.success()) && read_header(file).is_some();
-    let mut state = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    state.0 = false;
-    state.1 = (!worked).then_some(wanted);
+    *failed = (!worked).then_some(wanted);
     worked
 }
 
 /// Reads the index: at most [`MAX_BYTES`] and [`MAX_RECORDS`], each line that does not parse left
 /// out. `None` when the file is not there or its first line is not an index's.
 pub fn read(file: &Path) -> Option<(Header, Vec<Record>)> {
-    let (header, records, _) = read_with_ages(file)?;
-    Some((header, records))
-}
-
-/// [`read`], and the ages of Flathub's apps (at most [`MAX_RECORDS`] too).
-pub fn read_with_ages(file: &Path) -> Option<(Header, Vec<Record>, Vec<Aged>)> {
     let mut input = BufReader::new(std::fs::File::open(file).ok()?.take(MAX_BYTES));
     let mut line = String::new();
     input.read_line(&mut line).ok()?;
     let header = parse_header(&line)?;
     let mut records = Vec::new();
-    let mut ages: Vec<Aged> = Vec::new();
     let mut seen = HashSet::new();
-    let mut seen_ages = HashSet::new();
     let mut bytes = Vec::new();
-    while records.len() < MAX_RECORDS && ages.len() < MAX_RECORDS {
+    while records.len() < MAX_RECORDS {
         bytes.clear();
         // a line of any length is read up to its end, and dropped when it is too long
         match input.by_ref().take(MAX_LINE as u64 * 4).read_until(b'\n', &mut bytes) {
@@ -381,17 +350,13 @@ pub fn read_with_ages(file: &Path) -> Option<(Header, Vec<Record>, Vec<Aged>)> {
         }
         let Ok(text) = std::str::from_utf8(&bytes) else { continue };
         let text = text.trim_end_matches(['\n', '\r']);
-        if let Some(record) = Record::parse(text) {
-            if seen.insert(record.id.clone()) {
-                records.push(record);
-            }
-        } else if let Some(age) = Aged::parse(text)
-            && seen_ages.insert(age.id.clone())
+        if let Some(record) = Record::parse(text)
+            && seen.insert(record.id.clone())
         {
-            ages.push(age);
+            records.push(record);
         }
     }
-    Some((header, records, ages))
+    Some((header, records))
 }
 
 /// The records and, for each, its folded name: made once when the index is read (off the main
@@ -487,31 +452,10 @@ mod tests {
         let rss = || std::fs::read_to_string("/proc/self/statm").unwrap().split(' ').nth(1).unwrap().parse::<u64>().unwrap() * 4;
         let before = rss();
         let started = std::time::Instant::now();
-        let (_, records, ages) = read_with_ages(&file).unwrap();
+        let (_, records) = read(&file).unwrap();
         let took = started.elapsed();
         let index = Index::new(records);
-        eprintln!("MEASURE read {took:?}, {} records, {} ages, +{} KB with ages kept", index.records.len(), ages.len(), rss() - before);
-        let kept: HashMap<String, HashMap<String, String>> = ages.iter().map(|a| (a.id.clone(), a.levels.iter().cloned().collect())).collect();
-        eprintln!("MEASURE parental map: {} entries, +{} KB", kept.len(), rss() - before);
-    }
-
-    #[test]
-    fn the_ages_of_flathub_come_back_and_a_reader_with_no_ages_skips_them() {
-        let dir = folder("ages");
-        let file = dir.join("i.tsv");
-        let header = Header { languages: "pt".into(), stamp: 7 };
-        let ages = [
-            Aged { id: "com.play0ad.zeroad".into(), levels: vec![("violence-realistic".into(), "moderate".into())] },
-            Aged { id: "org.example.Livre".into(), levels: vec![] },
-            Aged { id: "../ruim".into(), levels: vec![] },
-        ];
-        write_with_ages(&file, &header, &[record("org.example.Um", "Um", "x")], &ages).unwrap();
-        let (_, records, read_ages) = read_with_ages(&file).unwrap();
-        assert_eq!(records.len(), 1);
-        assert_eq!(read_ages, ages[..2]);
-        assert_eq!(read(&file).unwrap().1, records);
-        // two fields where a record has ten: no record is made of it
-        assert!(Record::parse("com.play0ad.zeroad\t+a=b").is_none());
+        eprintln!("MEASURE read {took:?}, {} records, +{} KB", index.records.len(), rss() - before);
     }
 
     #[test]

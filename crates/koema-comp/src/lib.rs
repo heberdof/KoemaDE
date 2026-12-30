@@ -11,6 +11,7 @@ mod out;
 #[path = "../../koema-shell/tests/short_dir/mod.rs"]
 mod short_dir;
 
+pub mod activations;
 pub mod animation;
 pub mod arrangement;
 pub mod blur;
@@ -60,6 +61,7 @@ mod state;
 mod switcher;
 mod thumbnail;
 pub mod tiling;
+mod told_to_close;
 pub mod tty;
 mod turns;
 pub mod window;

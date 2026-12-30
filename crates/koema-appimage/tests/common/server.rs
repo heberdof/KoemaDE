@@ -1,6 +1,10 @@
 //! A local HTTP server for the tests, standing in for the forges and the sites. It listens on
 //! every loopback address, so `127.0.0.1`, `127.0.0.2`... are different "hosts" to the client.
 
+#[path = "../../../koema-shell/tests/gio_ready/mod.rs"]
+#[allow(clippy::duplicate_mod)] // two servers in one test program
+mod gio_ready;
+
 use std::{
     collections::HashMap,
     io::{Read, Write},
@@ -55,6 +59,7 @@ pub struct Server {
 
 impl Server {
     pub fn start() -> Server {
+        gio_ready::set_gio_up();
         let listener = TcpListener::bind("0.0.0.0:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let routes: Arc<Mutex<HashMap<String, Resp>>> = Arc::default();

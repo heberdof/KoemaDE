@@ -23,11 +23,14 @@ use koema_shell::printers::{Admin, Client, Error, Snapshot, TEST_PAGE};
 use crate::{
     layout::{self, Group},
     network_view::{labelled, note, wrapped},
-    service::{self, ServiceLine},
+    service::{self, Held, ServiceLine, acts, hold, holding, say},
 };
 
 /// Seconds between two readings while the page is shown.
 const REFRESH: u32 = 5;
+
+/// What a line is of: a printer, by its name, or a job of it.
+type Key = (String, Option<i32>);
 
 struct View {
     socket: PathBuf,
@@ -40,7 +43,7 @@ struct View {
     /// of its queue.
     printers: (gtk::Box, Group),
     status: ServiceLine,
-    lines: RefCell<Vec<gtk::Box>>,
+    lines: RefCell<Vec<(Key, gtk::Box)>>,
     /// The line that adds a printer, with its entry and its button.
     add_line: ServiceLine,
     address: gtk::Entry,
@@ -108,6 +111,7 @@ pub fn attach(column: &gtk::Box, system_bus: Option<&gtk::gio::DBusConnection>) 
 impl View {
     fn build(self: &Rc<Self>, column: &gtk::Box) {
         self.printers.1.append(self.status.root());
+        holding(self.status.root());
         column.append(&self.printers.0);
 
         let (add, group) = layout::section(&gettext("Adicionar uma impressora"));
@@ -292,9 +296,29 @@ impl View {
             return;
         }
         *self.last.borrow_mut() = Some(snapshot.clone());
-        for line in self.lines.borrow_mut().drain(..) {
+        let held = service::held(&self.lines.borrow());
+        let on_status = self.status.root().is_focus();
+        for (_, line) in self.lines.borrow_mut().drain(..) {
             self.printers.1.remove(&line);
         }
+        self.list(snapshot);
+        if let Some(held) = held {
+            self.keyboard_back(&held);
+        } else if on_status && let Some((_, first)) = self.lines.borrow().first() {
+            // the printers are back in place of the line that said why there were none
+            hold(first);
+        }
+    }
+
+    /// The keyboard was in the list: back to its line, or, with no printer left, to the line that
+    /// says so.
+    fn keyboard_back(&self, held: &Held<Key>) {
+        if !service::hold_again(held, &self.lines.borrow()) {
+            hold(self.status.root());
+        }
+    }
+
+    fn list(self: &Rc<Self>, snapshot: Result<Snapshot, Error>) {
         let snapshot = match snapshot {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -322,6 +346,8 @@ impl View {
                 printer.info.clone()
             };
             let line = service::item(Some("printer-symbolic"), &title, &printer.status_text());
+            holding(&line.root);
+            say(&line.root, &title, &printer.status_text());
             let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             // under the name, not under the icon
             buttons.set_margin_start(36);
@@ -337,54 +363,70 @@ impl View {
                 format!("{}: {name}", gettext("Tornar padrão")),
             );
             make.set_sensitive(!is_default);
-            make.connect_clicked(glib::clone!(
-                #[weak(rename_to = view)]
-                self,
-                #[strong]
-                name,
-                move |_| view.make_default(&name)
-            ));
-            let test = button(
-                &gettext("Página de teste"),
-                format!("{}: {name}", gettext("Página de teste")),
-            );
-            test.connect_clicked(glib::clone!(
-                #[weak(rename_to = view)]
-                self,
-                #[strong]
-                name,
-                move |_| {
-                    let name = name.clone();
-                    view.after(
-                        move |client| client.test_page(&name, std::path::Path::new(TEST_PAGE)),
-                        |id| format!("{} {id}", gettext("Página de teste enviada, trabalho")),
-                    )
-                }
-            ));
-            if printer.removable() {
-                let remove = button(&gettext("Remover"), format!("{}: {name}", gettext("Remover")));
-                remove.connect_clicked(glib::clone!(
+            acts(
+                &make,
+                &line.root,
+                glib::clone!(
                     #[weak(rename_to = view)]
                     self,
                     #[strong]
                     name,
-                    move |_| {
+                    move || view.make_default(&name)
+                ),
+            );
+            let test = button(
+                &gettext("Página de teste"),
+                format!("{}: {name}", gettext("Página de teste")),
+            );
+            acts(
+                &test,
+                &line.root,
+                glib::clone!(
+                    #[weak(rename_to = view)]
+                    self,
+                    #[strong]
+                    name,
+                    move || {
                         let name = name.clone();
-                        view.admin(
-                            move |_| Ok(Admin::Remove { name }),
-                            |action| format!("{} {}", gettext("Impressora removida:"), action.name()),
+                        view.after(
+                            move |client| client.test_page(&name, std::path::Path::new(TEST_PAGE)),
+                            |id| format!("{} {id}", gettext("Página de teste enviada, trabalho")),
                         )
                     }
-                ));
+                ),
+            );
+            if printer.removable() {
+                let remove = button(&gettext("Remover"), format!("{}: {name}", gettext("Remover")));
+                acts(
+                    &remove,
+                    &line.root,
+                    glib::clone!(
+                        #[weak(rename_to = view)]
+                        self,
+                        #[strong]
+                        name,
+                        move || {
+                            let name = name.clone();
+                            view.admin(
+                                move |_| Ok(Admin::Remove { name }),
+                                |action| format!("{} {}", gettext("Impressora removida:"), action.name()),
+                            )
+                        }
+                    ),
+                );
             }
             line.strip.append(&buttons);
             line.strip.set_visible(true);
             self.printers.1.append(&line.root);
-            self.lines.borrow_mut().push(line.root);
+            self.lines
+                .borrow_mut()
+                .push(((printer.name.clone(), None), line.root));
             for (_, jobs) in snapshot.jobs.iter().filter(|(on, _)| *on == printer.name) {
                 for job in jobs {
                     let state = format!("{} ({})", job.state.text(), job.user);
                     let line = service::item(Some("x-office-document-symbolic"), &job.name, &state);
+                    holding(&line.root);
+                    say(&line.root, &job.name, &state);
                     line.name.set_ellipsize(gtk::pango::EllipsizeMode::End);
                     // a job is under its printer
                     if let Some(icon) = &line.icon {
@@ -394,21 +436,26 @@ impl View {
                     cancel.set_valign(gtk::Align::Center);
                     let accessible = format!("{}: {} ({})", gettext("Cancelar"), job.name, job.id);
                     cancel.update_property(&[gtk::accessible::Property::Description(&accessible)]);
+                    let job_key = printer.name.clone();
                     let (printer, id) = (printer.name.clone(), job.id);
-                    cancel.connect_clicked(glib::clone!(
-                        #[weak(rename_to = view)]
-                        self,
-                        move |_| {
-                            let printer = printer.clone();
-                            view.after(
-                                move |client| client.cancel(&printer, id),
-                                |_| gettext("Trabalho cancelado."),
-                            )
-                        }
-                    ));
+                    acts(
+                        &cancel,
+                        &line.root,
+                        glib::clone!(
+                            #[weak(rename_to = view)]
+                            self,
+                            move || {
+                                let printer = printer.clone();
+                                view.after(
+                                    move |client| client.cancel(&printer, id),
+                                    |_| gettext("Trabalho cancelado."),
+                                )
+                            }
+                        ),
+                    );
                     line.end.append(&cancel);
                     self.printers.1.append(&line.root);
-                    self.lines.borrow_mut().push(line.root);
+                    self.lines.borrow_mut().push(((job_key, Some(job.id)), line.root));
                 }
             }
         }

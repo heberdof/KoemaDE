@@ -3,10 +3,11 @@
 
 use koema_painel::{Page, pages_with};
 
-use super::config_dir;
+use super::short_dir;
 
+/// Of a folder of its own each time: several tests ask, and they run at the same time.
 fn all() -> Vec<Page> {
-    pages_with(&config_dir("layout"), None)
+    pages_with(&short_dir::fresh("widget-data-layout"), None)
 }
 
 /// The groups in the order of the sidebar, each with the ids of its pages: the id is what

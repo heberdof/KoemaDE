@@ -21,7 +21,7 @@ mod short_dir;
 use die_with_parent::SpawnTied as _;
 
 /// What the server and the tests run.
-const PROGRAMS: [&str; 5] = ["pipewire", "pipewire-pulse", "pw-metadata", "pactl", "pacat"];
+const PROGRAMS: [&str; 5] = ["pipewire", "pipewire-pulse", "pw-metadata", "pw-cat", "pactl"];
 
 /// A private sound server, gone when this is dropped.
 pub struct Sound {
@@ -133,11 +133,14 @@ impl Sound {
             ),
         )
         .unwrap();
-        // what pw-metadata reads
+        // what pw-metadata and pw-cat read
         std::fs::write(
             conf.join("client.conf"),
-            "context.modules = [ { name = libpipewire-module-protocol-native } \
-             { name = libpipewire-module-metadata } ]\n",
+            format!(
+                "{libs}context.modules = [ {{ name = libpipewire-module-protocol-native }} \
+                 {{ name = libpipewire-module-client-node }} {{ name = libpipewire-module-adapter }} \
+                 {{ name = libpipewire-module-metadata }} ]\n"
+            ),
         )
         .unwrap();
         let mut sound = Self {
@@ -208,47 +211,56 @@ impl Sound {
     /// Starts a program that plays silence as the app `app`, with `properties` ("key=value")
     /// on its stream, until [`Sound::stop_player`] or the drop; its number.
     pub fn play(&mut self, app: &str, properties: &[&str]) -> usize {
-        let mut pacat = command(&self.dir, &self.name, "pacat");
-        pacat
-            .args(["--playback", "--rate=8000", "--channels=1", "--format=u8"])
-            .arg(format!("--client-name={app}"))
-            .arg(format!("--stream-name={app} stream"));
-        for property in properties {
-            pacat.arg(format!("--property={property}"));
-        }
         let silence = std::fs::File::open("/dev/zero").unwrap();
-        self.players.push(pacat.stdin(silence).spawn_tied().unwrap());
-        self.players.len() - 1
+        self.stream("--playback", app, properties, silence.into(), Stdio::inherit())
     }
 
     /// Starts a program that records from `device` ("name", or "name.monitor" for what an output
     /// plays) as the app `app`, with `properties` ("key=value") on its stream, and throws what it
-    /// hears away, until [`Sound::stop_player`] or the drop; its number. Nothing here reaches a
-    /// real microphone: `device` is one of the fake ones of this server.
+    /// hears away, until [`Sound::stop_player`] or the drop; its number. It records on while
+    /// pipewire-pulse is gone. Nothing here reaches a real microphone: `device` is one of the fake
+    /// ones of this server.
     pub fn record(&mut self, app: &str, device: &str, properties: &[&str]) -> usize {
-        let mut pacat = command(&self.dir, &self.name, "pacat");
-        pacat
-            .args(["--record", "--rate=8000", "--channels=1", "--format=u8"])
-            .arg(format!("--device={device}"))
-            .arg(format!("--client-name={app}"))
-            .arg(format!("--stream-name={app} stream"));
-        for property in properties {
-            pacat.arg(format!("--property={property}"));
+        let (node, monitor) = match device.strip_suffix(".monitor") {
+            Some(output) => (output, true),
+            None => (device, false),
+        };
+        let target = format!("target.object={node}");
+        // without a session manager it is never linked, and would be listed as paused
+        let mut own = vec![target.as_str(), "pulse.corked=false"];
+        if monitor {
+            own.push("stream.capture.sink=true");
         }
-        let heard = std::fs::File::create("/dev/null").unwrap();
-        self.players.push(pacat.stdout(heard).spawn_tied().unwrap());
+        own.extend(properties);
+        self.stream("--record", app, &own, Stdio::null(), Stdio::null())
+    }
+
+    /// A program of PipeWire's own, not `pacat`: with no session manager to link a stream, the
+    /// server never answers one that comes through libpulse, which gives up and ends after 30 s.
+    fn stream(&mut self, way: &str, app: &str, properties: &[&str], from: Stdio, to: Stdio) -> usize {
+        let (name, stream) = (format!("application.name={app}"), format!("media.name={app} stream"));
+        let properties: String = [name.as_str(), stream.as_str()]
+            .iter()
+            .chain(properties)
+            .map(|property| property.split_once('=').expect("key=value"))
+            .map(|(key, value)| format!("{key} = \"{value}\" "))
+            .collect();
+        let mut cat = command(&self.dir, &self.name, "pw-cat");
+        cat.args([way, "--raw", "--rate=8000", "--channels=1", "--format=u8"])
+            .arg(format!("--properties={{ {properties}}}"))
+            .arg("-");
+        (self.players).push(cat.stdin(from).stdout(to).spawn_tied().unwrap());
         self.players.len() - 1
     }
 
-    /// Kills pipewire-pulse and starts it again, with `app` recording from `mic` before this returns:
-    /// who holds its own connection back until then finds the program there.
-    pub fn come_back_recording(&mut self, app: &str) {
+    /// Kills pipewire-pulse and starts it again; the program that [`Sound::record`] started is listed
+    /// as recording before this returns: who holds its own connection back until then finds it there.
+    pub fn come_back_recording(&mut self) {
         self.stop_pulse();
         assert!(self.start_pulse());
-        self.record(app, "mic", &[]);
         let deadline = Instant::now() + Duration::from_secs(10);
         while !self.pactl(&["list", "source-outputs"]).contains("Corked: no") {
-            assert!(Instant::now() < deadline, "{app} does not record");
+            assert!(Instant::now() < deadline, "nothing records");
             thread::sleep(Duration::from_millis(50));
         }
     }

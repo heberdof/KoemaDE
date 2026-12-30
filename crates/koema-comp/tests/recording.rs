@@ -18,7 +18,7 @@ use std::{
 };
 
 use common::*;
-use koema_comp::render::BackgroundEffects;
+use koema_comp::{BTN_LEFT, render::BackgroundEffects};
 use koema_protocol::client::koema_shell_v1::{CaptureKind, CaptureTarget, KoemaShellV1};
 use smithay::{
     backend::{
@@ -37,7 +37,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{self, ZwlrLayerShellV1},
     zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
-use wayland_client::protocol::{wl_compositor, wl_shm, wl_surface::WlSurface};
+use wayland_client::protocol::{wl_compositor, wl_seat, wl_shm, wl_surface::WlSurface};
 
 const PRINT: Keycode = Keycode::new(99 + 8);
 const CTRL: Keycode = Keycode::new(29 + 8);
@@ -374,6 +374,35 @@ fn a_recording_of_the_monitor_starts_with_the_key_runs_and_stops_with_it_and_is_
     assert_eq!(rig.videos(), [path], "the hidden Matroska file is gone");
 }
 
+/// With the window that asks a password up the recording goes on, whichever of its keys is pressed, and
+/// none is typed in it. Once it closes the key stops it.
+#[test]
+fn no_key_stops_the_recording_with_the_password_window_up() {
+    let mut rig = Rig::new("record-password");
+    let (mut shell, _) = rig.koema_comp.connect_shell_with_outputs_at(21);
+    rig.koema_comp.motion(100.0, 100.0);
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    rig.draw_until_told(&mut shell);
+    let (layer, exclusive) = (zwlr_layer_shell_v1::Layer::Overlay, KeyboardInteractivity::Exclusive);
+    let prompt = open_panel(&mut rig.koema_comp, &mut shell, layer, exclusive);
+    shell.events.keys.clear();
+    for keys in [&[PRINT][..], &[CTRL, PRINT], &[CTRL, SHIFT, PRINT]] {
+        rig.koema_comp.chord(keys);
+        assert!(rig.koema_comp.state.recording.is_recording(), "{keys:?}");
+    }
+    rig.koema_comp.roundtrip(&mut shell);
+    assert_eq!(shell.events.keys, [29, 29, 42], "the modifiers alone");
+    assert!(shell.events.recordings_stopped.is_empty());
+
+    prompt.layer.destroy();
+    prompt.surface.destroy();
+    rig.koema_comp.roundtrip(&mut shell);
+    rig.koema_comp.chord(&[CTRL, PRINT]);
+    assert!(!rig.koema_comp.state.recording.is_recording(), "the window closed");
+    rig.wait(&mut shell, |c| !c.events.recordings_stopped.is_empty());
+    assert_eq!(shell.events.recordings_stopped[0].1, SAVED);
+}
+
 #[test]
 fn a_video_chosen_on_the_bar_records_the_dragged_area_at_an_even_size_until_the_shell_stops_it() {
     let mut rig = Rig::new("bar-video");
@@ -475,6 +504,41 @@ fn the_frames_have_the_pointer_and_not_the_bar_the_dimming_the_crosshair_or_the_
         assert_eq!(px_at(frame, 1000, 300), px_at(&before, 1000, 300), "no dimming in frame {i}");
         assert_ne!(px_at(frame, px as usize, py as usize), ORANGE_RGBA, "the pointer is in frame {i}");
         assert_eq!(px_at(frame, 300, 200), ORANGE_RGBA, "the window, in frame {i}");
+    }
+}
+
+/// The choice is given up with the button held on the bar, which may go before it is let go: the
+/// release is the bar's or nobody's, and the window has the next click whole.
+#[test]
+fn a_button_held_on_the_bar_as_the_choice_ends_is_let_go_there_or_nowhere() {
+    for goes in [false, true] {
+        let mut rig = Rig::new("bar-held");
+        let (mut shell, _, _) = rig.shell();
+        let mut app = orange_window(&mut rig.koema_comp, (100, 100));
+        let bar_output = shell.bind_output(0);
+        let seat: wl_seat::WlSeat = shell.bind(5);
+        seat.get_pointer(&shell.qh, ());
+        rig.koema_comp.chord(&[PRINT]);
+        let (bar, layer) = open_capture_bar(&mut rig.koema_comp, &mut shell, &bar_output);
+        rig.koema_comp.motion(640.0, 700.0);
+        rig.koema_comp.press(BTN_LEFT);
+        rig.koema_comp.roundtrip(&mut shell);
+        assert_eq!(shell.events.button_presses.len(), 1);
+        rig.koema_comp.chord(&[ESCAPE]);
+        assert!(!rig.koema_comp.state.choosing_area());
+        if goes {
+            layer.destroy();
+            bar.destroy();
+            rig.koema_comp.roundtrip(&mut shell);
+            rig.koema_comp.motion(300.0, 300.0);
+        }
+        rig.koema_comp.release(BTN_LEFT);
+        rig.koema_comp.roundtrip(&mut shell);
+        assert_eq!(shell.events.button_releases, usize::from(!goes));
+        rig.koema_comp.click(300.0, 300.0);
+        rig.koema_comp.roundtrip(&mut app.client);
+        let events = &app.client.events;
+        assert_eq!((events.button_presses.len(), events.button_releases), (1, 1), "goes: {goes}");
     }
 }
 
@@ -988,7 +1052,7 @@ fn a_state_dropped_during_the_remux_does_not_wait_for_it() {
 fn while_the_bar_is_shown_the_pointer_and_the_keyboard_reach_it_and_everywhere_else_they_are_the_choosers() {
     let mut rig = Rig::new("bar-input");
     let (mut shell, _, _) = rig.shell();
-    let seat: wayland_client::protocol::wl_seat::WlSeat = shell.bind(9);
+    let seat: wl_seat::WlSeat = shell.bind(9);
     seat.get_pointer(&shell.qh, ());
     let mut app = orange_window(&mut rig.koema_comp, (100, 100));
     let bar_output = shell.bind_output(0);
@@ -1026,6 +1090,36 @@ fn while_the_bar_is_shown_the_pointer_and_the_keyboard_reach_it_and_everywhere_e
     assert_eq!(shell.events.keys.len(), keys, "Esc did not reach the bar");
     assert!(!rig.koema_comp.state.choosing_area());
     assert_eq!(shell.events.capture_bar_hides, 1);
+}
+
+/// A window that opened during the choice has the keyboard at its end: the one used before hears of
+/// no keyboard that only passes by, but for a key read with the Esc, which is still its own.
+#[test]
+fn at_the_end_of_the_choice_the_keyboard_goes_straight_to_the_window_that_waited() {
+    for typed in [false, true] {
+        let mut rig = Rig::new(if typed { "bar-waited-typed" } else { "bar-waited" });
+        let (mut shell, _, outputs) = rig.shell();
+        let mut old = orange_window(&mut rig.koema_comp, (100, 100));
+        rig.koema_comp.chord(&[PRINT]);
+        open_capture_bar(&mut rig.koema_comp, &mut shell, &outputs[0]);
+        let mut new = rig.koema_comp.open_app(200, 100);
+        rig.koema_comp.sync(&mut [&mut old, &mut new]);
+        assert_eq!(rig.koema_comp.state.focused_window(), None, "the bar has the keyboard");
+        let entered = old.client.events.keyboard_entered.len();
+        old.client.events.keys.clear();
+
+        rig.koema_comp.chord(&[ESCAPE]);
+        if typed {
+            rig.koema_comp.type_key(KEY_A);
+        }
+        rig.koema_comp.sync(&mut [&mut old, &mut new]);
+
+        assert_eq!(rig.koema_comp.state.focused_window(), Some(rig.koema_comp.window(&new)));
+        assert_eq!(old.client.events.keyboard_entered.len(), entered + usize::from(typed));
+        let keys: &[u32] = if typed { &[KEY_A] } else { &[] };
+        assert_eq!(old.client.events.keys, keys);
+        assert!(new.client.events.keys.is_empty());
+    }
 }
 
 #[test]

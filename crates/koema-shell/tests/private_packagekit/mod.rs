@@ -278,8 +278,9 @@ impl Packagekit {
                         let mut script = said.lock().unwrap();
                         script.unseen = script.unseen.saturating_sub(1);
                     }
-                    call.invocation.return_value(None);
-                    // the service quits and the bus starts it again at the next call: its name changes hands
+                    // the service quits and its name changes hands. The machine's bus starts it again at the
+                    // next call and holds that call meanwhile; this bus starts nothing and would refuse it, so
+                    // the answer goes only when the name is back
                     let ask = |method: &str, args: Variant| {
                         let _ = service.connection().call_sync(
                             Some("org.freedesktop.DBus"),
@@ -295,6 +296,7 @@ impl Packagekit {
                     };
                     ask("ReleaseName", (NAME,).to_variant());
                     ask("RequestName", (NAME, 4u32).to_variant());
+                    call.invocation.return_value(None);
                     return;
                 }
                 let mut script = said.lock().unwrap();

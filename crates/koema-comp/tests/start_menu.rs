@@ -209,3 +209,24 @@ fn the_shell_is_told_the_monitor_the_user_is_on_whenever_it_is_another_one() {
         "a shell bound at an older version hears none"
     );
 }
+
+/// Super held over the click that nobody gets, the one after a click that closed a window, is no
+/// tap of Super either.
+#[test]
+fn super_held_over_a_click_nobody_gets_does_not_ask_for_the_menu() {
+    let mut koema_comp = Headless::new();
+    koema_comp.state.set_modifier(Modifier::Super);
+    let (mut shell, _) = koema_comp.connect_shell_with_outputs();
+    let app = koema_comp.open_app(200, 100);
+    koema_comp.place(&app, 100, 100);
+    koema_comp.click_at_time(150.0, 150.0, 1000);
+    drop(app);
+    for _ in 0..3 {
+        koema_comp.roundtrip(&mut shell);
+    }
+    koema_comp.state.key(KEY_LEFTMETA, KeyState::Pressed, time());
+    koema_comp.click_at_time(150.0, 150.0, 1200);
+    koema_comp.state.key(KEY_LEFTMETA, KeyState::Released, time());
+    koema_comp.roundtrip(&mut shell);
+    assert!(shell.events.start_menus.is_empty());
+}

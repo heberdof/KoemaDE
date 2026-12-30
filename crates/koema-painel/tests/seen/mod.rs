@@ -10,6 +10,7 @@ use std::{
     path::Path,
     process::{Child, Command},
     sync::atomic::Ordering,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -36,6 +37,11 @@ const MODAL: u32 = 16;
 const SENSITIVE: u32 = 24;
 const SHOWING: u32 = 25;
 
+/// How long what a test does ([`Seen::click`] and the like) waits for the app before it gives the thread
+/// back. One that answers takes a few milliseconds, on a busy machine too; one that waits for Koema Comp
+/// never does.
+const ACT_WAIT: Duration = Duration::from_secs(1);
+
 /// The accessibility bus of a test and its registry, gone when this is dropped.
 pub struct Seen {
     bus: private_bus::Bus,
@@ -47,6 +53,17 @@ pub struct Seen {
     gave_up: std::sync::Mutex<Option<Instant>>,
     /// The last tree read whole: what a read that gave up answers with.
     last: std::sync::Mutex<Vec<Node>>,
+    /// The last thing the test did, until it is known to have landed.
+    acting: std::sync::Mutex<Option<Acting>>,
+}
+
+/// Something a test does to the app, in a thread of its own (see [`Seen::click`]).
+struct Acting {
+    what: String,
+    /// The thread that did it, which runs Koema Comp.
+    by: thread::ThreadId,
+    /// Why it could not land, when it could not.
+    lands: thread::JoinHandle<Result<(), String>>,
 }
 
 /// What the app had the screen reader say (see [`Seen::announcements`]).
@@ -112,8 +129,8 @@ struct Refused;
 pub struct Wanted(*const Seen);
 /// Runs `ask`, a closure of a loop of Koema Comp's that may read the screen. A read waits for the
 /// app, and the app may be waiting for Koema Comp, which is the thread that is here: so the first
-/// read `ask` makes is refused and ends `ask` before it has read, and the `Seen` it was of comes
-/// back. The loop reads that one with Koema Comp running, and runs `ask` again under [`answering`].
+/// read `ask` makes (or anything it asks before the last click landed) is refused and ends `ask` before it
+/// has read, and the `Seen` it was of comes back. The loop reads that one with Koema Comp running, and runs `ask` again under [`answering`].
 /// What reads nothing is run as it is.
 #[allow(dead_code)] // only the shell's tests loop on Koema Comp and read the tree
 pub fn asking<T>(ask: impl FnOnce() -> T) -> Result<T, Wanted> {
@@ -148,7 +165,7 @@ impl Wanted {
 }
 
 impl Seen {
-    /// `name`: this bus's folder in Cargo's test directory, one per test.
+    /// `name`: what this bus's folder is called.
     pub fn start(name: &str) -> Self {
         let bus = private_bus::Bus::start(name);
         // where Arch and Ubuntu put it
@@ -161,10 +178,7 @@ impl Seen {
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
             // the bus's folder (private_bus), not the user's home
-            .env(
-                "HOME",
-                Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("bus-{name}")),
-            )
+            .env("HOME", &bus.files)
             .env("AT_SPI_BUS_ADDRESS", &bus.address)
             .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
             .spawn_tied()
@@ -185,6 +199,7 @@ impl Seen {
             stalled: false.into(),
             gave_up: None.into(),
             last: Vec::new().into(),
+            acting: None.into(),
         }
     }
 
@@ -276,6 +291,17 @@ impl Seen {
         method: &str,
         args: Option<glib::Variant>,
     ) -> Option<glib::Variant> {
+        // in the closure of a loop of Koema Comp's that asks this without reading the screen: the loop reads
+        // it, and so waits for what the test did, with Koema Comp running
+        READING.with_borrow_mut(|reading| {
+            if let Reading::Refuses(wanted) = reading
+                && self.pending()
+            {
+                *wanted = Some(self);
+                panic::resume_unwind(Box::new(Refused))
+            }
+        });
+        self.acts_landed();
         self.conn
             .call_sync(
                 Some(dest),
@@ -483,6 +509,15 @@ impl Seen {
             .unwrap_or_default()
     }
 
+    /// Where the characters `from` to `to` of the text of `node` are in its window: x, y, width, height.
+    #[allow(dead_code)] // only the Loja's tests of the recipe ask
+    pub fn characters(&self, node: &Node, from: i32, to: i32) -> Option<(i32, i32, i32, i32)> {
+        // 1: relative to the window
+        let args = Some((from, to, 1u32).to_variant());
+        let reply = self.call(&node.dest, &node.path, "org.a11y.atspi.Text", "GetRangeExtents", args);
+        reply?.get::<(i32, i32, i32, i32)>()
+    }
+
     /// The lines `node`, a label, is laid out in, as its layout breaks them (a word broken in two
     /// is two lines); whatever the label shows past its last line (an ellipsis) is not in them.
     #[allow(dead_code)] // only the shell's tests ask
@@ -526,46 +561,128 @@ impl Seen {
     /// Sets the value of `node`, a slider or a number field, as a screen reader does.
     pub fn set_value(&self, node: &Node, value: f64) {
         let args = ("org.a11y.atspi.Value", "CurrentValue", value.to_variant()).to_variant();
-        let properties = "org.freedesktop.DBus.Properties";
-        let done = self.call(&node.dest, &node.path, properties, "Set", Some(args));
-        assert!(done.is_some(), "{node:?} takes no value");
+        self.done(node, "org.freedesktop.DBus.Properties", "Set", args);
     }
 
-    fn done(&self, node: &Node, interface: &str, method: &str, args: glib::Variant) {
-        let reply = self.call(&node.dest, &node.path, interface, method, Some(args));
-        assert_eq!(reply.and_then(|reply| reply.get::<(bool,)>()), Some((true,)), "{method} on {node:?}");
+    fn done(&self, node: &Node, interface: &'static str, method: &'static str, args: glib::Variant) {
+        let (what, node) = (format!("{method} on {node:?}"), node.clone());
+        self.act(what, move |conn| {
+            let reply = act_call(conn, &node, interface, method, &args).map_err(|error| error.to_string())?;
+            // a property set answers nothing
+            match reply.get::<(bool,)>() {
+                Some((false,)) => Err("the app refused it".into()),
+                _ => Ok(()),
+            }
+        });
     }
 
     /// Clicks `node`, as the pointer would: a button's own action, or a switch's. GTK gives one to its buttons
     /// alone: a label only in the role of a button, as the shell's clock, offers copying its
     /// text and the like, which would click nothing, so this fails there.
+    ///
+    /// The app may be waiting for Koema Comp, which in the tests is the thread that is here (GTK waits for
+    /// the first answer to a surface it shows). So the click is made in a thread of its own, and one
+    /// that has not landed in [`ACT_WAIT`] is left to land as soon as the caller runs Koema Comp; what
+    /// is asked of the app next waits for it, and fails if it did not. A key or a pointer event goes
+    /// through Koema Comp and waits for nothing: one sent right after a click may get to the app before it,
+    /// so read the screen between the two. [`put`](Self::put), [`choose`](Self::choose) and
+    /// [`set_value`](Self::set_value) are the same.
     pub fn click(&self, node: &Node) {
-        let action = "org.a11y.atspi.Action";
-        // GetName's names, not GetActions', which GTK translates
-        let name = |index: i32| {
-            self.call(
-                &node.dest,
-                &node.path,
-                action,
-                "GetName",
-                Some((index,).to_variant()),
-            )
-            .and_then(|reply| reply.get::<(String,)>())
-            .map(|(name,)| name)
-        };
-        let names: Vec<String> = (0..).map_while(name).collect();
-        let click = (names.iter())
-            .position(|name| ["click", "activate", "toggle"].contains(&name.as_str()))
-            .unwrap_or_else(|| panic!("{node:?} cannot be clicked, its actions are {names:?}"));
-        let done = self.call(
-            &node.dest,
-            &node.path,
-            action,
-            "DoAction",
-            Some((click as i32,).to_variant()),
-        );
-        assert!(done.is_some(), "{node:?} has no action");
+        let (what, node) = (format!("the click on {node:?}"), node.clone());
+        self.act(what, move |conn| click(conn, &node));
     }
+
+    fn act(&self, what: String, act: impl FnOnce(&gio::DBusConnection) -> Result<(), String> + Send + 'static) {
+        self.acts_landed();
+        let conn = self.conn.clone();
+        *self.acting.lock().unwrap() = Some(Acting {
+            what,
+            by: thread::current().id(),
+            lands: thread::spawn(move || act(&conn)),
+        });
+        if let Err(why) = self.landed(ACT_WAIT) {
+            panic!("{why}");
+        }
+    }
+
+    /// Whether the last thing the test did is still on its way.
+    fn pending(&self) -> bool {
+        (self.acting.lock().unwrap().as_ref()).is_some_and(|acting| !acting.lands.is_finished())
+    }
+
+    /// Waits for the last thing the test did, and fails if it could not land. Asked for on the thread that
+    /// did it, where Koema Comp does not run meanwhile, it fails after a while too: what the app shows
+    /// would be from before it. On another it has all the time the bus gives it.
+    fn acts_landed(&self) {
+        while let Some(what) = self.landed(Duration::from_secs(5)).unwrap_or_else(|why| panic!("{why}")) {
+            let acting = self.acting.lock().unwrap();
+            let here = acting.as_ref().is_some_and(|acting| acting.by == thread::current().id());
+            drop(acting);
+            assert!(!here, "{what} has not landed: run Koema Comp before asking the app");
+        }
+    }
+
+    /// What the test did last and has not landed after `wait`, if so; or why it could not.
+    fn landed(&self, wait: Duration) -> Result<Option<String>, String> {
+        let since = Instant::now();
+        loop {
+            let mut acting = self.acting.lock().unwrap();
+            if acting.as_ref().is_none_or(|acting| acting.lands.is_finished()) {
+                let Some(Acting { what, lands, .. }) = acting.take() else {
+                    return Ok(None);
+                };
+                return match lands.join().unwrap() {
+                    Ok(()) => Ok(None),
+                    Err(why) => Err(format!("{what}: {why}")),
+                };
+            }
+            if since.elapsed() >= wait {
+                return Ok(acting.as_ref().map(|acting| acting.what.clone()));
+            }
+            drop(acting);
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// A call to the app of `node`, which waits for it however long Koema Comp takes to run again in a test.
+fn act_call(
+    conn: &gio::DBusConnection,
+    node: &Node,
+    interface: &str,
+    method: &str,
+    args: &glib::Variant,
+) -> Result<glib::Variant, glib::Error> {
+    conn.call_sync(
+        Some(&node.dest),
+        &node.path,
+        interface,
+        method,
+        Some(args),
+        None,
+        gio::DBusCallFlags::NONE,
+        30_000,
+        None::<&gio::Cancellable>,
+    )
+}
+
+fn click(conn: &gio::DBusConnection, node: &Node) -> Result<(), String> {
+    let call = |method: &str, index: i32| {
+        act_call(conn, node, "org.a11y.atspi.Action", method, &(index,).to_variant())
+    };
+    // GetName's names, not GetActions', which GTK translates
+    let mut names = Vec::new();
+    let end = loop {
+        match call("GetName", names.len() as i32) {
+            Ok(reply) => names.push(reply.get::<(String,)>().unwrap().0),
+            Err(end) => break end,
+        }
+    };
+    let click = (names.iter())
+        .position(|name| ["click", "activate", "toggle"].contains(&name.as_str()))
+        .ok_or_else(|| format!("it cannot be clicked, its actions are {names:?}: {end}"))?;
+    call("DoAction", click as i32).map_err(|error| format!("it has no action: {error}"))?;
+    Ok(())
 }
 
 /// The announcements heard since [`Seen::hear`].
@@ -585,8 +702,18 @@ impl Heard {
 
 impl Drop for Seen {
     fn drop(&mut self) {
+        // nothing was asked after the last thing the test did, which would have said it was lost
+        let landed = match thread::panicking() {
+            true => Ok(None),
+            false => self.landed(Duration::from_secs(5)),
+        };
         let _ = self.registry.kill();
         let _ = self.registry.wait();
+        match landed {
+            Ok(None) => {}
+            Ok(Some(what)) => panic!("{what} has not landed, and the test ended"),
+            Err(why) => panic!("{why}"),
+        }
     }
 }
 

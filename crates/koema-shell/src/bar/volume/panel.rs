@@ -53,15 +53,14 @@ impl Volumes {
         parts.append(&input.root);
         parts.append(&rule());
         parts.append(&apps.root);
-        root.append(
-            &gtk::ScrolledWindow::builder()
-                .child(&parts)
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .propagate_natural_height(true)
-                .kinetic_scrolling(false)
-                .focusable(false)
-                .build(),
-        );
+        let scroll = gtk::ScrolledWindow::builder()
+            .child(&parts)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .kinetic_scrolling(false)
+            .focusable(false)
+            .build();
+        root.append(&scroll);
         // out of what scrolls: the way to the page of the sound settings is always there
         root.append(&rule());
         let footer = widget_panel::footer(
@@ -77,6 +76,10 @@ impl Volumes {
         let weak = root.downgrade();
         let show = move |mixer: &Mixer| {
             let Some(root) = weak.upgrade() else { return };
+            // GTK's Tab goes no further than a scrolled window with nothing to stop on inside: with
+            // no device and no program it is passed over
+            let nothing = mixer.outputs.is_empty() && mixer.inputs.is_empty() && mixer.apps.is_empty();
+            scroll.set_can_focus(!nothing);
             let changed = [
                 output.show(mixer.output(), &mixer.outputs),
                 input.show(mixer.input(), &mixer.inputs),

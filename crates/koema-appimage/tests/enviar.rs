@@ -1,6 +1,10 @@
 //! The client's POST and its bounded reads: what goes out is the JSON given and the program's name,
 //! a POST is never redirected, and an answer too big or too slow is refused.
 
+#[path = "../../koema-shell/tests/gio_ready/mod.rs"]
+#[allow(clippy::duplicate_mod)]
+mod gio_ready;
+
 use std::{
     io::{Read, Write},
     net::TcpListener,
@@ -14,6 +18,7 @@ use koema_appimage::{Client, Error};
 /// One request answered with `reply(request head)`; the whole request (head and body) is sent on
 /// the channel.
 fn serve_once(reply: impl FnOnce(&str) -> Vec<u8> + Send + 'static) -> (String, mpsc::Receiver<Vec<u8>>) {
+    gio_ready::set_gio_up();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let (send, got) = mpsc::channel();

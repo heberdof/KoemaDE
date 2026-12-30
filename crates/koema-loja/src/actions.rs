@@ -3,7 +3,7 @@
 //! it is installed. The lists' badges and the Instalados page say the same thing from the same
 //! state: the Fila's and PackageKit's.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gettextrs::gettext;
 use gtk4::{self as gtk, gio, glib, prelude::*};
@@ -17,6 +17,19 @@ use crate::{
     loja::{Loja, Packages},
     views::text,
 };
+
+/// Has the screen reader say `said`, the answer to something the person did, by the window of `from`: it is
+/// said too to who left the page in the second it waits, but not when `from` was out of the window before.
+pub fn announce_once_settled(from: &impl IsA<gtk::Widget>, said: String) {
+    let Some(window) = from.root().map(|window| window.downgrade()) else { return };
+    // shortcut: a second for the keyboard to settle where the button was, since a screen reader
+    // stops talking when the keyboard moves; wait for the move itself if a slow machine cuts it
+    glib::timeout_add_local_once(Duration::from_secs(1), move || {
+        if let Some(window) = window.upgrade() {
+            koema_shell::accessibility::announce(&window, &said);
+        }
+    });
+}
 
 /// What the actions are about.
 #[derive(Clone)]
@@ -68,7 +81,7 @@ impl Loja {
     /// The buttons at the head of a page (`action`) and the line of the Fila under it (`slot`),
     /// kept right as the Fila, PackageKit and the protection change.
     pub fn actions(self: &Rc<Self>, subject: Subject) -> (gtk::Box, gtk::Box) {
-        let action = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let action = resting_place(&subject.title);
         action.set_valign(gtk::Align::Center);
         let slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let built = Rc::new(RefCell::new(String::new()));
@@ -121,12 +134,12 @@ impl Loja {
             return;
         }
         *built.borrow_mut() = key;
-        let had_focus = action.focus_child().is_some() || slot.focus_child().is_some();
-        // the keyboard rests on the slot while its buttons are replaced: it never wanders to a
+        let had_focus = has_keyboard(action) || crate::loja::inside(slot);
+        let pressed = focused_label(action);
+        // the keyboard rests beside the buttons while they are replaced: it never wanders to a
         // button further down the page (which would scroll the page to it)
         if had_focus {
-            slot.set_focusable(true);
-            slot.grab_focus();
+            rest_on(slot);
         }
         for parent in [action, slot] {
             while let Some(child) = parent.first_child() {
@@ -183,19 +196,15 @@ impl Loja {
                 }
             }
         }
-        // the button that was pressed is gone: the keyboard goes on to the new one once the press
-        // is over (the line of the Fila does it for itself)
         if had_focus {
-            let (button, slot) = (first_button(action).map(|b| b.downgrade()), slot.downgrade());
+            // the line of the Fila, if there is one, takes the keyboard from the slot by itself
+            if action.is_visible() {
+                rest(action, pressed);
+            }
+            let slot = slot.downgrade();
             glib::idle_add_local_once(move || {
-                if let Some(button) = button.and_then(|b| b.upgrade()) {
-                    button.grab_focus();
-                }
-                if let Some(slot) = slot.upgrade() {
-                    // the line of the Fila, if there is one, has taken the keyboard from the slot
-                    if !slot.is_focus() {
-                        slot.set_focusable(false);
-                    }
+                if let Some(slot) = slot.upgrade().filter(|slot| !slot.is_focus()) {
+                    slot.set_focusable(false);
                 }
             });
         }
@@ -278,20 +287,79 @@ fn menu_entry(id: &str) -> Option<gio::AppInfo> {
     gio::AppInfo::all().into_iter().find(|info| info.id().is_some_and(|have| have == id))
 }
 
-fn buttons(widget: &impl IsA<gtk::Widget>) -> Vec<gtk::Widget> {
-    let mut found = Vec::new();
-    let mut child = widget.first_child();
-    while let Some(current) = child {
-        if current.is::<gtk::Button>() {
-            found.push(current.clone());
+/// The class of the box of a page's buttons.
+pub const RESTING_PLACE: &str = "resting-place";
+
+/// The box of a page's buttons, called `name`, the app's: where the keyboard rests when they change.
+pub fn resting_place(name: &str) -> gtk::Box {
+    let action = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).accessible_role(gtk::AccessibleRole::Group).build();
+    action.add_css_class(RESTING_PLACE);
+    action.update_property(&[gtk::accessible::Property::Label(name)]);
+    may_rest(&action);
+    action
+}
+
+/// `place` can have the keyboard by [`rest_on`], and only so: once it leaves, Tab does not stop there.
+pub fn may_rest(place: &impl IsA<gtk::Widget>) {
+    let focus = gtk::EventControllerFocus::new();
+    focus.connect_is_focus_notify(|focus| {
+        if let Some(place) = focus.widget().filter(|_| !focus.is_focus()) {
+            place.set_focusable(false);
         }
-        found.extend(buttons(&current));
-        child = current.next_sibling();
-    }
-    found
+    });
+    place.add_controller(focus);
 }
 
-fn first_button(widget: &impl IsA<gtk::Widget>) -> Option<gtk::Widget> {
-    buttons(widget).into_iter().next()
+/// `line` as a place to rest, by its own name.
+pub fn line_may_rest(line: &koema_painel::layout::Line) {
+    line.root.update_relation(&[gtk::accessible::Relation::LabelledBy(&[line.name.upcast_ref()])]);
+    may_rest(&line.root);
 }
 
+/// The keyboard on `place`, where Enter does nothing and from where Tab goes to the first control in it.
+pub fn rest_on(place: &impl IsA<gtk::Widget>) {
+    place.add_css_class(KEYBOARD_RESTS);
+    place.set_focusable(true);
+    place.grab_focus();
+}
+
+/// On what [`rest_on`] put the keyboard on, where nobody goes by themselves.
+const KEYBOARD_RESTS: &str = "keyboard-rests";
+
+/// Whether the keyboard of the window of `place` is still where a page that changed left it. To be asked at the
+/// moment of giving it a place, which comes a little after the change: whoever went to the search or to the
+/// sidebar meanwhile stays there.
+pub fn still_rests(place: &impl IsA<gtk::Widget>) -> bool {
+    let keyboard = place.root().and_then(|root| root.focus());
+    keyboard.is_none_or(|on| on.has_css_class(KEYBOARD_RESTS))
+}
+
+pub fn has_keyboard(action: &gtk::Box) -> bool {
+    action.is_focus() || crate::loja::inside(action)
+}
+
+/// What the button of `action` that has the keyboard says.
+pub fn focused_label(action: &gtk::Box) -> Option<glib::GString> {
+    let focus = action.root()?.focus()?;
+    focus.downcast::<gtk::Button>().ok().filter(|button| button.parent().as_ref() == Some(action.upcast_ref()))?.label()
+}
+
+/// The first widget inside `parent`, however deep, that `is` it.
+pub fn find(parent: &gtk::Widget, is: &dyn Fn(&gtk::Widget) -> bool) -> Option<gtk::Widget> {
+    std::iter::successors(parent.first_child(), |widget| widget.next_sibling()).find_map(|widget| if is(&widget) { Some(widget) } else { find(&widget, is) })
+}
+
+/// The buttons of `action` were made again: the keyboard goes to the one that says the same as the one it was
+/// on, or rests on the box, if it still rests where the change left it. Never on another button: a second
+/// Enter would press it.
+pub fn rest(action: &gtk::Box, pressed: Option<glib::GString>) {
+    let same = pressed.and_then(|pressed| find(action.upcast_ref(), &|widget| widget.downcast_ref::<gtk::Button>().and_then(|button| button.label()).as_ref() == Some(&pressed)));
+    let (same, action) = (same.map(|same| same.downgrade()), action.downgrade());
+    // once the press is over
+    glib::idle_add_local_once(move || {
+        let Some(action) = action.upgrade().filter(still_rests) else { return };
+        if !same.and_then(|same| same.upgrade()).is_some_and(|same| same.grab_focus()) {
+            rest_on(&action);
+        }
+    });
+}

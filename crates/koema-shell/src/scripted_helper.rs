@@ -9,10 +9,14 @@
 //! this variable cannot authorize anything.
 //!
 //! The file's first line is the password. An answer equal to it completes the try with `true`,
-//! any other with `false`. Each try's uid is added to `<file>.tries`. The line `travar` answers each try with the two texts `pam_faillock`
-//! says and `false`, with no question. The file is read at each try.
+//! any other with `false`; with a second line, a code, the right password is followed by a question for it. Each try's uid is added to `<file>.tries`. The line `travar` answers each try with the two texts `pam_faillock`
+//! says and `false`, with no question. The file is read at each try. While `<file>.slow` exists, an answer
+//! is judged only after a second and a half, as PAM does with a wrong one.
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gtk4::glib;
 use koema_shell::polkit::{Conversation, Event, Helper};
@@ -30,9 +34,12 @@ impl Scripted {
 }
 
 struct Try {
-    secret: String,
+    secret: RefCell<String>,
+    /// Asked for after the password, if there is one.
+    code: Cell<Option<String>>,
     event: Rc<dyn Fn(Event)>,
     ended: Cell<bool>,
+    slow: std::path::PathBuf,
 }
 
 /// Tells `events` one after the other from the main loop, as the real helper does, never from
@@ -70,18 +77,30 @@ impl Helper for Scripted {
         };
         later(&event, events);
         Some(Box::new(Try {
-            secret,
+            secret: RefCell::new(secret),
+            code: Cell::new(text.lines().nth(1).map(str::to_owned)),
             event,
             ended: Cell::new(false),
+            slow: self.file.with_extension("slow"),
         }))
     }
 }
 
 impl Conversation for Try {
     fn respond(&self, answer: &mut String) {
-        let right = std::mem::take(answer) == self.secret && !self.secret.is_empty();
+        let secret = self.secret.borrow().clone();
+        let right = std::mem::take(answer) == secret && !secret.is_empty();
+        if let Some(code) = self.code.take().filter(|_| right) {
+            self.secret.replace(code);
+            let prompt = "Code: ".to_owned();
+            return later(&self.event, vec![Event::Request { prompt, echo: false }]);
+        }
         if !self.ended.replace(true) {
-            later(&self.event, vec![Event::Completed(right)]);
+            let event = self.event.clone();
+            let takes = if self.slow.exists() { 1500 } else { 0 };
+            glib::timeout_add_local_once(std::time::Duration::from_millis(takes), move || {
+                event(Event::Completed(right))
+            });
         }
     }
 

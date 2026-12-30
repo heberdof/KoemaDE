@@ -345,7 +345,7 @@ fn a_sound_server_that_comes_back_soon_with_the_program_recording_is_no_news() {
         assert!(sent.unwrap().success());
     };
     signal("-STOP");
-    scene.sound.come_back_recording("Gravador");
+    scene.sound.come_back_recording();
     signal("-CONT");
     // a program that begins now is said once the Shell is connected again, however long that takes, and
     // what it had to say of the first one was said before
@@ -786,6 +786,11 @@ fn what_begins_is_said_to_orca_once_and_not_what_ends_and_not_while_locked() {
     assert_eq!(heard_now(), ["Microfone em uso por Gravador."]);
     // the same program on, and a second stream of it: nothing new
     let _again = scene.sound.record("Gravador", "mic", &[]);
+    let since = Instant::now();
+    while scene.sound.pactl(&["list", "short", "source-outputs"]).lines().count() < 2 {
+        assert!(since.elapsed() < Duration::from_secs(10), "the second stream is not listed");
+        scene.a_while(Duration::from_millis(50));
+    }
     scene.a_while(Duration::from_secs(1));
     assert_eq!(heard_now().len(), 1, "{:?}", heard_now());
     // a camera begins: only it is said

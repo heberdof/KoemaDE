@@ -74,13 +74,7 @@ fn setup(server: &Server, options: Options, url: &str, tweak: impl FnOnce(&mut N
     let player = FakePlayer::start(&bus.address, "org.mpris.MediaPlayer2.fake", state);
     let mut net = Net::to(&server.target());
     tweak(&mut net);
-    let connection = gio::DBusConnection::for_address_sync(
-        &bus.address,
-        gio::DBusConnectionFlags::AUTHENTICATION_CLIENT | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
-        None,
-        None::<&gio::Cancellable>,
-    )
-    .unwrap();
+    let connection = bus.connect();
     let told = std::rc::Rc::new(std::cell::Cell::new(0));
     let teller = told.clone();
     let source = Source::start_with(&connection, net, options, move |_| teller.set(teller.get() + 1));

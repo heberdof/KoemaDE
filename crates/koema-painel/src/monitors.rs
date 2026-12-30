@@ -979,6 +979,11 @@ impl Monitors {
         Ok(before)
     }
 
+    /// When the change waiting goes back, `None` with none waiting.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.pending.as_ref().map(|pending| pending.deadline)
+    }
+
     /// The whole seconds left to confirm the change, `None` with none waiting.
     pub fn seconds_left(&self, now: Instant) -> Option<u64> {
         self.pending.as_ref().map(|pending| {

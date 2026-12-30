@@ -27,7 +27,8 @@ use smithay::reexports::{
 const TEXT_DOMAIN: &str = "koema-comp";
 // shortcut: fixed system locale dir; take it from the install prefix once packaging exists
 const LOCALE_DIR: &str = "/usr/share/locale";
-/// How often Koema Comp checks whether the Koema Shell is still running.
+/// How often Koema Comp checks whether the Koema Shell is still running. The window told to close that
+/// waits to come forward counts on being looked at this often (`told_to_close.rs`).
 // shortcut: polling wakes the loop 5 times a second (one waitid each, no redraw); watch a
 // pidfd plus a restart timer instead when idle wake-ups start to matter (on battery)
 const SHELL_POLL: Duration = Duration::from_millis(200);
@@ -234,6 +235,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(2);
     });
     init_logging();
+    koema_comp::spawn::raise_open_files();
     let mode = run_mode(
         options.mode,
         std::env::var_os("WAYLAND_DISPLAY").as_deref(),
@@ -447,6 +449,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.start_screensaver(None);
         state.start_lock_notice(None);
         state.start_reader_keys(None);
+        state.start_activations(None, koema_comp::activations::READER_LOADS);
         event_loop
             .handle()
             .insert_source(Timer::immediate(), |_, _, state| {
@@ -519,7 +522,7 @@ const SESSION_TARGET: &str = "koema-session.target";
 
 /// `systemctl --user <args>`: whether it succeeded, `None` when it cannot be run (no systemd).
 fn systemctl_user(args: &[&str]) -> Option<bool> {
-    let status = std::process::Command::new("systemctl")
+    let status = koema_comp::spawn::own_open_files(&mut std::process::Command::new("systemctl"))
         .arg("--user")
         .args(args)
         .status()
@@ -624,7 +627,7 @@ fn export_session_environment() {
 /// The activation environments as `systemctl --user show-environment` prints them, if it can:
 /// read before Koema Comp changes them, to be put back at quit.
 fn activation_environment() -> Option<String> {
-    let output = std::process::Command::new("systemctl")
+    let output = koema_comp::spawn::own_open_files(&mut std::process::Command::new("systemctl"))
         .args(["--user", "show-environment"])
         .output()
         .ok()?;
@@ -699,12 +702,14 @@ fn activation_arguments(variables: &[Variable]) -> (Vec<String>, Vec<&'static st
 fn update_activation_environment(variables: &[Variable]) {
     let (set, unset) = activation_arguments(variables);
     // a missing tool or bus only means nothing there to tell
-    let _ = std::process::Command::new("dbus-update-activation-environment")
-        .arg("--systemd")
-        .args(set)
-        .status();
+    let _ = koema_comp::spawn::own_open_files(&mut std::process::Command::new(
+        "dbus-update-activation-environment",
+    ))
+    .arg("--systemd")
+    .args(set)
+    .status();
     if !unset.is_empty() {
-        let _ = std::process::Command::new("systemctl")
+        let _ = koema_comp::spawn::own_open_files(&mut std::process::Command::new("systemctl"))
             .args(["--user", "unset-environment"])
             .args(unset)
             .status();

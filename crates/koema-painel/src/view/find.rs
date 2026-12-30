@@ -162,6 +162,10 @@ fn focus_line(line: &gtk::Widget) -> bool {
         line.set_focusable(false);
         return false;
     }
+    // a screen reader says the name of what has the keyboard, and a line has none of its own
+    if let Some(name) = label_of(line, "card-name") {
+        line.update_relation(&[gtk::accessible::Relation::LabelledBy(&[name.upcast_ref()])]);
+    }
     let leaving = gtk::EventControllerFocus::new();
     leaving.connect_leave(glib::clone!(
         #[weak]
@@ -171,6 +175,7 @@ fn focus_line(line: &gtk::Widget) -> bool {
             let controller = controller.clone();
             glib::idle_add_local_once(move || {
                 line.set_focusable(false);
+                line.reset_relation(gtk::AccessibleRelation::LabelledBy);
                 line.remove_controller(&controller);
             });
         }
@@ -185,40 +190,75 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
+/// A page that does not slide by itself to where the keyboard goes, until this is dropped: while a line
+/// is led to, it would still be sliding when [`arrive`] looks where the line is. It holds the page, and
+/// not the line, which may be out of it by then. Two of one page may overlap, a search begun before the
+/// one before it arrived: the first dropped lets the page go, which is why [`arrive`] holds it again.
+pub(super) struct Still(Option<gtk::ScrolledWindow>);
+
+impl Still {
+    /// The page `line` is on.
+    pub(super) fn page_of(line: &gtk::Widget) -> Self {
+        let still = Self(line.ancestor(gtk::ScrolledWindow::static_type()).and_downcast());
+        still.hold();
+        still
+    }
+
+    fn follow(&self, follow: bool) {
+        let page = self.0.as_ref().and_then(|scrolled| scrolled.child());
+        if let Some(viewport) = page.and_downcast::<gtk::Viewport>() {
+            viewport.set_scroll_to_focus(follow);
+        }
+    }
+
+    /// A slide already begun ends where it is.
+    fn hold(&self) {
+        self.follow(false);
+        if let Some(scrolled) = &self.0 {
+            let adjustment = scrolled.vadjustment();
+            adjustment.set_value(adjustment.value());
+        }
+    }
+}
+
+impl Drop for Still {
+    fn drop(&mut self) {
+        self.follow(true);
+    }
+}
+
 /// Brings `line` into view with room around it, makes `blinking` blink and then runs `then`, once
 /// the page has been laid out: what has just been shown has no place before. `sliding`: something
 /// in the line is sliding open (the gear's options), and the keyboard going to it before it has
 /// its place would have the page scroll back to wherever it thinks the control is; so all of it
-/// waits for the slide to end (when GTK animates).
+/// waits for the slide to end (when GTK animates). The page is `still` until then.
 pub(super) fn arrive(
+    still: Still,
     line: &gtk::Widget,
     blinking: &gtk::Widget,
     sliding: bool,
     then: impl FnOnce() + 'static,
 ) {
-    let (blinking, then, frames) = (blinking.clone(), Cell::new(Some(then)), Cell::new(0));
-    line.add_tick_callback(move |line, _| {
+    // the window's frames, and not the line's: out of the page it has none, and the results of the search
+    // still hold it, so what waits on it would neither run nor be dropped, and the page would stay still
+    let Some(window) = line.root() else { return };
+    let (line, blinking) = (line.clone(), blinking.clone());
+    let (last, frames) = (Cell::new(Some((still, then))), Cell::new(0));
+    window.add_tick_callback(move |_, _| {
         frames.set(frames.get() + 1);
         if frames.get() < 2 {
             return glib::ControlFlow::Continue;
         }
-        let (line, blinking, then) = (line.clone(), blinking.clone(), then.take());
+        let Some((still, then)) = last.take() else {
+            return glib::ControlFlow::Break;
+        };
+        let (line, blinking) = (line.clone(), blinking.clone());
         let arrived = move || {
-            // the keyboard goes where it goes without the page following it: it is scrolled here
-            let viewport = line
-                .ancestor(gtk::ScrolledWindow::static_type())
-                .and_downcast::<gtk::ScrolledWindow>()
-                .and_then(|scrolled| scrolled.child().and_downcast::<gtk::Viewport>());
-            if let Some(viewport) = &viewport {
-                viewport.set_scroll_to_focus(false);
-            }
-            if let Some(then) = then {
-                then();
-            }
+            // again: another search may have let the page go meanwhile
+            still.hold();
+            then();
             scroll_with_room(&line);
-            if let Some(viewport) = &viewport {
-                viewport.set_scroll_to_focus(true);
-            }
+            drop(still);
             blink(&blinking);
         };
         match sliding && animates() {
@@ -259,7 +299,10 @@ fn scroll_with_room(line: &gtk::Widget) {
     if at.y() >= EDGE && f64::from(at.y() + at.height()) <= room - f64::from(EDGE) {
         return;
     }
-    let above = ((room - f64::from(at.height())) / 3.0).max(f64::from(EDGE));
+    // in whole pixels, as the page is laid out: with a fraction the line rests a pixel off now and then
+    let above = ((room - f64::from(at.height())) / 3.0)
+        .max(f64::from(EDGE))
+        .round();
     let adjustment = scrolled.vadjustment();
     adjustment.set_value(adjustment.value() + f64::from(at.y()) - above);
 }

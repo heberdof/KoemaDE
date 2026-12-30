@@ -118,10 +118,12 @@ pub struct Style {
 impl LyricsShown {
     /// The line sung now, for the Ilha: only for a song that plays, in synchronised lyrics, and
     /// not between two lines.
+    /// Of the lines with one time, a verse and its translation, the first that has words.
     pub fn sung(&self, playing: bool) -> Option<&str> {
         let lines = &self.lyrics.as_ref()?.lines;
-        let line = lines.get(self.current.filter(|_| playing && self.state == LyricsState::Found)?)?;
-        Some(line.text.as_str()).filter(|text| !text.is_empty())
+        let now = lines.get(self.current.filter(|_| playing && self.state == LyricsState::Found)?)?;
+        let line = lines.iter().find(|line| line.at == now.at && !line.text.is_empty())?;
+        Some(line.text.as_str())
     }
 }
 

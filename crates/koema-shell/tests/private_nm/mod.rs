@@ -20,6 +20,8 @@ use crate::private_objects::{Behaviour, Call, Interfaces, Properties, Service, T
 
 pub const NAME: &str = "org.freedesktop.NetworkManager";
 pub const MANAGER: &str = "/org/freedesktop/NetworkManager";
+/// Where its objects are listed.
+pub const ROOT: &str = "/org/freedesktop";
 /// The Wi-Fi device, the second of the machine.
 pub const WIFI: &str = "/org/freedesktop/NetworkManager/Devices/2";
 /// The cable's device, the first of the machine.
@@ -112,6 +114,10 @@ pub enum Connect {
     /// Fails for want of the secret before the call is answered: the active connection has come
     /// and gone by the time the client reads the answer, as when the client is slow.
     GoneBeforeReply,
+    /// On its way, and the call not answered until the script changes.
+    AnswersLate,
+    /// Answered before the objects it names are announced; stays connecting until the script changes.
+    AnswersFirst,
     /// Refused at the call, with this message.
     Refused(&'static str),
 }
@@ -314,7 +320,7 @@ impl Nm {
             }),
         };
         Self {
-            service: Service::start(address, NAME, "/org/freedesktop", XML, tree, behaviour),
+            service: Service::start(address, NAME, ROOT, XML, tree, behaviour),
             script,
             state,
         }
@@ -743,8 +749,23 @@ fn answer(service: &Service, call: Call, script: &Arc<Mutex<Script>>, state: &Ar
                 true => Variant::tuple_from_iter([path(&connection), path(&active)]),
                 false => Variant::tuple_from_iter([path(&active)]),
             };
-            call.invocation.return_value(Some(&reply));
-            finish(service.clone(), script.clone(), active, wrong);
+            let script = script.clone();
+            let connect = script.lock().unwrap().connect.clone();
+            if connect == Connect::AnswersFirst {
+                call.invocation.return_value(Some(&reply));
+                return finish(service.clone(), script, active, wrong);
+            }
+            // once the objects it names answer, as the real one: it may be asked to delete them
+            service.in_turn(move |service| {
+                let service = service.clone();
+                glib::spawn_future_local(async move {
+                    while script.lock().unwrap().connect == Connect::AnswersLate {
+                        glib::timeout_future(Duration::from_millis(5)).await;
+                    }
+                    call.invocation.return_value(Some(&reply));
+                    finish(service, script, active, wrong);
+                });
+            });
         }
         _ => refuse(call, "unknown method"),
     }
@@ -760,7 +781,11 @@ fn finish(service: Service, script: Arc<Mutex<Script>>, active: String, wrong_pa
                 return;
             }
             let connect = script.lock().unwrap().connect.clone();
-            if wrong_password && connect != Connect::Waits {
+            let waits = matches!(
+                connect,
+                Connect::Waits | Connect::AnswersLate | Connect::AnswersFirst
+            );
+            if wrong_password && !waits {
                 // 7: secrets were required, but not provided
                 service.set(WIFI, DEVICE, "StateReason", (120u32, 7u32).to_variant());
                 service.set(WIFI, DEVICE, "State", 120u32.to_variant());
@@ -768,7 +793,7 @@ fn finish(service: Service, script: Arc<Mutex<Script>>, active: String, wrong_pa
                 return;
             }
             match connect {
-                Connect::Waits => continue,
+                Connect::Waits | Connect::AnswersLate | Connect::AnswersFirst => continue,
                 Connect::Works => {
                     service.set(&active, ACTIVE, "State", 2u32.to_variant());
                     service.set(WIFI, DEVICE, "State", 100u32.to_variant());

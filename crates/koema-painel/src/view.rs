@@ -45,6 +45,7 @@ use crate::layout::{self, Clamp, Group};
 use crate::network_view::{note, note_refused};
 use crate::saving::{asking, not_written};
 use crate::opening;
+use crate::service::{self, Refocus, hold};
 
 /// Narrower than this, the sidebar keeps only its icons. Not less than the narrowest the window
 /// goes with the whole sidebar (its 264 px and the widest page's smallest, some 520), or the
@@ -295,6 +296,7 @@ impl Painel {
         // before the pages', which take the window as closing
         let weak = Rc::downgrade(&painel);
         painel.window.connect_close_request(move |_| {
+            crate::saving::no_later();
             match weak.upgrade().is_some_and(|painel| painel.stays_open()) {
                 true => glib::Propagation::Stop,
                 false => glib::Propagation::Proceed,
@@ -335,6 +337,7 @@ impl Painel {
         painel.build();
         painel.reload();
         painel.watch();
+        crate::saving::opened(&WidgetExt::display(&painel.window));
         painel.size_window();
         painel.window.present();
         // back at the Painel, or at a window it opened, which has the keyboard in its place
@@ -1229,6 +1232,19 @@ impl Painel {
             .select_row(self.list.row_at_index(line.page as i32).as_ref());
         self.stack
             .set_visible_child_name(self.pages.borrow()[line.page].id);
+        // a page can make its lines again as it is shown (the bars', with the monitors there are now):
+        // the one that was found left it, and the one in its place is the one to lead to
+        let made_again = match (&line.target, self.stack.visible_child()) {
+            (find::Target::Line(left), Some(page)) if left.root().is_none() => find::lines(line.page, &page)
+                .into_iter()
+                .find(|now| now.section == line.section && now.name == line.name),
+            _ => None,
+        };
+        let line = made_again.as_ref().unwrap_or(line);
+        // until it arrives: the page shown again had begun to slide to the control that had the
+        // keyboard there, and would slide to the line's
+        let (find::Target::Line(root) | find::Target::Gear { row: root, .. }) = &line.target;
+        let still = find::Still::page_of(root);
         let rows = self.rows.borrow();
         match &line.target {
             find::Target::Line(widget) => {
@@ -1239,15 +1255,11 @@ impl Painel {
                 {
                     Some(row) if !row.root.has_css_class("dimmed") => row.input.focus(),
                     _ => {
-                        // a line that is off: what unlocks it, or the line itself; a line inside
-                        // something that is off (the Galeria of a file in error) can be neither,
-                        // and the keyboard goes to the page's way out of it
-                        if !find::focus_in(widget) {
-                            island_reason(&rows[line.page]);
-                        }
+                        // a line that is off: what unlocks it, or the line itself
+                        find::focus_in(widget);
                     }
                 }
-                find::arrive(widget, widget, false, || {});
+                find::arrive(still, widget, widget, false, || {});
             }
             find::Target::Gear { row, type_name, key } => {
                 let opened = rows[line.page].iter().find_map(|row| match &row.input {
@@ -1258,15 +1270,13 @@ impl Painel {
                     // the options slide down: the keyboard goes once they are there
                     Some(control) => {
                         let option = control.parent().unwrap_or_else(|| control.clone());
-                        find::arrive(row, &option, true, move || {
+                        find::arrive(still, row, &option, true, move || {
                             control.grab_focus();
                         });
                     }
                     None => {
-                        if !find::focus_in(row) {
-                            island_reason(&rows[line.page]);
-                        }
-                        find::arrive(row, row, false, || {});
+                        find::focus_in(row);
+                        find::arrive(still, row, row, false, || {});
                     }
                 }
             }
@@ -1366,7 +1376,7 @@ pub(crate) fn bring_into_view_when_laid_out(card: &gtk::Box) {
 }
 
 /// The keyboard on the first control of a page, in the page's order: what takes it but the reset
-/// button beside an option's name, the gear and the way to what unlocks an option, and not the
+/// button beside an option's name, the gear, the way to what unlocks an option and "Manter", and not the
 /// line that holds them, which a line takes by itself when it has nothing else to give it to.
 /// `false` when the page has none.
 fn first_control(widget: &gtk::Widget) -> bool {
@@ -1374,7 +1384,7 @@ fn first_control(widget: &gtk::Widget) -> bool {
     while let Some(next) = child {
         child = next.next_sibling();
         if !next.is_visible()
-            || ["reset", "gear", "lead"]
+            || ["reset", "gear", "lead", "keep"]
                 .iter()
                 .any(|class| next.has_css_class(class))
         {
@@ -1399,17 +1409,23 @@ fn bring_into_view(card: &gtk::Box) {
     let Some(scrolled) = scrolled.and_downcast::<gtk::ScrolledWindow>() else {
         return;
     };
-    let Some(at) = card.compute_bounds(&scrolled) else {
+    let page = scrolled.child().and_downcast::<gtk::Viewport>();
+    // its place in the page, and not in the window: while GTK slides the page to the keyboard, the
+    // place in the window is the one of the last frame and the value is already the next one's
+    let Some(at) = page
+        .and_then(|page| page.child())
+        .and_then(|page| card.compute_bounds(&page))
+    else {
         return;
     };
     let (top, bottom) = (f64::from(at.y()), f64::from(at.y() + at.height()));
     let room = f64::from(scrolled.height());
     let margin = 16.0;
     let adjustment = scrolled.vadjustment();
-    if top < margin {
-        adjustment.set_value(adjustment.value() + top - margin);
-    } else if bottom > room - margin {
-        adjustment.set_value(adjustment.value() + bottom - room + margin);
+    if top - margin < adjustment.value() {
+        adjustment.set_value(top - margin);
+    } else if bottom + margin > adjustment.value() + room {
+        adjustment.set_value(bottom + margin - room);
     }
 }
 
@@ -1528,6 +1544,11 @@ impl Row {
             control.set_halign(if wide { gtk::Align::Fill } else { gtk::Align::Start });
             line.strip.append(&control);
             line.strip.set_visible(true);
+            // has the keyboard once the last of the list is taken out: not the button for a new one
+            if matches!(model.control, Control::Commands { .. } | Control::Rules(_)) {
+                service::holding(&line.root);
+                (line.root).update_property(&[gtk::accessible::Property::Label(&model.name)]);
+            }
         } else {
             control.set_halign(gtk::Align::End);
             control.set_valign(gtk::Align::Center);
@@ -1925,7 +1946,7 @@ impl Input {
                     // once GTK is done choosing the row: what is written may change the list
                     // (a name the folder no longer has goes out of it), under the list's feet
                     let write = write.clone();
-                    glib::idle_add_local_once(move || write(Some(value(choice))));
+                    crate::saving::next_turn(move || write(Some(value(choice))));
                 });
                 Self::Names(list, values)
             }
@@ -2281,7 +2302,7 @@ struct AppList {
     rows: gtk::Box,
     write: Write,
     /// The row and the button the keyboard goes to once the list is shown again after a change.
-    refocus: Rc<Cell<Option<(usize, usize)>>>,
+    refocus: Refocus,
     /// The apps the rows show: made again only when they change, so a reload of the same file
     /// leaves the keyboard where it is.
     shown: RefCell<Option<Vec<App>>>,
@@ -2296,20 +2317,23 @@ impl AppList {
             return;
         }
         *self.shown.borrow_mut() = Some(apps.clone());
-        clear(&self.rows);
+        service::make_again(&self.rows, &self.refocus, || self.fill(apps));
+    }
+
+    fn fill(&self, apps: &[App]) {
         if apps.is_empty() {
-            let none = gtk::Label::builder()
-                .label(gettext("Nenhum aplicativo fixado: fixe um pelo Menu Iniciar."))
-                .xalign(0.0)
-                .build();
+            let why = gettext("Nenhum aplicativo fixado: fixe um pelo Menu Iniciar.");
+            let none = gtk::Label::builder().label(&why).xalign(0.0).build();
             none.add_css_class("card-description");
-            self.rows.append(&none);
+            // a row too, which has the keyboard once the last app is taken out: not the clock below
+            let row = service::row(&why);
+            row.append(&none);
+            self.rows.append(&row);
         }
         let ids: Vec<String> = apps.iter().map(|app| app.id.clone()).collect();
         let last = apps.len().saturating_sub(1);
         for (i, app) in apps.iter().enumerate() {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            row.add_css_class("app-row");
+            let row = service::row(&app.name);
             let icon = app_icon(app);
             icon_follows_text(&icon, "pixel-size", 24);
             row.append(&icon);
@@ -2336,59 +2360,37 @@ impl AppList {
                     app.name
                 ))]);
                 let (write, ids) = (self.write.clone(), ids.clone());
-                let target = match kind {
-                    0 => (i.saturating_sub(1), 0),
-                    1 => (i + 1, 1),
-                    _ => (i.min(last.saturating_sub(1)), 2),
-                };
-                let focus = self.refocus.clone();
+                let (focus, line) = (self.refocus.clone(), row.downgrade());
                 button.connect_clicked(move |_| {
                     let mut ids = ids.clone();
                     match kind {
-                        0 => ids.swap(i, i - 1),
-                        1 => ids.swap(i, i + 1),
+                        0 => {
+                            ids.swap(i, i - 1);
+                            focus.set(Some((i - 1, 0)));
+                        }
+                        1 => {
+                            ids.swap(i, i + 1);
+                            focus.set(Some((i + 1, 1)));
+                        }
                         _ => {
                             ids.remove(i);
+                            line.upgrade().iter().for_each(hold);
                         }
                     }
-                    focus.set(Some(target));
                     write(Some(value(ids.iter().collect::<Array>())));
                 });
                 row.append(&button);
             }
             self.rows.append(&row);
         }
-        // the moved app's button, or the next app's after one taken out; another of the row's
-        // buttons when that one cannot be used there
-        let Some((index, kind)) = self.refocus.take() else {
-            return;
-        };
-        let mut row = self.rows.first_child();
-        for _ in 0..index {
-            row = row.and_then(|row| row.next_sibling());
-        }
-        let buttons: Vec<gtk::Widget> =
-            std::iter::successors(row.and_then(|row| row.first_child()), |w| w.next_sibling())
-                .filter(|w| w.is::<gtk::Button>())
-                .collect();
-        if let Some(button) = buttons
-            .get(kind)
-            .filter(|b| b.is_sensitive())
-            .or(buttons.iter().find(|b| b.is_sensitive()))
-        {
-            button.grab_focus();
-        }
     }
 }
 
 /// A slider's write waiting for its drag to settle.
-type Pending = Rc<Cell<Option<glib::SourceId>>>;
+type Pending = Rc<Cell<Option<u64>>>;
 
 fn is_pending(pending: &Pending) -> bool {
-    let source = pending.take();
-    let waiting = source.is_some();
-    pending.set(source);
-    waiting
+    pending.get().is_some_and(crate::saving::is_later)
 }
 
 /// How wide a slider is, and the room of the number beside it, which no value is wider than: the
@@ -2445,20 +2447,13 @@ fn slider(
         };
         // now, and not at the save, which comes later
         painel.used();
-        if let Some(source) = pending.take() {
-            source.remove();
-        }
-        let (write, pending_now, number) = (write.clone(), pending.clone(), scale.value());
-        pending.set(Some(glib::timeout_add_local_once(
-            koema_config::SAVE_SETTLE,
-            move || {
-                pending_now.set(None);
-                write(Some(match integer {
-                    true => value(number.round() as i64),
-                    false => value(number),
-                }));
-            },
-        )));
+        let (write, number) = (write.clone(), scale.value());
+        pending.set(Some(crate::saving::once_settled(pending.get(), move || {
+            write(Some(match integer {
+                true => value(number.round() as i64),
+                false => value(number),
+            }));
+        })));
     });
     (root, scale)
 }
@@ -2479,16 +2474,6 @@ fn app_icon(app: &App) -> gtk::Image {
 pub(crate) fn clear(parent: &gtk::Box) {
     while let Some(child) = parent.first_child() {
         parent.remove(&child);
-    }
-}
-
-/// The keyboard on the Galeria's way out of the file's error, if the page has a Galeria that says one:
-/// where a search that led to one of its lines, all off, leaves it.
-fn island_reason(rows: &[Row]) {
-    for row in rows {
-        if let Input::Island(island) = &row.input {
-            island.focus_reason();
-        }
     }
 }
 

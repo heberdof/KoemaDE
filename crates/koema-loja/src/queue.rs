@@ -101,6 +101,8 @@ pub struct Task {
     pub from: Origin,
     /// More about what it does, said by the task once it knows.
     detail: RefCell<String>,
+    /// What is on the computer all the same when it did not get to the end, in words.
+    stayed: RefCell<String>,
     /// The last lines of what the work printed (the AUR's build), for a folded part of the line.
     log: RefCell<String>,
     state: RefCell<State>,
@@ -125,6 +127,10 @@ impl Task {
 
     pub fn detail(&self) -> String {
         self.detail.borrow().clone()
+    }
+
+    pub fn stayed(&self) -> String {
+        self.stayed.borrow().clone()
     }
 
     pub fn log(&self) -> String {
@@ -182,7 +188,13 @@ impl Task {
             }
             State::Waiting => {}
             State::Running { .. } => match self.on_cancel.borrow().clone() {
-                Some(cancel) => cancel(),
+                Some(cancel) => {
+                    cancel();
+                    // the work may take a while to stop: "Cancelar" goes at once, it was heard
+                    if let Some(queue) = self.queue.upgrade() {
+                        Queue(queue).changed();
+                    }
+                }
                 None => self.cancelled.set(false),
             },
             _ => self.wake(),
@@ -204,8 +216,11 @@ impl Task {
 pub struct Handle(Rc<Task>);
 
 impl Handle {
+    /// Nothing once the order ended: what a thread said last can come after it.
     pub fn running(&self, percentage: Option<u32>, note: Option<String>, can_cancel: bool) {
-        self.0.set(State::Running { percentage, note, can_cancel });
+        if self.0.state().active() {
+            self.0.set(State::Running { percentage, note, can_cancel });
+        }
     }
 
     /// Waits for the updates, outside the line: the requests behind go on.
@@ -221,6 +236,12 @@ impl Handle {
         if let Some(queue) = self.0.queue.upgrade() {
             Queue(queue).changed();
         }
+    }
+
+    /// Says on the task's line what stays, and to a screen reader with its end.
+    pub fn stayed(&self, text: String) {
+        *self.0.stayed.borrow_mut() = text.clone();
+        self.detail(text);
     }
 
     /// The last lines of what the work printed.
@@ -325,6 +346,7 @@ impl Queue {
             removing: spec.removing,
             from: spec.from,
             detail: RefCell::default(),
+            stayed: RefCell::default(),
             log: RefCell::default(),
             state: RefCell::new(State::Waiting),
             run: RefCell::new(Some(spec.run)),

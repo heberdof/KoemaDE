@@ -336,6 +336,7 @@ impl View {
             real_name,
             icon_file,
             kind,
+            ..
         }) = &account
         {
             self.login_line.describe(user_name);

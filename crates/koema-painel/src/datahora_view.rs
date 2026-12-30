@@ -265,6 +265,8 @@ impl View {
                 move |_| {
                     view.source.set_timezone(&zone);
                     view.search.set_text("");
+                    // the list goes, with this button: not the keyboard to what comes after it
+                    view.search.grab_focus();
                 }
             ));
             self.found.append(&button);

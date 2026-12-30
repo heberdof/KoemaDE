@@ -50,6 +50,14 @@ pub fn proc_dir() -> PathBuf {
     "/proc".into()
 }
 
+/// The folder the running kernel's modules are in, or the test's own.
+pub fn kernel() -> Option<PathBuf> {
+    #[cfg(feature = "test-server")]
+    return test_var("KOEMA_PAINEL_KERNEL").map(PathBuf::from);
+    #[cfg(not(feature = "test-server"))]
+    koema_shell::updates::running_kernel()
+}
+
 /// What a downloaded AppImage says of itself: read in the sandbox, or (in the tests, which have no
 /// sandbox beside them) a harmless AppImage that says nothing.
 pub fn read(file: &Path) -> Info {

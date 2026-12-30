@@ -1,15 +1,19 @@
-//! What a test program puts in the system's temporary folder is gone with it, by any exit.
+//! What a test program puts in the system's temporary folder and in Cargo's is gone with it, by any exit; and
+//! two of them at the same time do not touch each other's.
 
 mod private_bus;
 mod short_dir;
 
 use std::{
-    path::Path,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
 const WAY: &str = "KOEMA_TEST_LEAVES";
+const UP: &str = "KOEMA_TEST_LEAVES_UP";
+const BOTH: &str = "KOEMA_TEST_LEAVES_BOTH";
 /// Longer than a socket's path can be.
 const LONG: &str =
     "a-name-of-a-folder-that-is-as-long-as-the-build-folder-of-somebody-who-keeps-many-of-them-in-one-place";
@@ -24,7 +28,12 @@ fn the_program_that_ends() {
     let deep = short_dir::folder(&format!("leaves-{way}")).join("deep");
     std::fs::create_dir_all(&deep).unwrap();
     std::fs::write(short_dir::fresh("file").join("a"), "a").unwrap();
-    std::fs::write(deep.join("up"), &bus.address).unwrap();
+    let large = [&deep, &bus.files].map(|folder| folder.canonicalize().unwrap().display().to_string());
+    // closed to writing, as by a test of a disk that refuses
+    std::fs::set_permissions(&deep, PermissionsExt::from_mode(0o555)).unwrap();
+    let up = PathBuf::from(std::env::var_os(UP).unwrap());
+    std::fs::write(up.with_extension("new"), large.join("\n")).unwrap();
+    std::fs::rename(up.with_extension("new"), up).unwrap();
     match way.as_str() {
         "well" => {}
         "panic" => panic!("on purpose"),
@@ -34,25 +43,32 @@ fn the_program_that_ends() {
 }
 
 fn ends(way: &str) {
-    let up = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("leaves-{way}/deep/up"));
-    let _ = std::fs::remove_file(&up);
+    let up = short_dir::fresh(way).join("up");
     let mut program = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "the_program_that_ends"])
         .env(WAY, way)
+        .env(UP, &up)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
     // its own, and the one of the bus
-    let bases = ["", "-bus"].map(|copy| std::env::temp_dir().join(format!("kt-{}{copy}", program.id())));
+    let mut bases =
+        Vec::from(["", "-bus"].map(|copy| std::env::temp_dir().join(format!("kt-{}{copy}", program.id()))));
     let deadline = Instant::now() + Duration::from_secs(30);
     while !up.exists() {
         assert!(Instant::now() < deadline, "{way}: it never began");
         std::thread::sleep(Duration::from_millis(5));
     }
+    for large in std::fs::read_to_string(&up).unwrap().lines() {
+        let own = Path::new(large)
+            .ancestors()
+            .find(|folder| folder.parent() == Some(Path::new(env!("CARGO_TARGET_TMPDIR"))));
+        bases.push(own.expect("in Cargo's test directory").to_owned());
+    }
     if way == "kill" {
         assert!(
-            bases[0].is_dir() && bases[1].join("bus-0").is_dir(),
+            bases[1].join("bus-0").is_dir() && bases.iter().all(|base| base.is_dir()),
             "its folders were there"
         );
         program.kill().unwrap();
@@ -65,8 +81,57 @@ fn ends(way: &str) {
     for base in &bases {
         assert!(!base.exists(), "{way}: {base:?} was left");
     }
-    // what the link led to stays, to be looked at
-    assert!(up.is_file());
+}
+
+/// The same test program run twice at once, from one build folder: each asks for the same names and still
+/// finds what it wrote once the other has written its own.
+#[test]
+fn two_of_one_program_at_the_same_time_do_not_share_a_folder() {
+    let both = short_dir::fresh("both");
+    let mut programs = [(); 2].map(|()| {
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "one_of_two"])
+            .env(BOTH, &both)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    });
+    let kept = programs.each_mut().map(|program| program.wait().unwrap().success());
+    assert_eq!(kept, [true, true]);
+}
+
+/// Not a test of anything when the one above did not start it.
+#[test]
+fn one_of_two() {
+    let Ok(both) = std::env::var(BOTH) else {
+        return;
+    };
+    let me = std::process::id().to_string();
+    let mine = short_dir::folder("one-of-two").join("mine");
+    std::fs::write(&mine, &me).unwrap();
+    let bus = private_bus::Bus::start("one-of-two").files.join("mine");
+    std::fs::write(&bus, &me).unwrap();
+    std::fs::write(Path::new(&both).join(&me), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while std::fs::read_dir(&both).unwrap().count() < 2 {
+        assert!(Instant::now() < deadline, "the other never came");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for mine in [mine, bus] {
+        assert_eq!(std::fs::read_to_string(&mine).ok().as_ref(), Some(&me), "{mine:?}");
+    }
+}
+
+/// Whoever was given the first one goes on writing there.
+#[test]
+fn a_name_asked_for_again_is_another_folder_and_the_first_keeps_what_is_in_it() {
+    let first = short_dir::folder("twice");
+    std::fs::write(first.join("note"), "kept").unwrap();
+    let second = short_dir::folder("twice");
+    assert_ne!(first, second);
+    assert_eq!(std::fs::read_dir(&second).unwrap().count(), 0, "it is a new one");
+    assert_eq!(std::fs::read_to_string(first.join("note")).unwrap(), "kept");
 }
 
 #[test]

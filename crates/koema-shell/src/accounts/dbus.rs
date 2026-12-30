@@ -31,6 +31,9 @@ pub(super) const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 /// How long a change is waited for: an administrator may be typing a password.
 pub(super) const CHANGE_TIMEOUT_MS: i32 = 120_000;
 
+/// AccountsService's `PasswordMode` of an account whose password is empty.
+const NO_PASSWORD: i32 = 2;
+
 type Values = HashMap<String, Variant>;
 
 /// AccountsService, and the session user's account in it. Cloning gives the same source.
@@ -265,6 +268,7 @@ pub(super) async fn read_path(connection: &gio::DBusConnection, path: &str) -> O
                     .and_then(Variant::get::<i32>)
                     .unwrap_or(0),
             ),
+            no_password: values.get("PasswordMode").and_then(Variant::get::<i32>) == Some(NO_PASSWORD),
         },
         values.get("Uid").and_then(Variant::get::<u64>).unwrap_or(0),
     ))

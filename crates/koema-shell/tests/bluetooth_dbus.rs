@@ -47,12 +47,21 @@ impl Contexts for Both<'_> {
     }
 }
 
-/// Runs the main context until `done` holds; fails after a few seconds.
+thread_local! {
+    /// The connection of the test's [`source`], for [`until`].
+    static CLIENT: RefCell<Option<gio::DBusConnection>> = const { RefCell::new(None) };
+}
+
+/// Runs the main context until `done` holds, and until the source has read all that the service had
+/// said by then; fails after a few seconds.
 fn until(context: &impl Contexts, what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         context.run();
         if done() {
+            if let Some(client) = CLIENT.with_borrow(Clone::clone) {
+                private_objects::settle(&client, private_bluez::NAME, "/", || context.run());
+            }
             return;
         }
         assert!(Instant::now() < deadline, "timed out waiting: {what}");
@@ -171,6 +180,7 @@ fn source(bus: Option<&Bus>, rfkill: &str) -> (Source, Rc<Cell<u32>>) {
     let notified = Rc::new(Cell::new(0));
     let count = notified.clone();
     let connection = bus.map(Bus::connect);
+    CLIENT.set(connection.clone());
     let rfkill = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(rfkill);
     let source = Source::start(connection.as_ref(), rfkill, move |_| count.set(count.get() + 1));
     (source, notified)

@@ -18,6 +18,8 @@ use super::*;
 #[path = "../die_with_parent/mod.rs"]
 mod die_with_parent;
 use die_with_parent::SpawnTied as _;
+#[path = "insist.rs"]
+mod insist;
 
 const PROMPTER: &str = "org.gnome.keyring.SystemPrompter";
 const UNLOCK: &str = "Desbloquear chaveiro";
@@ -419,6 +421,31 @@ fn the_keyring_asks_in_a_window_that_is_not_the_administrators() {
     assert!(under.sync(&mut s.koema_comp, &mut s.shell).keys.is_empty());
 }
 
+/// A second Enter after the password, while the program that asked looks at it, does not say no to its
+/// next question.
+#[test]
+fn enter_twice_after_the_password_leaves_the_keyrings_window_open() {
+    let (mut s, bus) = Session::with_a_keyring("chaveiro-dois-enter");
+    let mut asker = s.asker(&bus);
+    assert_eq!(s.told("its turn", &asker), "open");
+    asker.does(&["choice-label _Desbloquear ao entrar", "password"]);
+    s.typing_in(UNLOCK, "Senha");
+    s.koema_comp.type_text("errada");
+    s.hurried(&[KEY_ENTER, KEY_ENTER, KEY_SPACE]);
+    let window = s.seen.screen().window(UNLOCK);
+    let on_a_button = window.nodes().iter().any(|n| n.focused && n.role == "button");
+    assert!(!on_a_button, "{}", window.dump());
+    assert_eq!(s.told("the answer", &asker), "Some(\"errada\") 0 false");
+    asker.does(&["warning A senha não serve", "password"]);
+    s.wait_in(UNLOCK, "the warning", |window, _| {
+        window.says("A senha não serve").then_some(())
+    });
+    s.typing_in(UNLOCK, "Senha");
+    s.koema_comp.type_text("certa");
+    s.koema_comp.type_key(KEY_ENTER);
+    assert_eq!(s.told("the second answer", &asker), "Some(\"certa\") 0 false");
+}
+
 /// Tab from the last button and Shift+Tab from the field go round: the keyboard is never nowhere.
 #[test]
 fn tab_and_shift_tab_go_round_the_password_window() {
@@ -494,6 +521,269 @@ fn a_wrong_administrators_password_is_said_to_the_screen_reader_once_a_try() {
     assert!(heard.lock().unwrap().is_empty(), "the right one is no error: {:?}", heard.lock().unwrap());
     stop.store(true, Ordering::Relaxed);
     orca.join().unwrap();
+}
+
+/// A try may ask twice: the second question says nothing of the try before, whose line is still there.
+#[test]
+fn a_second_question_in_a_try_does_not_say_the_old_error_again() {
+    let (mut s, bus) = Session::with_a_keyring_in(runtime_dir("duas-perguntas"), "duas-perguntas", "segredo\ncodigo");
+    let (heard, stop, orca) = fake_orca(bus.address.clone());
+    let probe = bus.connect();
+    s.koema_comp.run_until(&mut s.shell, "Orca answering", |_, _| {
+        owned(&probe, ORCA_SERVICE).then_some(())
+    });
+    let reply = s.polkitd.begin_action("org.example.um", "um", "Um pedido", "", &[own_uid()]);
+    for answer in ["errada", "segredo"] {
+        s.until_the_entry_has_the_keyboard();
+        s.koema_comp.type_text(answer);
+        s.koema_comp.type_key(KEY_ENTER);
+    }
+    s.wait("the second question", |window, _| {
+        let asks = |node: &&Node| node.name.starts_with("Code") && node.role != "label" && node.focused;
+        window.nodes().iter().find(asks).map(|_| ())
+    });
+    s.koema_comp.type_text("codigo");
+    s.koema_comp.type_key(KEY_ENTER);
+    assert_eq!(s.answer_of("polkitd's answer", &reply), Ok(()));
+    s.wait_open("the window gone", false);
+    assert_eq!(*heard.lock().unwrap(), [WRONG]);
+    stop.store(true, Ordering::Relaxed);
+    orca.join().unwrap();
+}
+
+/// gpg sends no title, and its `pinentry` puts the process there: the window is called by what is asked.
+#[test]
+fn the_process_that_pinentry_puts_as_the_title_is_not_shown() {
+    let (mut s, bus) = Session::with_a_keyring("gpg-sem-titulo");
+    let mut asker = s.asker(&bus);
+    s.told("its turn", &asker);
+    for process in [
+        "[38084]@maquina (gpg --batch --clearsign)",
+        "[38084]@maquina",
+        "[38084] <unknown host>",
+    ] {
+        asker.does(&[&format!("title {process}"), "password"]);
+        // the window's name: what a screen reader says first
+        s.typing_in(WHY, "Senha");
+        assert!(!s.seen.screen().dump().contains("38084"), "{}", s.seen.screen().dump());
+        s.koema_comp.type_key(1);
+        s.told("a no", &asker);
+        s.wait_open("the window gone", false);
+    }
+    asker.does(&["title [2] Carteira", "password"]);
+    s.typing_in("[2] Carteira", "Senha");
+}
+
+/// The sentence of the keyring's ssh agent about a key, in English, with `inside` where the name goes.
+fn locked_key(inside: &str) -> String {
+    format!("An application wants access to the private key “{inside}”, but it is locked")
+}
+
+/// What the real agent puts where the key's name goes: `ssh-add`'s whole question, a space before it.
+fn enter(path: &str) -> String {
+    locked_key(&format!(" Enter passphrase for {path}: "))
+}
+
+fn bad(path: &str) -> String {
+    locked_key(&format!(" Bad passphrase, try again for {path}: "))
+}
+
+/// What the keyring's ssh agent asks, always in English, is looked up in its own catalogue, with only
+/// the path out of `ssh-add`'s question; in Spanish, two of the catalogue's sentences are wrong and have ours in their
+/// place. The same texts of any other program stay.
+///
+/// The Portuguese and Spanish sentences here and in the next test are the system's catalogue of
+/// `gcr-4`: an update of that package that rewords one turns them red with no change of ours.
+#[test]
+fn the_ssh_agents_texts_are_in_the_sessions_language_and_no_other_programs() {
+    let english = ["Unlock private key", "Enter password to unlock the private key", "Unlock", "Cancel"];
+    let portuguese = [
+        "Desbloquear chave privada",
+        "Digite a senha para desbloquear a chave privada",
+        "Desbloquear",
+        "Cancelar",
+    ];
+    let spanish = [
+        "Desbloquear clave privada",
+        "Introduzca la contraseña para desbloquear la clave privada",
+        "Desbloquear",
+        "Cancelar",
+    ];
+    // a path the user gives, with what stands for it in the sentence and the sentence's own end
+    let key = "/home/maria/.ssh/a “%s: ”, but it is locked";
+    let long = |before: &str, after: &str| format!("{before}{key}{after}");
+    let more_english = [
+        locked_key(key),
+        "Automatically unlock this key whenever I’m logged in".to_owned(),
+        "The unlock password was incorrect".to_owned(),
+    ];
+    let more_portuguese = [
+        long("Um aplicativo deseja acessar a chave privada “", "”, mas ela está bloqueada"),
+        "Desbloquear automaticamente esta chave quando eu iniciar a sessão".to_owned(),
+        "A senha de desbloqueio estava incorreta".to_owned(),
+    ];
+    let more_spanish = [
+        long("Una aplicación quiere acceder a la clave privada «", "», pero está bloqueada"),
+        "Desbloquear esta clave automáticamente cuando haya iniciado sesión".to_owned(),
+        "La contraseña de desbloqueo era incorrecta".to_owned(),
+    ];
+    let mut wrong = Vec::new();
+    // Swahili: a language gcr has no catalogue in
+    for (language, is_the_agent, shown, more) in [
+        ("pt_BR", true, portuguese, &more_portuguese),
+        ("es", true, spanish, &more_spanish),
+        ("en", true, english, &more_english),
+        ("sw", true, english, &more_english),
+        ("es", false, english, &more_english),
+    ] {
+        let name = format!("ssh-{language}-{is_the_agent}");
+        let dir = runtime_dir(&name);
+        std::fs::write(dir.join("language"), format!("{language}\n\n")).unwrap();
+        if is_the_agent {
+            std::fs::write(dir.join("asker-is-ssh-agent"), "").unwrap();
+        }
+        let (mut s, bus) = Session::with_a_keyring_in(dir, &name, "segredo");
+        let mut asker = Asker::new(&bus);
+        let [title, message, yes, no] = english;
+        let [_, choice, warning] = &more_english;
+        let long = enter(key);
+        asker.does(&[
+            &format!("title {title}"),
+            &format!("message {message}"),
+            &format!("description {long}"),
+            &format!("choice-label {choice}"),
+            &format!("warning {warning}"),
+            &format!("continue-label {yes}"),
+            &format!("cancel-label {no}"),
+            "password",
+        ]);
+        let [title, message, yes, no] = shown;
+        s.wait_in(title, &format!("{name}: the window"), |window, _| window.says(message).then_some(()));
+        let window = s.seen.screen().window(title);
+        for button in [yes, no] {
+            assert!(window.find("button", button).is_some(), "{name}: {button}: {}", window.dump());
+        }
+        let [long, choice, warning] = more;
+        let long = if is_the_agent { long } else { &enter(key) };
+        for text in [long, warning] {
+            if !window.says(text) {
+                wrong.push(format!("{name}: {text}"));
+            }
+        }
+        if window.find("checkbox", choice).is_none() {
+            wrong.push(format!("{name}: {choice}"));
+        }
+        if !wrong.is_empty() {
+            println!("{}", window.dump());
+        }
+    }
+    assert!(wrong.is_empty(), "not shown: {wrong:#?}");
+}
+
+/// The real agent sends no line of its own after a wrong passphrase: only `ssh-add`'s question
+/// changes. The window has the line all the same, and it is said once a try; a path that reads like
+/// that question, or another program's text, has none.
+#[test]
+fn a_wrong_passphrase_of_an_ssh_key_has_its_line_and_is_said_once_a_try() {
+    const TITLE: &str = "Unlock private key";
+    let key = "/home/maria/.ssh/id_ed25519";
+    let tricky = "/home/maria/ Bad passphrase, try again for /x: ”, but it is locked";
+    for (language, title, [before, after], wrong) in [
+        (
+            "pt_BR",
+            "Desbloquear chave privada",
+            ["Um aplicativo deseja acessar a chave privada “", "”, mas ela está bloqueada"],
+            "A senha de desbloqueio estava incorreta",
+        ),
+        (
+            "es",
+            "Desbloquear clave privada",
+            ["Una aplicación quiere acceder a la clave privada «", "», pero está bloqueada"],
+            "La contraseña de desbloqueo era incorrecta",
+        ),
+        (
+            "en",
+            TITLE,
+            ["An application wants access to the private key “", "”, but it is locked"],
+            "The unlock password was incorrect",
+        ),
+    ] {
+        let name = format!("ssh-errada-{language}");
+        let dir = runtime_dir(&name);
+        std::fs::write(dir.join("language"), format!("{language}\n\n")).unwrap();
+        std::fs::write(dir.join("asker-is-ssh-agent"), "").unwrap();
+        let (mut s, bus) = Session::with_a_keyring_in(dir, &name, "segredo");
+        let (heard, stop, orca) = fake_orca(bus.address.clone());
+        let probe = bus.connect();
+        s.koema_comp.run_until(&mut s.shell, "Orca answering", |_, _| {
+            owned(&probe, ORCA_SERVICE).then_some(())
+        });
+        let mut asker = Asker::new(&bus);
+        s.told("its turn", &asker);
+        asker.does(&[&format!("title {TITLE}"), &format!("description {}", enter(tricky)), "password"]);
+        s.typing_in(title, "Senha");
+        let window = s.seen.screen().window(title);
+        assert!(window.says(&format!("{before}{tricky}{after}")), "{}", window.dump());
+        assert!(!window.says(wrong), "{}", window.dump());
+        for (typed, path) in [("errada", key), ("outra", key), ("terceira", tricky)] {
+            s.koema_comp.type_text(typed);
+            s.koema_comp.type_key(KEY_ENTER);
+            s.told("the answer", &asker);
+            assert!(heard.lock().unwrap().is_empty(), "nothing went wrong yet");
+            asker.does(&[&format!("description {}", bad(path)), "password"]);
+            s.koema_comp.run_until(&mut s.shell, "the wrong passphrase said", |_, _| {
+                let mut heard = heard.lock().unwrap();
+                (!heard.is_empty()).then(|| assert_eq!(heard.drain(..).collect::<Vec<_>>(), [wrong]))
+            });
+            s.typing_in(title, "Senha");
+            let window = s.seen.screen().window(title);
+            assert!(window.says(wrong), "{}", window.dump());
+            assert!(window.says(&format!("{before}{path}{after}")), "{}", window.dump());
+        }
+        // a path longer than what is shown: cut, the line is there all the same
+        let long = format!("/home/maria/{}", "a".repeat(900));
+        s.koema_comp.type_text("longa");
+        s.koema_comp.type_key(KEY_ENTER);
+        s.told("the answer", &asker);
+        asker.does(&[&format!("description {}", bad(&long)), "password"]);
+        let shown: String = format!("{before}{long}{after}").chars().take(400).collect();
+        s.wait_in(title, "the long path", |window, _| window.says(&format!("{shown}…")).then_some(()));
+        s.typing_in(title, "Senha");
+        assert!(s.seen.screen().window(title).says(wrong), "{}", s.seen.screen().dump());
+        s.koema_comp.run_until(&mut s.shell, "the wrong passphrase said", |_, _| {
+            let said = std::mem::take(&mut *heard.lock().unwrap());
+            (!said.is_empty()).then(|| assert_eq!(said, [wrong]))
+        });
+        // another key's question: the line goes
+        s.koema_comp.type_text("certa");
+        s.koema_comp.type_key(KEY_ENTER);
+        s.told("the answer", &asker);
+        asker.does(&[&format!("description {}", enter(key)), "password"]);
+        s.wait_in(title, "no line", |window, _| (!window.says(wrong)).then_some(()));
+        assert!(heard.lock().unwrap().is_empty(), "nothing else was said");
+        // a warning of the agent's own: shown and said in the session's language
+        s.koema_comp.type_text("aviso");
+        s.koema_comp.type_key(KEY_ENTER);
+        s.told("the answer", &asker);
+        asker.does(&["warning The unlock password was incorrect", "password"]);
+        s.koema_comp.run_until(&mut s.shell, "the agent's warning said", |_, _| {
+            let mut heard = heard.lock().unwrap();
+            (!heard.is_empty()).then(|| assert_eq!(heard.drain(..).collect::<Vec<_>>(), [wrong]))
+        });
+        s.typing_in(title, "Senha");
+        assert!(s.seen.screen().window(title).says(wrong), "{}", s.seen.screen().dump());
+        stop.store(true, Ordering::Relaxed);
+        orca.join().unwrap();
+    }
+
+    let (mut s, bus) = Session::with_a_keyring("ssh-errada-de-outro");
+    let mut asker = s.asker(&bus);
+    s.told("its turn", &asker);
+    asker.does(&[&format!("title {TITLE}"), &format!("description {}", bad(key)), "password"]);
+    s.typing_in(TITLE, "Senha");
+    let window = s.seen.screen().window(TITLE);
+    assert!(window.says(&bad(key)), "{}", window.dump());
+    assert!(!window.says("A senha de desbloqueio estava incorreta"), "{}", window.dump());
 }
 
 /// PAM tells it line by line: no line is said again with the next one.
@@ -594,6 +884,55 @@ fn a_new_password_is_typed_twice() {
         }
     }
     assert_eq!(s.told("the answer", &asker), "Some(\"nova\") 1 false");
+}
+
+/// Enter in an empty field answers nothing, pressed twice or held: a keyring with no password is made
+/// only by who presses the button with both fields empty.
+#[test]
+fn enter_with_the_fields_empty_makes_no_keyring_without_a_password() {
+    let (mut s, bus) = Session::with_a_keyring("chaveiro-vazio");
+    let mut asker = s.asker(&bus);
+    s.told("its turn", &asker);
+    asker.does(&["password-new true", "password"]);
+    s.typing_in(UNLOCK, "Senha");
+    s.hurried(&[KEY_ENTER, KEY_ENTER]);
+    s.koema_comp.pause(&mut s.shell, 1000);
+    assert_eq!(asker.said.try_recv().ok(), None, "nothing was sent");
+    // held after the first one: it stops at the second, and does not say that they differ
+    s.typing_in(UNLOCK, "Senha");
+    s.koema_comp.type_text("nova");
+    s.hold(KEY_ENTER, 2000);
+    s.typing_in(UNLOCK, "Repita a nova senha");
+    assert!(!s.seen.screen().window(UNLOCK).says(DIFFERENT));
+    assert_eq!(asker.said.try_recv().ok(), None, "nor with one typed");
+    s.koema_comp.type_text("nova");
+    s.koema_comp.type_key(KEY_ENTER);
+    assert_eq!(s.told("the answer", &asker), "Some(\"nova\") 1 false");
+    // on purpose, by the button
+    asker.does(&["password"]);
+    s.typing_in(UNLOCK, "Senha");
+    let yes = s.seen.screen().window(UNLOCK).find("button", "Continue").cloned().expect("Continue");
+    s.seen.click(&yes);
+    assert_eq!(s.told("none, on purpose", &asker), "Some(\"\") 0 false");
+}
+
+/// Unlocking, an empty password is no answer: not by Enter, held or not, nor by the button.
+#[test]
+fn an_empty_password_unlocks_no_keyring() {
+    let (mut s, bus) = Session::with_a_keyring("chaveiro-abre-vazio");
+    let mut asker = s.asker(&bus);
+    s.told("its turn", &asker);
+    asker.does(&["password"]);
+    s.typing_in(UNLOCK, "Senha");
+    s.hold(KEY_ENTER, 2000);
+    let yes = s.seen.screen().window(UNLOCK).find("button", "Continue").cloned().expect("Continue");
+    s.seen.click(&yes);
+    s.koema_comp.pause(&mut s.shell, 1000);
+    assert_eq!(asker.said.try_recv().ok(), None, "nothing was sent");
+    s.typing_in(UNLOCK, "Senha");
+    s.koema_comp.type_text("certa");
+    s.koema_comp.type_key(KEY_ENTER);
+    assert_eq!(s.told("the answer", &asker), "Some(\"certa\") 0 false");
 }
 
 #[test]
@@ -1197,6 +1536,55 @@ fn pictures_of_the_keyrings_window_in_the_other_languages() {
             s.shoot(&mut camera, &format!("chaveiro-{language}-{tema}"));
             s.koema_comp.type_key(1);
             s.wait_open("the window gone", false);
+        }
+    }
+}
+
+/// Pictures of the window of an ssh key with a passphrase, with the texts of the real agent: as it
+/// asks, after a wrong one, and with another typed and the box ticked.
+#[test]
+#[ignore]
+fn pictures_of_the_window_of_an_ssh_key() {
+    let Some(mut camera) = Camera::new() else { return };
+    let mo = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("password-window-mo");
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/po.sh");
+    assert!(Command::new(script).arg("mo").arg(&mo).status().unwrap().success());
+    let path = "/home/maria/.ssh/id_ed25519";
+    for (language, title, entry) in [
+        ("pt_BR", "Desbloquear chave privada", "Senha"),
+        ("es", "Desbloquear clave privada", "Contraseña"),
+        ("en", "Unlock private key", "Password"),
+    ] {
+        for (tema, theme) in [("escuro", "Koema Escuro"), ("claro", "Koema Claro")] {
+            let name = format!("fotos-ssh-{language}-{tema}");
+            let dir = runtime_dir(&name);
+            std::fs::write(dir.join("language"), format!("{language}\n{}\n", mo.display())).unwrap();
+            std::fs::write(dir.join("asker-is-ssh-agent"), "").unwrap();
+            let (mut s, bus) = Session::with_a_keyring_in(dir, &name, "segredo");
+            let config = s.runtime_dir.join("config/koema");
+            std::fs::write(config.join("shell.toml"), format!("theme = \"{theme}\"\n")).unwrap();
+            s.koema_comp.state.load_config(&config);
+            s.koema_comp.idle(&mut s.shell);
+            let mut asker = Asker::new(&bus);
+            s.told("its turn", &asker);
+            asker.does(&[
+                "title Unlock private key",
+                "message Enter password to unlock the private key",
+                &format!("description {}", enter(path)),
+                "choice-label Automatically unlock this key whenever I’m logged in",
+                "continue-label Unlock",
+                "password",
+            ]);
+            s.typing_in(title, entry);
+            s.shoot(&mut camera, &format!("ssh-{language}-{tema}-1-pede"));
+            s.koema_comp.type_text("errada");
+            s.koema_comp.type_key(KEY_ENTER);
+            s.told("the answer", &asker);
+            asker.does(&[&format!("description {}", bad(path)), "choice-chosen true", "password"]);
+            s.typing_in(title, entry);
+            s.shoot(&mut camera, &format!("ssh-{language}-{tema}-2-errada"));
+            s.koema_comp.type_text("segredo");
+            s.shoot(&mut camera, &format!("ssh-{language}-{tema}-3-certa"));
         }
     }
 }

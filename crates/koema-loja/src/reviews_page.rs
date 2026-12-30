@@ -31,6 +31,7 @@ use koema_loja::{
 use koema_painel::layout;
 
 use crate::{
+    actions,
     loja::{Loja, Route},
     sheet::Choice,
     views::text,
@@ -85,6 +86,13 @@ pub struct Shared {
     voted: RefCell<HashSet<(String, u64)>>,
     drafts: RefCell<HashMap<String, Typed>>,
     sending: Cell<bool>,
+    /// How the last review sent for each app went, or that it is on its way.
+    said: RefCell<HashMap<String, String>>,
+    /// The line to write a review of the page that is open: a page can be made again before the answer comes.
+    write: RefCell<Option<(String, glib::WeakRef<gtk::Button>, glib::WeakRef<gtk::Label>)>>,
+    /// The votes on their way, and the buttons and the line of each review of the page that is open.
+    voting: RefCell<HashSet<(String, u64)>>,
+    votes: RefCell<HashMap<(String, u64), (glib::WeakRef<gtk::Box>, glib::WeakRef<gtk::Label>)>>,
 }
 
 /// What a page of an app tells the reviews about it.
@@ -493,8 +501,6 @@ impl Loja {
                         body.set_lines(-1);
                         body.set_ellipsize(gtk::pango::EllipsizeMode::None);
                         button.set_visible(false);
-                        body.set_focusable(true);
-                        body.grab_focus();
                     }
                 });
                 item.append(&all);
@@ -525,7 +531,6 @@ impl Loja {
         let said = gtk::Label::new(None);
         said.add_css_class("card-description");
         said.set_visible(false);
-        said.set_focusable(true);
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         buttons.set_hexpand(true);
         buttons.set_halign(gtk::Align::End);
@@ -545,19 +550,27 @@ impl Loja {
         row.append(&buttons);
         row.append(&said);
         if self.odrs.voted.borrow().contains(&(ctx.id.clone(), review.id)) || review.voted {
-            Self::voted_row(&buttons, &said, &gettext("Você já votou nesta avaliação."), false);
+            Self::voted_row(&buttons, &said, &gettext("Você já votou nesta avaliação."));
         }
+        let key = (ctx.id.clone(), review.id);
+        Self::can_vote(&buttons, !self.odrs.voting.borrow().contains(&key));
+        self.odrs.votes.borrow_mut().retain(|_, (buttons, _)| buttons.upgrade().is_some());
+        self.odrs.votes.borrow_mut().insert(key, (buttons.downgrade(), said.downgrade()));
         row
     }
 
+    /// Each button, not the box: a screen reader does not hear of the box's.
+    fn can_vote(buttons: &gtk::Box, can: bool) {
+        for button in std::iter::successors(buttons.first_child(), |b| b.next_sibling()) {
+            button.set_sensitive(can);
+        }
+    }
+
     /// The buttons go and a line says so: a vote is given once.
-    fn voted_row(buttons: &gtk::Box, said: &gtk::Label, words: &str, focus: bool) {
+    fn voted_row(buttons: &gtk::Box, said: &gtk::Label, words: &str) {
         buttons.set_visible(false);
         said.set_label(words);
         said.set_visible(true);
-        if focus {
-            said.grab_focus();
-        }
     }
 
     /// Whether the number that is this account's for the service exists yet: until it does, a
@@ -595,27 +608,38 @@ impl Loja {
 
     fn send_vote(self: &Rc<Self>, ctx: &Rc<Ctx>, review: u64, vote: Vote, parts: Rc<(gtk::Box, gtk::Box, gtk::Label)>) {
         let (weak, ctx) = (Rc::downgrade(self), ctx.clone());
-        parts.1.set_sensitive(false);
+        let key = (ctx.id.clone(), review);
+        // the buttons go: the keyboard that is on one of them stays in the review
+        if let Some(item) = parts.0.parent().filter(|_| parts.1.focus_child().is_some()) {
+            item.grab_focus();
+        }
+        Self::can_vote(&parts.1, false);
+        self.odrs.voting.borrow_mut().insert(key.clone());
         glib::spawn_future_local(async move {
             let (id, version) = (ctx.id.clone(), ctx.version.clone());
             let said = gio::spawn_blocking(move || odrs().vote(&id, &version, review, vote, &state_dir(), &gio::Cancellable::new())).await;
             let Some(loja) = weak.upgrade() else { return };
-            let (_, buttons, said_label) = &*parts;
-            buttons.set_sensitive(true);
+            loja.odrs.voting.borrow_mut().remove(&key);
+            // those of the page made again, when it was
+            let row = loja.odrs.votes.borrow().get(&key).and_then(|(buttons, said)| Some((buttons.upgrade()?, said.upgrade()?)));
+            let (buttons, said_label) = row.unwrap_or_else(|| (parts.1.clone(), parts.2.clone()));
+            Self::can_vote(&buttons, true);
             let result = said.unwrap_or(Err(Error::BadAnswer));
             let already = matches!(&result, Err(Error::Refused(why)) if why.to_lowercase().contains("already voted"));
             if result.is_ok() || already {
-                loja.odrs.voted.borrow_mut().insert((ctx.id.clone(), review));
+                loja.odrs.voted.borrow_mut().insert(key);
                 let words = match (already, vote) {
                     (true, _) => gettext("Você já votou nesta avaliação."),
                     (_, Vote::Report) => gettext("Você denunciou esta avaliação. Obrigado."),
                     _ => gettext("Você votou nesta avaliação. Obrigado."),
                 };
-                Self::voted_row(buttons, said_label, &words, true);
+                Self::voted_row(&buttons, &said_label, &words);
             } else if let Err(error) = result {
                 said_label.set_label(&said_error(&error));
                 said_label.set_visible(true);
             }
+            // the answer comes when the network wants: it is heard, and the keyboard stays where the person has it
+            actions::announce_once_settled(&said_label, said_label.label().into());
         });
     }
 
@@ -628,19 +652,31 @@ impl Loja {
         button.set_halign(gtk::Align::Start);
         let said = text("", &["card-description"]);
         said.set_visible(false);
-        said.set_focusable(true);
-        let (weak, ctx, said_weak) = (Rc::downgrade(self), ctx.clone(), said.downgrade());
-        button.connect_clicked(move |button| {
-            if let (Some(loja), Some(said)) = (weak.upgrade(), said_weak.upgrade()) {
-                loja.write_card(&ctx, button, &said);
+        *self.odrs.write.borrow_mut() = Some((ctx.id.clone(), button.downgrade(), said.downgrade()));
+        let (weak, ctx) = (Rc::downgrade(self), ctx.clone());
+        button.connect_clicked(move |_| {
+            if let Some(loja) = weak.upgrade() {
+                loja.write_card(&ctx);
             }
         });
+        self.show_sent();
         row.append(&button);
         row.append(&said);
         row
     }
 
-    fn write_card(self: &Rc<Self>, ctx: &Rc<Ctx>, button: &gtk::Button, said: &gtk::Label) {
+    /// The line of the page that is open says how the review of its app goes; the line, when there is something said.
+    fn show_sent(&self) -> Option<gtk::Label> {
+        let write = self.odrs.write.borrow();
+        let (id, button, said) = write.as_ref()?;
+        button.upgrade()?.set_sensitive(!self.odrs.sending.get());
+        let (all, said) = (self.odrs.said.borrow(), said.upgrade()?);
+        said.set_label(all.get(id)?);
+        said.set_visible(true);
+        Some(said)
+    }
+
+    fn write_card(self: &Rc<Self>, ctx: &Rc<Ctx>) {
         if self.odrs.sending.get() {
             return;
         }
@@ -664,7 +700,8 @@ impl Loja {
 
         // the stars
         let chosen = Rc::new(Cell::new(0u8));
-        let ready: Rc<RefCell<Option<Rc<crate::sheet::Card>>>> = Rc::default();
+        // weak: the card holds its buttons, which hold the fields, whose handlers hold this
+        let ready: Rc<RefCell<std::rc::Weak<crate::sheet::Card>>> = Rc::default();
         let title = gtk::Entry::builder().max_length(odrs::MAX_SUMMARY as i32).placeholder_text(gettext("Em poucas palavras")).build();
         let name = gtk::Entry::builder().max_length(odrs::MAX_NAME as i32).placeholder_text(gettext("Anônimo")).build();
         let review = gtk::TextView::builder().wrap_mode(gtk::WrapMode::WordChar).accepts_tab(false).top_margin(6).bottom_margin(6).left_margin(8).right_margin(8).build();
@@ -676,7 +713,7 @@ impl Loja {
                 let (summary, body) = (title.text().trim().chars().count(), buffer_text(&review).trim().chars().count());
                 counter.set_label(&gettext("{} de {} letras").replacen("{}", &body.to_string(), 1).replacen("{}", &odrs::MAX_DESCRIPTION.to_string(), 1));
                 let ok = (1..=5).contains(&chosen.get()) && (2..=odrs::MAX_SUMMARY).contains(&summary) && (2..=odrs::MAX_DESCRIPTION).contains(&body);
-                if let Some(card) = &*ready.borrow() {
+                if let Some(card) = ready.borrow().upgrade() {
                     card.allow(ok);
                 }
             })
@@ -760,13 +797,12 @@ impl Loja {
                 Typed { stars: chosen.get(), title: title.text().trim().to_owned(), text: buffer_text(&review).trim().to_owned(), name: name.text().trim().to_owned() }
             })
         };
-        let (weak, ctx_send, ctx_keep, button, said, read_send, read_keep) =
-            (Rc::downgrade(self), ctx.clone(), ctx.clone(), button.downgrade(), said.downgrade(), read.clone(), read.clone());
+        let (weak, ctx_send, ctx_keep, read_send, read_keep) = (Rc::downgrade(self), ctx.clone(), ctx.clone(), read.clone(), read.clone());
         let weak_keep = Rc::downgrade(self);
         let choices = vec![
             Choice::yes(&gettext("Enviar"), move || {
-                if let (Some(loja), Some(button), Some(said)) = (weak.upgrade(), button.upgrade(), said.upgrade()) {
-                    loja.send_review(&ctx_send, read_send(), &button, &said);
+                if let Some(loja) = weak.upgrade() {
+                    loja.send_review(&ctx_send, read_send());
                 }
             }),
             Choice::new(&gettext("Cancelar"), move || {
@@ -780,20 +816,19 @@ impl Loja {
             }),
         ];
         let Some(card) = self.open_card(&gettext("Escrever uma avaliação"), &wrapper, choices) else { return };
-        *ready.borrow_mut() = Some(card);
+        *ready.borrow_mut() = Rc::downgrade(&card);
         check();
         if let Some(first) = all.first() {
             first.grab_focus();
         }
     }
 
-    fn send_review(self: &Rc<Self>, ctx: &Rc<Ctx>, typed: Typed, button: &gtk::Button, said: &gtk::Label) {
+    fn send_review(self: &Rc<Self>, ctx: &Rc<Ctx>, typed: Typed) {
         self.odrs.drafts.borrow_mut().insert(ctx.id.clone(), typed.clone());
         self.odrs.sending.set(true);
-        button.set_sensitive(false);
-        said.set_label(&gettext("Enviando a sua avaliação…"));
-        said.set_visible(true);
-        let (weak, ctx, button, said) = (Rc::downgrade(self), ctx.clone(), button.downgrade(), said.downgrade());
+        self.odrs.said.borrow_mut().insert(ctx.id.clone(), gettext("Enviando a sua avaliação…"));
+        self.show_sent();
+        let (weak, ctx) = (Rc::downgrade(self), ctx.clone());
         let draft = Draft { stars: typed.stars, summary: typed.title, text: typed.text, name: typed.name };
         glib::spawn_future_local(async move {
             let (id, version) = (ctx.id.clone(), ctx.version.clone());
@@ -812,12 +847,11 @@ impl Loja {
                 }
                 Err(error) => gettext("Não foi enviada. {} O que você escreveu continua guardado: toque em Escrever uma avaliação para tentar de novo.").replace("{}", &said_error(error)),
             };
-            if let Some(button) = button.upgrade() {
-                button.set_sensitive(true);
-            }
-            if let Some(said) = said.upgrade() {
-                said.set_label(&words);
-                said.grab_focus();
+            loja.odrs.said.borrow_mut().insert(ctx.id.clone(), words.clone());
+            let here = loja.odrs.write.borrow().as_ref().is_some_and(|(id, ..)| *id == ctx.id);
+            if let Some(said) = loja.show_sent().filter(|_| here) {
+                // heard, and the keyboard stays where the person has it
+                actions::announce_once_settled(&said, words);
             }
         });
     }

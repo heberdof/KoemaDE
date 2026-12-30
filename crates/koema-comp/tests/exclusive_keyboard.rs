@@ -6,6 +6,7 @@ mod common;
 
 use common::*;
 use koema_protocol::client::koema_shell_v1::KoemaShellV1;
+use smithay::{backend::input::KeyState, input::keyboard::Keycode};
 use wayland_client::protocol::wl_seat;
 use wayland_protocols::xdg::{
     activation::v1::client::xdg_activation_v1, shell::client::xdg_toplevel::State as Told,
@@ -14,6 +15,10 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_m
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
 };
+
+fn key(evdev_code: u32) -> Keycode {
+    Keycode::new(evdev_code + 8)
+}
 
 /// The Koema Shell, connected with a keyboard and a pointer.
 fn connect_shell(koema_comp: &mut Headless) -> (TestClient, wl_seat::WlSeat) {
@@ -273,7 +278,7 @@ fn a_dead_surface_does_not_hold_the_keyboard() {
     );
 }
 
-/// The window chosen with Alt+Tab, and the one the pointer goes into with `focus_follows_mouse`.
+/// The window chosen with an Alt+Tab begun before it came, and the one the pointer goes into with `focus_follows_mouse`.
 #[test]
 fn neither_the_switcher_nor_the_pointer_takes_it() {
     let mut koema_comp = Headless::new();
@@ -300,21 +305,27 @@ fn neither_the_switcher_nor_the_pointer_takes_it() {
         koema_comp.state.pointer_moved_by_user(place, time());
         assert_eq!(next_key_goes_to(&mut koema_comp, &mut shell, apps), whose);
     }
+    let alt_tab = [KEY_LEFTALT, key(15)];
+    for held in alt_tab {
+        koema_comp.state.key(held, KeyState::Pressed, time());
+    }
     let prompt = open_prompt(&mut koema_comp, &mut shell);
-
+    for held in alt_tab.into_iter().rev() {
+        koema_comp.state.key(held, KeyState::Released, time());
+    }
+    assert_eq!(
+        next_key_goes_to(&mut koema_comp, &mut shell, apps),
+        "shell",
+        "Alt+Tab"
+    );
     koema_comp.state.pointer_moved_by_user(in_left, time());
     assert_eq!(
         next_key_goes_to(&mut koema_comp, &mut shell, apps),
         "shell",
         "the pointer"
     );
-    let alt_tab = [KEY_LEFTALT, smithay::input::keyboard::Keycode::new(15 + 8)];
+    // one begun with it up is locked, and chooses nothing
     koema_comp.chord(&alt_tab);
-    assert_eq!(
-        next_key_goes_to(&mut koema_comp, &mut shell, apps),
-        "shell",
-        "Alt+Tab"
-    );
     close(&mut koema_comp, &mut shell, &prompt);
     assert_eq!(
         next_key_goes_to(&mut koema_comp, &mut shell, apps),
@@ -468,27 +479,160 @@ fn as_its_monitor_comes_back_a_window_is_treated_as_with_no_prompt() {
     }
 }
 
-/// However long the prompt stays, the way out is there: the lock, another TTY and the end of the
-/// session by their keys.
+/// However long the prompt stays, the ways out are there: another TTY and the lock, by their keys. The
+/// end of the session is locked with the other shortcuts; behind another program's surface that has
+/// the keyboard to itself it works too.
 #[test]
-fn the_lock_another_tty_and_the_end_of_the_session_work_with_it_up() {
+fn the_lock_and_another_tty_are_the_ways_out_of_the_password_window() {
     use std::{cell::Cell, rc::Rc};
-    let key = |code: u32| smithay::input::keyboard::Keycode::new(code + 8);
+    for of_the_shell in [true, false] {
+        let mut koema_comp = Headless::new();
+        koema_comp.configure("exclusive-keyboard-out", "[shortcuts]\nlock = \"Mod+F9\"\nquit = \"Mod+Q\"\n");
+        let (locks, tty) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let (asked, switched) = (locks.clone(), tty.clone());
+        (koema_comp.state).set_lock_request(Some(Box::new(move || asked.set(asked.get() + 1))));
+        koema_comp.state.switch_vt = Some(Box::new(move |vt| switched.set(vt)));
+        let mut client = match of_the_shell {
+            true => koema_comp.connect_shell(),
+            false => koema_comp.connect(),
+        };
+        let seat: wl_seat::WlSeat = client.bind(9);
+        seat.get_keyboard(&client.qh, ());
+        let prompt = open_prompt(&mut koema_comp, &mut client);
+        koema_comp.chord(&[key(29), KEY_LEFTALT, key(62)]);
+        assert_eq!(tty.get(), 4, "another TTY");
+        let out = |koema_comp: &mut Headless| {
+            koema_comp.chord(&[KEY_LEFTALT, key(67)]);
+            koema_comp.chord(&[KEY_LEFTALT, key(16)]);
+            (locks.get(), koema_comp.state.quit_requested)
+        };
+        assert_eq!(out(&mut koema_comp), (1, !of_the_shell), "of the Koema Shell: {of_the_shell}");
+        // the shortcut's key is not typed in the password; a letter is
+        koema_comp.chord(&[key(30)]);
+        koema_comp.roundtrip(&mut client);
+        let keys = &client.events.keys;
+        assert!(keys.ends_with(&[30]) && !keys.contains(&67), "{keys:?}");
+        if of_the_shell {
+            // locked, the lock's own rule holds: it brings back a lock screen that died
+            koema_comp.state.power_off_monitors().unwrap();
+            let _screen = koema_comp.lock_session();
+            assert_eq!(out(&mut koema_comp), (2, false), "with the session locked");
+        }
+        drop(prompt);
+    }
+}
+
+/// While the Koema Shell asks a password no shortcut acts behind its window, and its key goes
+/// nowhere: Enter or Esc of one is not the window's. The window's own keys and the volume,
+/// brightness and media ones work. Closed, the shortcuts act again and the keyboard is back.
+#[test]
+fn no_shortcut_acts_behind_the_password_window() {
+    let started = config_dir("exclusive-keyboard-started");
+    let _ = std::fs::remove_file(&started);
     let mut koema_comp = Headless::new();
-    koema_comp.configure("exclusive-keyboard-out", "[shortcuts]\nlock = \"Mod+F9\"\nquit = \"Mod+Q\"\n");
-    let (locks, tty) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
-    let (asked, switched) = (locks.clone(), tty.clone());
-    (koema_comp.state).set_lock_request(Some(Box::new(move || asked.set(asked.get() + 1))));
-    koema_comp.state.switch_vt = Some(Box::new(move |vt| switched.set(vt)));
+    koema_comp.state.set_modifier(koema_comp::Modifier::Super);
+    let custom = |keys: &str| {
+        let started = started.display();
+        format!(
+            "[[shortcuts.custom]]\nkeys = \"{keys}\"\ncommand = [\"sh\", \"-c\", \"echo started >> '{started}'\"]\n"
+        )
+    };
+    let file = ["Super+Return", "F7", "Shift+B"].map(custom).concat();
+    koema_comp.configure(
+        "exclusive-keyboard-shortcuts",
+        &format!("[shortcuts]\nopen_terminal = \"\"\n{file}"),
+    );
+    let (mut shell, _) = koema_comp.connect_shell_with_outputs_at(13);
+    let mut app = koema_comp.open_app(200, 100);
+    // Super went down before the window came: letting it go is not a tap either
+    koema_comp.state.key(KEY_LEFTMETA, KeyState::Pressed, time());
+    let prompt = open_prompt(&mut koema_comp, &mut shell);
+    koema_comp.state.key(KEY_LEFTMETA, KeyState::Released, time());
+    koema_comp.roundtrip(&mut shell);
+    assert!(shell.events.start_menus.is_empty(), "Super let go");
+
+    shell.events.keys.clear();
+    koema_comp.chord(&[KEY_LEFTMETA]);
+    koema_comp.chord(&[KEY_LEFTMETA, KEY_ENTER]);
+    koema_comp.chord(&[KEY_LEFTMETA, key(1)]);
+    koema_comp.chord(&[KEY_LEFTALT, key(15)]);
+    koema_comp.roundtrip(&mut shell);
+    assert!(shell.events.start_menus.is_empty(), "a tap of Super");
+    assert_eq!(shell.events.keys, [125, 125, 125, 56], "the modifiers alone");
+    shell.events.keys.clear();
+    // the last one is the volume's
+    for own in [1, 28, 15, 14, 105, 115] {
+        koema_comp.chord(&[key(own)]);
+    }
+    koema_comp.roundtrip(&mut shell);
+    let own = "Esc, Enter, Tab, Backspace and the arrows are the window's";
+    assert_eq!(shell.events.keys, [1, 28, 15, 14, 105], "{own}");
+    assert_eq!(shell.events.media_keys.len(), 1, "the volume key");
+    // a shortcut with no Ctrl, Alt nor Super: its key is the window's only if it types something
+    shell.events.keys.clear();
+    koema_comp.chord(&[key(99)]); // Print
+    koema_comp.chord(&[key(65)]); // F7
+    koema_comp.chord(&[KEY_LEFTSHIFT, key(48)]);
+    koema_comp.roundtrip(&mut shell);
+    assert_eq!(shell.events.keys, [42, 48], "a capital B of the password");
+    assert!(!koema_comp.state.choosing_area(), "Print");
+
+    // Super let go once it closed was not for the Menu Iniciar
+    koema_comp.state.key(KEY_LEFTMETA, KeyState::Pressed, time());
+    close(&mut koema_comp, &mut shell, &prompt);
+    koema_comp.state.key(KEY_LEFTMETA, KeyState::Released, time());
+    koema_comp.roundtrip(&mut shell);
+    assert!(shell.events.start_menus.is_empty(), "Super let go after it");
+    let apps = &mut [&mut app];
+    assert_eq!(next_key_goes_to(&mut koema_comp, &mut shell, apps), "0");
+    koema_comp.chord(&[KEY_LEFTMETA]);
+    koema_comp.chord(&[KEY_LEFTMETA, KEY_ENTER]);
+    koema_comp.roundtrip(&mut shell);
+    assert_eq!(shell.events.start_menus.len(), 1, "a tap of Super again");
+    let since = std::time::Instant::now();
+    while !started.exists() {
+        assert!(since.elapsed().as_secs() < 5, "the command never ran");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // one started behind the window would have written by now too
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(std::fs::read_to_string(&started).unwrap(), "started\n", "once");
+}
+
+/// The layout switches by its shortcut while the password is typed, whose next letter is already the
+/// other layout's; the shortcut's own key is not in the password.
+#[test]
+fn the_layout_switches_while_the_password_is_typed() {
+    use smithay::input::keyboard::xkb;
+    let mut koema_comp = Headless::new();
+    koema_comp.configure(
+        "exclusive-keyboard-layout",
+        "[keyboard]\nlayouts = [{ layout = \"us\" }, { layout = \"fr\" }]\n\
+         [shortcuts]\nswitch_layout = \"Mod+Ctrl+Y\"\n",
+    );
     let (mut shell, _seat) = connect_shell(&mut koema_comp);
     let _prompt = open_prompt(&mut koema_comp, &mut shell);
-    koema_comp.chord(&[KEY_LEFTALT, key(67)]);
-    assert_eq!(locks.get(), 1, "the lock");
-    koema_comp.chord(&[key(29), KEY_LEFTALT, key(62)]);
-    assert_eq!(tty.get(), 4, "another TTY");
-    assert!(!koema_comp.state.quit_requested);
-    koema_comp.chord(&[KEY_LEFTALT, key(16)]);
-    assert!(koema_comp.state.quit_requested, "the end of the session");
+    // what a program types: the keymap and the group it was told
+    let mut typed = |koema_comp: &mut Headless| {
+        shell.events.keys.clear();
+        koema_comp.chord(&[key(16)]);
+        koema_comp.roundtrip(&mut shell);
+        // after the modifiers of the shortcut, but not its key
+        let keys = &shell.events.keys;
+        assert!(keys.ends_with(&[16]) && !keys.contains(&21), "{keys:?}");
+        let (text, context) = (shell.events.keymap.clone().unwrap(), xkb::Context::new(0));
+        let (format, flags) = (xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS);
+        let keymap = xkb::Keymap::new_from_string(&context, text, format, flags).unwrap();
+        let mut state = xkb::State::new(&keymap);
+        state.update_mask(0, 0, 0, 0, 0, shell.events.modifiers.1);
+        state.key_get_utf8(key(16))
+    };
+    let switch = [KEY_LEFTALT, key(29), key(21)];
+    assert_eq!(typed(&mut koema_comp), "q");
+    koema_comp.chord(&switch);
+    assert_eq!(typed(&mut koema_comp), "a");
+    koema_comp.chord(&switch);
+    assert_eq!(typed(&mut koema_comp), "q");
 }
 
 /// The Koema Shell dies with its prompt up: whoever is typing the
@@ -498,7 +642,6 @@ fn the_lock_another_tty_and_the_end_of_the_session_work_with_it_up() {
 fn the_shell_dead_with_its_prompt_up_no_window_hears_the_rest() {
     use koema_comp::animation::Clock;
     use std::{cell::Cell, rc::Rc, time::Duration};
-    let key = |code: u32| smithay::input::keyboard::Keycode::new(code + 8);
     let mut koema_comp = Headless::new();
     koema_comp.configure("exclusive-keyboard-death", "[shortcuts]\nlock = \"Mod+F9\"\nquit = \"Mod+Q\"\n");
     let at = |koema_comp: &mut Headless, ms: u64| {
@@ -812,7 +955,7 @@ fn hidden_it_gives_the_keyboard_to_the_window_that_waited() {
     );
 }
 
-/// A Painel opened meanwhile (a tap of Super opens the Menu Iniciar) shows, and has it after.
+/// A Painel opened meanwhile (a click on the Barra opens the Menu Iniciar) shows, and has it after.
 #[test]
 fn a_panel_opened_meanwhile_gets_the_keyboard_after_it() {
     let mut koema_comp = Headless::new();

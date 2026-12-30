@@ -20,6 +20,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    path::PathBuf,
     rc::Rc,
 };
 
@@ -106,6 +107,8 @@ struct Inner {
     running: RefCell<Option<Running>>,
     outcome: RefCell<Option<Outcome>>,
     current: RefCell<Option<Current>>,
+    /// The folder the running kernel's modules are in, when the page gave it.
+    kernel: RefCell<Option<PathBuf>>,
     serial: Cell<u64>,
     changed: Box<dyn Fn(&Source)>,
     subscriptions: RefCell<Vec<gio::SignalSubscription>>,
@@ -127,6 +130,7 @@ impl Source {
             running: RefCell::default(),
             outcome: RefCell::default(),
             current: RefCell::default(),
+            kernel: RefCell::default(),
             serial: Cell::default(),
             changed: Box::new(changed),
             subscriptions: RefCell::default(),
@@ -252,6 +256,12 @@ impl Source {
         self.0.background.set(on);
     }
 
+    /// An update that ends with the modules in this folder gone replaced the running kernel, and asks for
+    /// a restart: Arch's PackageKit never says `RequireRestart`. [`running_kernel`](super::running_kernel) is it.
+    pub fn set_kernel(&self, modules: Option<PathBuf>) {
+        *self.0.kernel.borrow_mut() = modules;
+    }
+
     /// "Procurar agora": `RefreshCache` with `force`, then the list.
     pub fn check_now(&self) {
         self.check(true);
@@ -297,8 +307,12 @@ impl Source {
             (ONLY_TRUSTED, ids).to_variant(),
             |source, result| match source.said_or_text(result) {
                 Ok(said) => {
+                    // the file, as Arch's own `depmod` script asks: the folder stays while another
+                    // package, such as the kernel's headers, has something in it
+                    let replaced = (source.0.kernel.borrow().as_ref())
+                        .is_some_and(|folder| !folder.join("modules.order").exists());
                     *source.0.outcome.borrow_mut() = Some(Outcome::Updated {
-                        restart: said.restart,
+                        restart: said.restart || replaced,
                     });
                     source.read_list();
                 }

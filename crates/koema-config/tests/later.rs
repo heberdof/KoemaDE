@@ -235,3 +235,28 @@ fn a_change_refused_takes_with_it_those_made_after_it_in_the_same_file() {
     assert_eq!(read_text(&file).unwrap().unwrap(), left);
     assert!(std::fs::read_to_string(&other).unwrap().contains("Koema Claro"));
 }
+
+/// The Painel as the session ends writes what waits while its other thread is still at it.
+#[test]
+fn two_threads_writing_lose_none_and_make_none_twice() {
+    let (_one, dir) = start("two");
+    let file = dir.join("koema-comp.toml");
+    for number in 0..60_i64 {
+        set(&file, &["a", &format!("k{number}")], Some(value(number))).unwrap();
+    }
+    let made = std::thread::scope(|scope| {
+        let writers = [(); 2].map(|_| {
+            scope.spawn(|| {
+                let mut made = 0;
+                while anything_to_write() {
+                    made += write_next().changes.len();
+                }
+                made
+            })
+        });
+        writers.map(|writer| writer.join().unwrap())
+    });
+    assert_eq!(made[0] + made[1], 60);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!((0..60_i64).all(|number| text.contains(&format!("k{number} = {number}\n"))), "{text}");
+}

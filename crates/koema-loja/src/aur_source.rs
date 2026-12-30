@@ -97,6 +97,7 @@ impl Loja {
             }
         });
         line.end.append(&switch);
+        crate::actions::line_may_rest(&line);
         line.root
     }
 
@@ -134,6 +135,7 @@ impl Loja {
             let panel_ref = panel.downgrade();
             close.connect_clicked(move |_| {
                 if let Some(panel) = panel_ref.upgrade() {
+                    rest_on_line_of(&panel);
                     panel.set_visible(false);
                 }
             });
@@ -167,6 +169,7 @@ impl Loja {
         let panel_ref = panel.downgrade();
         cancel.connect_clicked(move |_| {
             if let Some(panel) = panel_ref.upgrade() {
+                rest_on_line_of(&panel);
                 panel.set_visible(false);
             }
         });
@@ -200,6 +203,7 @@ impl Loja {
     /// The tools, through the Fila, trusted and by the judged plan; the source counts as on only
     /// when they are there.
     fn aur_turn_on(self: &Rc<Self>, panel: &gtk::Box, missing: Vec<String>) {
+        rest_on_line_of(panel);
         let path = self.config_dir.join(Store::FILE_NAME);
         if missing.is_empty() {
             match save(&path, Switch::Aur, true) {
@@ -257,6 +261,13 @@ impl Loja {
             from: koema_loja::queue::Origin::Outside,
             run,
         });
+    }
+}
+
+/// The button of `panel` that has the keyboard goes: it rests on the line `panel` is in, not on the next switch.
+fn rest_on_line_of(panel: &gtk::Box) {
+    if let Some(line) = std::iter::successors(panel.parent(), |widget| widget.parent()).find(|widget| widget.has_css_class(layout::LINE)) {
+        crate::actions::rest_on(&line);
     }
 }
 

@@ -282,7 +282,7 @@ impl State {
     }
 
     /// `window`, on screen or minimised, is of an Área de Trabalho shown.
-    fn is_of_area_shown(&self, window: &WindowElement) -> bool {
+    pub(crate) fn is_of_area_shown(&self, window: &WindowElement) -> bool {
         let shown = self.workspaces.values().map(|w| &w.list[w.visible]);
         let mut minimized = shown.flat_map(|workspace| &workspace.minimized);
         self.space.elements().any(|w| w == window) || minimized.any(|(w, _)| w == window)
@@ -366,7 +366,8 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, State> for Handle {
         let on_screen = state.space.elements().any(|w| *w == window);
         let mut to_user = window.clone();
         if let Request::Close = request {
-            window.close();
+            let told = state.pressed_last(client);
+            state.ask_to_close(&window, told);
             // its app does not close it while a modal child is open: that one is what the user has to see
             let Some(child) = state.modal_child_of(&window) else {
                 return;
@@ -375,6 +376,7 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, State> for Handle {
             if !state.pressed_last(client) || !state.is_of_area_shown(&child) {
                 return state.window_asks_attention(&child);
             }
+            state.question_is_brought(&window, &child);
             to_user = child;
         }
         match request {

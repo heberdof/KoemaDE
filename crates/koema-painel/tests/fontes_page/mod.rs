@@ -456,6 +456,46 @@ fn the_appimages_section_shows_each_origem_says_the_limits_and_updates_with_a_wa
     assert_eq!(painel.ended, None);
 }
 
+/// The Painel closed while the new version, already whole, is being put on the disk for good: its
+/// page has no "Cancelar", so closing is the only way out of an update. It ends without waiting,
+/// the app stays the version it was, and what was downloaded goes with the next download.
+#[test]
+fn closing_the_painel_at_the_end_of_an_appimages_download_leaves_the_app_as_it_was() {
+    let mut world = None;
+    let (mut koema_comp, mut painel, config, seen, _fake) = open_updates_with("fontes-appimage-fecha", Some(vec![]), |runtime_dir| {
+        store_toml(runtime_dir, APPIMAGE_ON);
+        let apps = AppImages::new(runtime_dir);
+        let tool = apps.keep(runtime_dir, "Tool", Some("dono/tool"), "v1.0", T1);
+        apps.release("dono/tool", "Tool", "v2.0", T2, 3_000_000);
+        // the slow disk of the Loja's tests
+        let library = runtime_dir.join("slow_disk.so");
+        let path = library.display().to_string();
+        assert!(!path.contains([' ', ':']), "the system's loader cuts LD_PRELOAD at spaces and colons, the slow disk would not load: {path}");
+        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/../koema-loja/tests/appimages/slow_disk.c");
+        let built = Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(&library).arg(source).status();
+        assert!(built.is_ok_and(|status| status.success()), "slow_disk.c does not build");
+        let disk = format!("LD_PRELOAD={path}\nSLOW_DISK={}\nSLOW_DISK_OF=.part\n", runtime_dir.display());
+        std::fs::write(runtime_dir.join("slow-disk"), disk).unwrap();
+        world = Some((apps, tool));
+    });
+    let (apps, tool) = world.unwrap();
+    let runtime_dir = runtime_of(&config);
+    koema_comp.atualizacoes(&mut painel, &seen);
+    let page = koema_comp.until(&mut painel, &seen, "the AppImages", |page| page.says("1 atualização · 3,0 MB"));
+    seen.click(page.find("button", "Atualizar os AppImages").unwrap());
+    koema_comp.until(&mut painel, &seen, "the sync is held", |_| runtime_dir.join("held").exists());
+    // the disk is never released: a Painel that waited for it would not end
+    koema_comp.state.space.elements().next().unwrap().close();
+    koema_comp.ends(&mut painel);
+    let record = apps.store.check(&tool).expect("the app is whole");
+    assert_eq!((record.tag.as_deref(), record.previous.is_some()), (Some("v1.0"), false));
+    let left = || std::fs::read_dir(apps.store.incoming()).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>();
+    assert_eq!(left().len(), 1, "{:?}", left());
+    // the first thing every download does
+    apps.store.clean_incoming();
+    assert!(left().is_empty(), "{:?}", left());
+}
+
 /// "Atualizar tudo": the system first, then Flatpak (which fails), then the AppImages, which still
 /// go; and at the end what went and what did not.
 #[test]

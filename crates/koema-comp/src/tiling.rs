@@ -75,6 +75,9 @@ struct Tile {
     /// The user took it out of a layout with the shortcut (`Some(true)`) or put it in
     /// (`Some(false)`), which outweighs [`WindowElement::floats_alone`].
     floating: Cell<Option<bool>>,
+    /// It had a parent as it opened, and floats alone from then on: GTK takes the parent away from a
+    /// dialog whose parent closes.
+    child: Cell<bool>,
     /// Its rectangle, relative to the window's top left corner where it was put in it: what
     /// shows of a window bigger than its rectangle, and takes clicks.
     clip: Cell<Option<Rectangle<i32, Logical>>>,
@@ -207,8 +210,8 @@ impl WindowElement {
     }
 
     /// It goes into the layout of an Área de Trabalho in Tiling: never when a rule ignores it,
-    /// else as the user last chose with the shortcut, or else unless a rule floats it or it
-    /// floats alone.
+    /// else as the user last chose with the shortcut, or else unless a rule floats it, it opened
+    /// with a parent or it floats alone.
     fn goes_in_layout(&self) -> bool {
         let tile = self.user_data().get::<Tile>();
         let rule = tile.and_then(|tile| tile.rule.get());
@@ -217,7 +220,7 @@ impl WindowElement {
             (Some(RuleAction::Ignore), _) => false,
             (_, Some(floating)) => !floating,
             (Some(RuleAction::Float), None) => false,
-            (None, None) => !self.floats_alone(),
+            (None, None) => !tile.is_some_and(|tile| tile.child.get()) && !self.floats_alone(),
         }
     }
 }
@@ -594,7 +597,9 @@ impl State {
         // in any Modo de Janelas: Tiling turned on later follows it too
         let rule = self.config.tiling.rule_for(&window.class(), &window.title());
         let (action, workspace) = rule.map_or((None, None), |rule| (rule.action, rule.workspace));
-        window.user_data().get_or_insert(Tile::default).rule.set(action);
+        let tile = window.user_data().get_or_insert(Tile::default);
+        tile.rule.set(action);
+        tile.child.set(window.has_parent());
         let Some(output) = self.output_of(window) else {
             return;
         };

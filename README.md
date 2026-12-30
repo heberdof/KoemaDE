@@ -2,17 +2,14 @@
 
 O ambiente gráfico do [KoemaOS](https://github.com/heberdof/KoemaOS), uma distribuição baseada no Arch Linux (site: <https://koemaos.com.br>). É escrito em Rust e roda em Wayland.
 
-**Capturas de tela:** em breve, aqui.
-
-<!-- capturas: a barra de tarefas e a Ilha | o Menu Iniciar | o Painel de Configurações | o Tiling -->
-
 ## O que tem aqui
 
 - **Koema Comp:** o compositor Wayland. Janelas flutuantes e Tiling, Áreas de Trabalho, vários monitores, escala fracionária e aplicativos X11.
 - **Koema Shell:** a Barra de Tarefas, o Menu Iniciar, a Ilha, as notificações e os ajustes rápidos. A aparência vem de um Tema, um arquivo CSS que você pode trocar e escrever.
 - **Painel de Configurações:** o aplicativo que muda a configuração de tudo isso.
+- **Loja:** procura, instala e remove aplicativos dos repositórios e, se você ligar, do Flatpak, de AppImages e do AUR.
 - **`koemactl`:** a linha de comando que manda comandos ao Koema Comp.
-- **`koema-hw`:** a ferramenta que lista o vídeo, a rede, o som, o Bluetooth e a câmera da máquina e o que cada um precisa, e que prepara o "vídeo seguro" do menu de boot.
+- **`koema-hw`:** a ferramenta que lista o vídeo, a rede, o som, o Bluetooth e a câmera da máquina, diz o que cada um precisa, instala o que falta e prepara o "vídeo seguro" do menu de boot.
 - A tela de login e a de bloqueio.
 
 Idiomas: português (Brasil), inglês e espanhol.
@@ -23,7 +20,7 @@ O jeito mais simples é instalar o [KoemaOS](https://github.com/heberdof/KoemaOS
 
 ## Compilar e experimentar
 
-Precisa de Rust 1.93 ou mais novo, GTK 4.22 ou mais novo e `gtk4-layer-shell` 1.3 ou mais novo; a lista completa de bibliotecas está em "Compilar", no manual.
+Precisa de Rust 1.101 ou mais novo, GTK 4.22 ou mais novo e `gtk4-layer-shell` 1.3 ou mais novo; a lista completa de bibliotecas está em "Compilar", no manual.
 
 ```sh
 cargo build

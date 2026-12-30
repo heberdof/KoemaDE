@@ -7,6 +7,8 @@
 //! The numbers below are PackageKit's own enums (`pk-enum.h`, read from the installed
 //! `PackageKitGlib-1.0.typelib`, libpackagekit-glib2 1.4.1).
 
+use std::path::{Path, PathBuf};
+
 use gettextrs::{gettext, ngettext};
 
 use crate::notifications::cut;
@@ -161,10 +163,18 @@ pub fn running_text(running: &Running) -> String {
 /// How an update or a search ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// The system was updated; `restart` when a package asked for the computer to be restarted.
+    /// The system was updated; `restart` when a package asked for the computer to be restarted, or
+    /// when the running kernel's modules are no longer on the disk.
     Updated { restart: bool },
     /// What went wrong, in plain words.
     Failed(String),
+}
+
+/// The folder the running kernel's modules are in: an update that replaces the kernel takes them away, and
+/// until the computer restarts nothing more can be loaded.
+pub fn running_kernel() -> Option<PathBuf> {
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok()?;
+    Some(Path::new("/usr/lib/modules").join(release.trim()))
 }
 
 /// What a finished update says.

@@ -25,7 +25,7 @@ use smithay::{
     },
 };
 
-use crate::{State, tiling::front_in_sight, window::WindowElement};
+use crate::{State, tiling::front_in_sight, turns::Held, window::WindowElement};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum KeyboardFocusTarget {
@@ -330,7 +330,10 @@ impl State {
 
     /// The layer surface with the keyboard focus, itself or through one of its menus.
     pub(crate) fn focused_layer(&self) -> Option<LayerSurface> {
-        self.layer_of(self.keyboard().current_focus().as_ref())
+        match &self.turns.held {
+            Some(Held { to: Some((target, _)), .. }) => self.layer_of(target.as_ref()),
+            _ => self.layer_of(self.keyboard().current_focus().as_ref()),
+        }
     }
 
     /// Whether `layer` has the keyboard itself, not a menu of it.
@@ -377,6 +380,12 @@ impl State {
 
     fn of_the_shell(layer: &LayerSurface) -> bool {
         (layer.wl_surface().client()).is_some_and(|client| crate::koema_shell::is_koema_shell(&client))
+    }
+
+    /// Whether the Koema Shell's window that asks a password, an administrator's or a key's, is up:
+    /// the only surface of its that has the keyboard to itself.
+    pub(crate) fn password_window_up(&self) -> bool {
+        self.exclusive_layer().is_some_and(|layer| Self::of_the_shell(&layer))
     }
 
     /// Who gets the keyboard when `target` is to: with a layer surface that has it to itself, that
@@ -660,6 +669,7 @@ impl State {
             until: now + PROMPT_WAIT,
             at_most: died.then_some(now + DEATH_WAIT),
         });
+        self.let_the_keyboard_go();
         let keyboard = self.keyboard();
         // one of its menus
         keyboard.unset_grab(self);

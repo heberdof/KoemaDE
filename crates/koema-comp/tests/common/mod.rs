@@ -107,6 +107,8 @@ fn add_monitor(state: &mut State, serial: &str, size: (i32, i32)) -> Output {
 impl Headless {
     /// One 1280x720 monitor at (0, 0), like the winit backend maps its window.
     pub fn new() -> Self {
+        // the tests share one process: together they go past the 1024 files a program starts with
+        koema_comp::spawn::raise_open_files();
         let display = Display::<State>::new().unwrap();
         let mut state = State::new(&display.handle());
         let output = add_output(&mut state, OUTPUT_SIZE);
@@ -187,6 +189,8 @@ impl Headless {
 pub struct Events {
     pub globals: Vec<(u32, String, u32)>,
     pub xdg_configures: Vec<u32>,
+    /// the same, each with its surface
+    pub xdg_configured: Vec<(xdg_surface::XdgSurface, u32)>,
     /// sizes of the xdg_toplevel.configure events; (0, 0) lets the client choose
     pub toplevel_sizes: Vec<(i32, i32)>,
     /// the states of the latest xdg_toplevel.configure (xdg_toplevel::State values)
@@ -200,6 +204,8 @@ pub struct Events {
     pub keyboard_focus: Option<wl_surface::WlSurface>,
     /// every surface of this client that got the keyboard, in order
     pub keyboard_entered: Vec<wl_surface::WlSurface>,
+    /// The keys the last enter of the keyboard said are down
+    pub keys_at_enter: Vec<u32>,
     /// evdev codes of the keys pressed while this client had keyboard focus
     pub keys: Vec<u32>,
     /// every key press (`true`) and release (`false`) as it came, evdev code first
@@ -225,6 +231,10 @@ pub struct Events {
     pub pointer_enter_serial: u32,
     /// how many wl_pointer.motion events came
     pub pointer_motions: u32,
+    /// where in the surface it is over the pointer was last told to be
+    pub pointer_at: (f64, f64),
+    /// how many button releases came
+    pub button_releases: usize,
     /// (serial, evdev button) of each button press received
     pub button_presses: Vec<(u32, u32)>,
     pub vertical_scroll: Vec<f64>,
@@ -233,6 +243,8 @@ pub struct Events {
     pub layers_closed: usize,
     /// (x, y, width, height) of the latest xdg_popup.configure, relative to its parent
     pub popup_geometry: Option<(i32, i32, i32, i32)>,
+    /// every xdg_popup.configure: the menu, and the same
+    pub popups_put: Vec<(xdg_popup::XdgPopup, (i32, i32, i32, i32))>,
     /// xdg_popup.popup_done events received: Koema Comp closed a menu
     pub popups_done: usize,
     pub supported_effects: Vec<WEnum<koema_effects_manager_v1::Effect>>,
@@ -603,7 +615,7 @@ impl Dispatch<xdg_wm_base::XdgWmBase, ()> for Events {
 impl Dispatch<xdg_surface::XdgSurface, ()> for Events {
     fn event(
         events: &mut Self,
-        _: &xdg_surface::XdgSurface,
+        surface: &xdg_surface::XdgSurface,
         event: xdg_surface::Event,
         _: &(),
         _: &Connection,
@@ -611,6 +623,7 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for Events {
     ) {
         if let xdg_surface::Event::Configure { serial } = event {
             events.xdg_configures.push(serial);
+            events.xdg_configured.push((surface.clone(), serial));
         }
     }
 }
@@ -665,7 +678,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Events {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            wl_keyboard::Event::Enter { surface, .. } => {
+            wl_keyboard::Event::Enter { surface, keys, .. } => {
+                events.keys_at_enter = keys.as_chunks().0.iter().map(|key| u32::from_ne_bytes(*key)).collect();
                 events.keyboard_entered.push(surface.clone());
                 events.keyboard_focus = Some(surface);
             }
@@ -721,18 +735,33 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Events {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            wl_pointer::Event::Enter { surface, serial, .. } => {
+            wl_pointer::Event::Enter {
+                surface,
+                serial,
+                surface_x,
+                surface_y,
+            } => {
                 events.pointer_focus = Some(surface);
+                events.pointer_at = (surface_x, surface_y);
                 events.pointer_enter_serial = serial;
             }
             wl_pointer::Event::Leave { .. } => events.pointer_focus = None,
-            wl_pointer::Event::Motion { .. } => events.pointer_motions += 1,
+            wl_pointer::Event::Motion {
+                surface_x, surface_y, ..
+            } => {
+                events.pointer_motions += 1;
+                events.pointer_at = (surface_x, surface_y);
+            }
             wl_pointer::Event::Button {
                 serial,
                 button,
                 state: WEnum::Value(wl_pointer::ButtonState::Pressed),
                 ..
             } => events.button_presses.push((serial, button)),
+            wl_pointer::Event::Button {
+                state: WEnum::Value(wl_pointer::ButtonState::Released),
+                ..
+            } => events.button_releases += 1,
             wl_pointer::Event::Axis {
                 axis: WEnum::Value(wl_pointer::Axis::VerticalScroll),
                 value,
@@ -769,7 +798,7 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for Events {
 impl Dispatch<xdg_popup::XdgPopup, ()> for Events {
     fn event(
         events: &mut Self,
-        _: &xdg_popup::XdgPopup,
+        popup: &xdg_popup::XdgPopup,
         event: xdg_popup::Event,
         _: &(),
         _: &Connection,
@@ -777,7 +806,8 @@ impl Dispatch<xdg_popup::XdgPopup, ()> for Events {
     ) {
         match event {
             xdg_popup::Event::Configure { x, y, width, height } => {
-                events.popup_geometry = Some((x, y, width, height))
+                events.popup_geometry = Some((x, y, width, height));
+                events.popups_put.push((popup.clone(), (x, y, width, height)));
             }
             xdg_popup::Event::PopupDone => events.popups_done += 1,
             _ => {}
@@ -1129,6 +1159,49 @@ pub fn open_menu(
         popup,
     }
 }
+
+/// A red menu of `app`, `size` big, opened below and to the right of the point `at` of `parent`
+/// (the window, or another menu), and let to be moved by `may`: the menu, and where it was put,
+/// as the app is told: (x, y, width, height) from its parent.
+pub fn menu(
+    koema_comp: &mut Headless,
+    app: &mut App,
+    parent: &xdg_surface::XdgSurface,
+    at: (i32, i32),
+    size: (i32, i32),
+    may: xdg_positioner::ConstraintAdjustment,
+) -> (Menu, (i32, i32, i32, i32)) {
+    use xdg_positioner::{Anchor, Gravity};
+    let c = &mut app.client;
+    let compositor: wl_compositor::WlCompositor = c.bind(6);
+    let wm_base: xdg_wm_base::XdgWmBase = c.bind(6);
+    let positioner = wm_base.create_positioner(&c.qh, ());
+    positioner.set_size(size.0, size.1);
+    positioner.set_anchor_rect(at.0, at.1, 1, 1);
+    positioner.set_anchor(Anchor::TopLeft);
+    positioner.set_gravity(Gravity::BottomRight);
+    positioner.set_constraint_adjustment(may);
+    let surface = compositor.create_surface(&c.qh, ());
+    let xdg_surface = wm_base.get_xdg_surface(&surface, &c.qh, ());
+    let popup = xdg_surface.get_popup(Some(parent), &positioner, &c.qh, ());
+    surface.commit();
+    koema_comp.roundtrip(c);
+    let put = c.events.popup_geometry.take().expect("the menu is put somewhere");
+    xdg_surface.ack_configure(*c.events.xdg_configures.last().unwrap());
+    let red = |_, _| [0, 0, 255, 255];
+    surface.attach(Some(&c.painted_buffer(&app.shm, put.2, put.3, Some(red))), 0, 0);
+    surface.commit();
+    koema_comp.roundtrip(c);
+    let menu = Menu {
+        surface,
+        xdg_surface,
+        popup,
+    };
+    (menu, put)
+}
+
+pub const SLIDE: xdg_positioner::ConstraintAdjustment =
+    xdg_positioner::ConstraintAdjustment::SlideX.union(xdg_positioner::ConstraintAdjustment::SlideY);
 
 /// A toplevel that asks to be maximised before its first commit, then commits a buffer of
 /// the configured size.
@@ -1557,4 +1630,27 @@ pub fn pixels(renderer: &mut GlesRenderer, framebuffer: &GlesTarget<'_>) -> Vec<
 
 pub fn red_at(image: &[u8], x: i32, y: i32) -> u8 {
     image[((y * OUTPUT_SIZE.0 + x) * 4) as usize]
+}
+
+/// The token `c` gets from Koema Comp, asked with the serial of an input on `seat`, if any.
+pub fn token(
+    koema_comp: &mut Headless,
+    c: &mut TestClient,
+    input: Option<(u32, &wl_seat::WlSeat)>,
+) -> String {
+    let activation: xdg_activation_v1::XdgActivationV1 = c.bind(1);
+    let token = activation.get_activation_token(&c.qh, ());
+    if let Some((serial, seat)) = input {
+        token.set_serial(serial, seat);
+    }
+    token.commit();
+    koema_comp.roundtrip(c);
+    c.events.activation_token.take().expect("a token")
+}
+
+/// `app` asks for its window to be brought to the user with `token`.
+pub fn activate(koema_comp: &mut Headless, app: &mut App, token: String) {
+    let activation: xdg_activation_v1::XdgActivationV1 = app.client.bind(1);
+    activation.activate(token, &app.surface);
+    koema_comp.roundtrip(&mut app.client);
 }

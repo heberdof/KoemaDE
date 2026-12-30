@@ -8,16 +8,21 @@ use std::os::fd::AsRawFd;
 
 use rustix::process::{Signal, pidfd_send_signal};
 use smithay::{
+    backend::{input::KeyState, renderer::utils::with_renderer_surface_state},
+    input::keyboard::Keycode,
     reexports::wayland_server::Resource,
     utils::{Point, Rectangle},
     wayland::seat::WaylandFocus,
     xwayland::XWaylandClientData,
 };
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+};
 use x11rb::{
     connection::Connection,
     protocol::{
         Event,
-        xproto::{ClientMessageEvent, ConnectionExt, EventMask},
+        xproto::{ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt, EventMask, KeyButMask},
     },
 };
 
@@ -40,17 +45,29 @@ fn an_x11_window_is_told_by_the_windows_query_with_its_number_and_class() {
     assert_eq!(reply["ok"].as_array().unwrap().len(), 1);
 }
 
+/// The names of the sockets there are, an abstract one's after an `@`.
+fn socket_names() -> Vec<String> {
+    let open = std::fs::read_to_string("/proc/net/unix").unwrap();
+    let names = open.lines().filter_map(|line| line.split(' ').next_back());
+    names.map(str::to_owned).collect()
+}
+
 /// A sandbox with the network reaches every abstract socket of the machine, and through the X11 one
-/// the keys and the windows of the X11 apps: the only socket is the file.
+/// the keys and the windows of the X11 apps: the only socket is the file. An abstract one of that name
+/// may be there before, of the desktop the tests run in, whose `/tmp` is not theirs.
 #[test]
 fn xwayland_has_a_socket_file_and_no_abstract_one() {
+    let before = socket_names();
     let mut koema_comp = XHeadless::new();
     let _app = koema_comp.open_x11_app("X11", false);
     let file = format!("/tmp/.X11-unix/X{}", &koema_comp.display()[1..]);
-    let open = std::fs::read_to_string("/proc/net/unix").unwrap();
-    let names: Vec<&str> = open.lines().filter_map(|line| line.split(' ').next_back()).collect();
-    assert!(names.contains(&file.as_str()), "{file}");
-    assert!(!names.contains(&format!("@{file}").as_str()), "@{file}");
+    let names = socket_names();
+    assert!(names.contains(&file), "{file}");
+    let abstract_one = format!("@{file}");
+    assert!(
+        before.contains(&abstract_one) || !names.contains(&abstract_one),
+        "{abstract_one}"
+    );
 }
 
 #[test]
@@ -115,6 +132,49 @@ fn a_wayland_window_that_draws_late_opens_behind_an_x11_one_mapped_meanwhile() {
 
     assert_eq!(koema_comp.state.focused_window(), x11);
     assert!(koema_comp.window(&late).asks_attention());
+}
+
+/// An X11 app that maps its window and is slow to draw it, as a game still loading: with no
+/// background of its own, XWayland has nothing to show of it.
+fn map_undrawn(koema_comp: &mut XHeadless, title: &'static str) -> X11App {
+    let app = koema_comp.map_x11_app_with(title, false, |conn, window| {
+        let nothing = ChangeWindowAttributesAux::new().background_pixmap(x11rb::NONE);
+        conn.change_window_attributes(window, &nothing).unwrap();
+    });
+    koema_comp.pump_until("the X11 window to have its surface", |k| {
+        k.x11_window(&app).is_some_and(|w| w.wl_surface().is_some())
+    });
+    app
+}
+
+fn has_buffer(koema_comp: &XHeadless, app: &X11App) -> bool {
+    let window = koema_comp.x11_window(app).unwrap();
+    let surface = window.wl_surface().unwrap();
+    with_renderer_surface_state(&surface, |state| state.buffer().is_some()).unwrap_or(false)
+}
+
+/// XWayland gives a window something to show by itself, black where its app drew nothing: with its
+/// title bar, the user sees it. So the keyboard may go to it as it is mapped, and it counts as drawn
+/// (see `WindowElement::has_picture`, and there the window this does not hold for).
+#[test]
+fn an_x11_window_whose_app_draws_nothing_is_seen_all_the_same_and_has_the_keyboard() {
+    let mut koema_comp = XHeadless::new();
+    let _behind = koema_comp.open_x11_app("Atrás", false);
+    let mut renderer = software_renderer();
+    let mut effects = BackgroundEffects::default();
+    let image = render(&mut koema_comp, &mut effects, &mut renderer);
+    assert_eq!(red_at(&image, 150, 100), 255, "what the new window covers");
+
+    let app = map_undrawn(&mut koema_comp, "Jogo");
+    let window = koema_comp.x11_window(&app).unwrap();
+    koema_comp.pump_until("XWayland to show it", |k| has_buffer(k, &app));
+    assert_eq!(koema_comp.state.focused_window().as_ref(), Some(&window));
+    assert!(window.has_frame());
+    koema_comp.state.relocate_window(&window, (0, 0).into());
+
+    let image = render(&mut koema_comp, &mut effects, &mut renderer);
+    let at = ((100 * OUTPUT_SIZE.0 + 150) * 4) as usize;
+    assert_eq!(image[at..at + 4], [0, 0, 0, 255], "black, and not see-through");
 }
 
 #[test]
@@ -516,6 +576,27 @@ fn an_x11_app_minimises_its_window_and_its_activation_request_brings_it_back() {
     koema_comp.wait_for_event(&mut app, "the app to get the X11 focus", |e| {
         matches!(e, Event::FocusIn(_))
     });
+}
+
+/// Its request while the password window is up: it gets the keyboard after, and asks for attention
+/// meanwhile.
+#[test]
+fn an_x11_window_activated_under_the_password_window_asks_for_attention() {
+    let mut koema_comp = XHeadless::new();
+    let app = koema_comp.open_x11_app("X11", false);
+    let window = koema_comp.x11_window(&app).unwrap();
+    let _over = koema_comp.open_app(200, 100);
+    let mut shell = koema_comp.connect_shell();
+    let _prompt = open_panel(
+        &mut koema_comp,
+        &mut shell,
+        Layer::Overlay,
+        KeyboardInteractivity::Exclusive,
+    );
+    tell_wm(&mut koema_comp, &app, "_NET_ACTIVE_WINDOW", [1, 0, 0, 0, 0]);
+    koema_comp.pump_until("the window to be the active one", |_| window.is_activated());
+    assert_eq!(koema_comp.state.focused_window(), None, "the password window keeps it");
+    assert!(window.asks_attention());
 }
 
 #[test]
@@ -1249,4 +1330,219 @@ fn an_x11_window_opens_in_the_middle_and_the_next_one_a_step_further() {
             (width, height).into()
         ))
     );
+}
+
+/// Whether the X server has the left button down, and how many releases `app` heard.
+fn left_button(koema_comp: &mut XHeadless, app: &mut X11App) -> (bool, usize) {
+    // what Koema Comp said goes through XWayland's own loop
+    for _ in 0..20 {
+        koema_comp.pump();
+    }
+    let (conn, root) = (app.conn.clone(), app.conn.setup().roots[0].root);
+    let mask = koema_comp.run(move || conn.query_pointer(root).unwrap().reply().unwrap().mask);
+    let heard = |e: &&Event| matches!(e, Event::ButtonRelease(_));
+    (
+        mask.contains(KeyButMask::BUTTON1),
+        app.poll().iter().filter(heard).count(),
+    )
+}
+
+/// A Wayland window with an X11 one in front, whose app has heard a press of the left button, held.
+fn held_on_an_x11_window() -> (XHeadless, App, X11App) {
+    let mut koema_comp = XHeadless::new();
+    let behind = koema_comp.open_app(500, 400);
+    koema_comp.place(&behind, 0, 0);
+    let mut x11 = koema_comp.open_x11_app("X11", false);
+    koema_comp.motion(50.0, 100.0);
+    koema_comp.press(BTN_LEFT);
+    koema_comp.wait_for_event(&mut x11, "the app to get the press", |e| {
+        matches!(e, Event::ButtonPress(_))
+    });
+    (koema_comp, behind, x11)
+}
+
+/// A minimised window ends the hold of a button, and the Wayland window under the pointer has the
+/// release: the X11 app is told one of its own, once, before the pointer leaves it.
+#[test]
+fn an_x11_app_hears_the_release_of_a_hold_that_a_minimised_window_ended() {
+    // the window pressed on
+    let (mut koema_comp, mut behind, mut x11) = held_on_an_x11_window();
+    let window = koema_comp.x11_window(&x11).unwrap();
+    koema_comp.state.minimize_window(&window);
+    koema_comp.motion(60.0, 110.0);
+    koema_comp.release(BTN_LEFT);
+    assert_eq!(
+        left_button(&mut koema_comp, &mut x11),
+        (false, 1),
+        "itself minimised"
+    );
+    koema_comp.headless.sync(&mut [&mut behind]);
+    assert_eq!(
+        behind.client.events.button_releases, 0,
+        "itself minimised: behind"
+    );
+    // back on it nothing more is said
+    koema_comp.state.unminimize_window(&window);
+    koema_comp.motion(70.0, 100.0);
+    assert_eq!(left_button(&mut koema_comp, &mut x11), (false, 1), "back on it");
+
+    // another, with the pointer already dragged out over the Wayland window
+    let (mut koema_comp, mut behind, mut x11) = held_on_an_x11_window();
+    let other = koema_comp.open_app(100, 100);
+    koema_comp.place(&other, 600, 450);
+    koema_comp.motion(450.0, 350.0);
+    assert_eq!(
+        left_button(&mut koema_comp, &mut x11),
+        (true, 0),
+        "dragged out, still held"
+    );
+    let other = koema_comp.window(&other);
+    koema_comp.state.minimize_window(&other);
+    koema_comp.release(BTN_LEFT);
+    assert_eq!(
+        left_button(&mut koema_comp, &mut x11),
+        (false, 1),
+        "another minimised"
+    );
+    koema_comp.headless.sync(&mut [&mut behind]);
+    assert_eq!(
+        behind.client.events.button_releases, 0,
+        "another minimised: behind"
+    );
+}
+
+/// Back on the X11 window with the button still held, after its app was told: the release there is
+/// not a second one.
+#[test]
+fn an_x11_app_told_of_the_release_hears_no_second_one_back_on_its_window() {
+    let (mut koema_comp, _behind, mut x11) = held_on_an_x11_window();
+    let other = koema_comp.open_app(100, 100);
+    koema_comp.place(&other, 600, 450);
+    koema_comp.motion(450.0, 350.0);
+    let other = koema_comp.window(&other);
+    koema_comp.state.minimize_window(&other);
+    assert_eq!(left_button(&mut koema_comp, &mut x11), (false, 1), "told");
+    koema_comp.motion(50.0, 100.0);
+    koema_comp.release(BTN_LEFT);
+    assert_eq!(left_button(&mut koema_comp, &mut x11), (false, 1), "let go on it");
+}
+
+/// The press was a Wayland app's, whose window is minimised under it: the X11 app the pointer goes
+/// over and out of with the button held hears no release. The X server drops one with no press before
+/// it, so this holds whatever Koema Comp sends.
+#[test]
+fn an_x11_app_hears_no_release_of_a_press_on_a_wayland_window() {
+    let mut koema_comp = XHeadless::new();
+    let mut x11 = koema_comp.open_x11_app("X11", false);
+    let front = koema_comp.open_app(500, 400);
+    koema_comp.place(&front, 0, 0);
+    koema_comp.motion(450.0, 350.0);
+    koema_comp.press(BTN_LEFT);
+    let front = koema_comp.window(&front);
+    koema_comp.state.minimize_window(&front);
+    koema_comp.motion(50.0, 100.0);
+    koema_comp.motion(450.0, 350.0);
+    assert_eq!(
+        left_button(&mut koema_comp, &mut x11),
+        (false, 0),
+        "over it and out"
+    );
+    koema_comp.release(BTN_LEFT);
+    assert_eq!(left_button(&mut koema_comp, &mut x11), (false, 0), "let go");
+}
+
+/// The session locked with a button pressed on an X11 window, and nothing dragged.
+#[test]
+fn an_x11_app_hears_the_release_of_a_press_that_the_lock_ended() {
+    let (mut koema_comp, _behind, mut x11) = held_on_an_x11_window();
+    let _screen = koema_comp.lock_session();
+    assert_eq!(left_button(&mut koema_comp, &mut x11), (false, 1), "locked");
+    koema_comp.release(BTN_LEFT);
+    assert_eq!(left_button(&mut koema_comp, &mut x11), (false, 1), "let go");
+}
+
+/// Another window minimised with the pointer still on the X11 one: the button is down until the user
+/// lets go of it.
+#[test]
+fn an_x11_app_with_the_pointer_still_on_it_has_the_button_until_it_is_let_go() {
+    let (mut koema_comp, _behind, mut x11) = held_on_an_x11_window();
+    let other = koema_comp.open_app(100, 100);
+    koema_comp.place(&other, 600, 450);
+    let other = koema_comp.window(&other);
+    koema_comp.state.minimize_window(&other);
+    koema_comp.motion(55.0, 100.0);
+    assert_eq!(left_button(&mut koema_comp, &mut x11), (true, 0));
+    koema_comp.release(BTN_LEFT);
+    assert_eq!(left_button(&mut koema_comp, &mut x11), (false, 1));
+}
+
+/// Esc ends no hold of an X11 app, which hears the key itself: the release over a Wayland window is
+/// the app's.
+#[test]
+fn an_x11_app_hears_the_release_after_esc() {
+    let (mut koema_comp, _behind, mut x11) = held_on_an_x11_window();
+    koema_comp.motion(450.0, 350.0);
+    koema_comp.chord(&[Keycode::new(1 + 8)]);
+    koema_comp.wait_for_event(
+        &mut x11,
+        "the app to get Esc",
+        |e| matches!(e, Event::KeyPress(key) if key.detail == 1 + 8),
+    );
+    assert_eq!(left_button(&mut koema_comp, &mut x11), (true, 0), "still held");
+    koema_comp.release(BTN_LEFT);
+    assert_eq!(left_button(&mut koema_comp, &mut x11), (false, 1));
+}
+
+/// The window of an X11 app minimised with a key held: the app is told it lost the keyboard, as with
+/// any other change of window, and X11 sends the release to no window without it. The key repeats no
+/// more there, XWayland does not think it held, and the Wayland window that gets the keyboard is told
+/// it is down before it hears the release.
+#[test]
+fn a_key_held_in_an_x11_window_that_is_minimised_ends_there() {
+    let mut koema_comp = XHeadless::new();
+    let mut wayland = koema_comp.open_app(300, 200);
+    let mut x11 = koema_comp.open_x11_app("X11", false);
+    let events = EventMask::KEY_PRESS | EventMask::KEY_RELEASE | EventMask::FOCUS_CHANGE;
+    let events = ChangeWindowAttributesAux::new().event_mask(events);
+    x11.conn.change_window_attributes(x11.window, &events).unwrap();
+    // read before the key: the next answer comes after it
+    let window = x11.window;
+    let conn = x11.conn.clone();
+    koema_comp.run(move || conn.get_geometry(window).unwrap().reply().unwrap());
+    let key = Keycode::new(KEY_A + 8);
+    koema_comp.state.key(key, KeyState::Pressed, time());
+    koema_comp.pump_until("the key to repeat", |_| {
+        let press = |e: &&Event| matches!(e, Event::KeyPress(_));
+        x11.poll().iter().filter(press).count() > 2
+    });
+
+    // it may have lost and got the keyboard as it opened
+    x11.events.clear();
+    let window = koema_comp.x11_window(&x11).unwrap();
+    koema_comp.state.minimize_window(&window);
+    let lost = |e: &Event| matches!(e, Event::FocusOut(_));
+    koema_comp.wait_for_event(&mut x11, "the app to lose the keyboard", lost);
+    let conn = x11.conn.clone();
+    koema_comp.pump_until("XWayland to let go of the key", |k| {
+        let conn = conn.clone();
+        let keys = k.run(move || conn.query_keymap().unwrap().reply().unwrap().keys);
+        keys.iter().all(|held| *held == 0)
+    });
+    // many times the pause between two repeats
+    let since = std::time::Instant::now();
+    while since.elapsed().as_millis() < 300 {
+        koema_comp.pump();
+    }
+    let at = x11.poll().iter().position(lost).unwrap();
+    let press = |e: &Event| matches!(e, Event::KeyPress(_));
+    assert!(!x11.events[at..].iter().any(press), "it repeats no more");
+
+    koema_comp.headless.sync(&mut [&mut wayland]);
+    let events = &wayland.client.events;
+    assert_eq!(events.keyboard_focus.as_ref(), Some(&wayland.surface));
+    assert_eq!(events.keys_at_enter, [KEY_A], "told it is down");
+    assert_eq!(events.key_log, []);
+    koema_comp.state.key(key, KeyState::Released, time());
+    koema_comp.headless.sync(&mut [&mut wayland]);
+    assert_eq!(wayland.client.events.key_log, [(KEY_A, false)]);
 }

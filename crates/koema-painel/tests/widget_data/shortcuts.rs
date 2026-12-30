@@ -564,7 +564,7 @@ fn the_users_shortcuts_can_go_back_to_none() {
         Control::ResetShortcuts { changed: false, .. }
     ));
     assert!(!all.resettable(), "its own button, lit by what changed");
-    let empty = page("shortcuts-reset-none", "", Some(Modifier::Super), &none());
+    let empty = page("shortcuts-custom-none", "", Some(Modifier::Super), &none());
     let custom = (empty.settings.iter())
         .find(|setting| setting.path == ["shortcuts", "custom"])
         .unwrap();

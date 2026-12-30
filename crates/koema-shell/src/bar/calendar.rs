@@ -609,12 +609,6 @@ impl Painel {
         } else {
             self.import_card.remove_css_class("error");
         }
-        let priority = if error {
-            gtk::AccessibleAnnouncementPriority::High
-        } else {
-            gtk::AccessibleAnnouncementPriority::Medium
-        };
-        self.import_line.announce(text, priority);
         koema_shell::accessibility::say(text);
         self.fit();
     }

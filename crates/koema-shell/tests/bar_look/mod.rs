@@ -996,11 +996,26 @@ fn the_bar_at_the_large_text(live: bool) {
             .into_iter()
             .find(|button| button.name.contains(':'))
             .unwrap_or_else(|| panic!("the clock: {}", screen.dump()));
-        let (_, _, _, clock_height) = seen.place(clock).unwrap();
+        let (x, _, width, clock_height) = seen.place(clock).unwrap();
         assert!(
             clock_height <= height - 8,
             "{name}: the clock's target fits the bar: {clock_height}"
         );
+        if name != "small" {
+            // and the date does not touch the time (the small bar has them side by side)
+            // the labels that are inside the clock, from the left edge to the right one
+            let lines: Vec<_> = (screen.all("label").into_iter())
+                .filter_map(|line| seen.place(line))
+                .filter(|line| line.0 >= x && line.0 + line.2 <= x + width)
+                .collect();
+            let [time, date] = lines[..] else {
+                panic!("{name}: the clock's two lines: {}", screen.dump())
+            };
+            assert!(
+                date.1 > time.1 + time.3,
+                "{name}: the lines touch: {time:?} {date:?}"
+            );
+        }
     }
 }
 

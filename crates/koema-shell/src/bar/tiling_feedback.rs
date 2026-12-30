@@ -74,6 +74,7 @@ pub fn follow(koema_comp: &Rc<KoemaComp>) {
         });
         if on_it {
             let custom = read_tiling_layouts(&koema_config::dir()).0;
+            koema_shell::accessibility::say(&said.text);
             card.show(monitor, None, &said.text, |icon| {
                 if let Some(icon) = icon.downcast_ref::<Thumb>() {
                     layout_picker::show_icon(icon, said.layout.as_deref(), &custom);

@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use super::*;
 use crate::common::x11::*;
 use smithay::{
-    backend::renderer::utils::with_renderer_surface_state, input::pointer::CursorIcon, utils::Point,
+    backend::renderer::{gles::GlesRenderer, utils::with_renderer_surface_state},
+    input::pointer::CursorIcon,
+    utils::Point,
     wayland::seat::WaylandFocus as _,
 };
 use wayland_client::{Proxy, event_created_child};
@@ -18,7 +20,7 @@ use wayland_protocols::ext::{
     },
     image_capture_source::v1::client::ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
 };
-use wayland_protocols::xdg::shell::client::{xdg_positioner, xdg_surface, xdg_wm_base};
+use wayland_protocols::xdg::shell::client::{xdg_positioner, xdg_wm_base};
 use x11rb::{
     connection::Connection as _,
     protocol::xproto::{AtomEnum, ConnectionExt as _, CreateWindowAux, PropMode, WindowClass},
@@ -530,44 +532,64 @@ fn locked_nothing_of_the_window_is_given_and_the_frame_waits_for_the_unlock() {
     assert_eq!(copied(&fd, size.0 as i32, 200, 200), ORANGE_RGB);
 }
 
-/// The times the compositor put on the frames of a session while an app kept painting, for `millis`:
-/// its own, not those of when this test saw them, which a loaded machine delays.
-fn given_while_painting(
+/// How long after its last frame a window that does not change is given another.
+const AT_REST: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Ten frames of a session while an app keeps painting, the redraw checks one after the other as
+/// Koema Comp's loop makes them: none sooner than a pace of `fps` after the one before, and none
+/// still waiting at a check that began that long after it. Only what is sure however long this
+/// machine takes over each step is asserted; one so slow that the pace never had to hold a frame back
+/// is told in the output (`--show-output`), as that run says nothing of the pace.
+fn given_at(
     koema_comp: &mut Headless,
     c: &mut TestClient,
     session: &(Session, ExtImageCopyCaptureSessionV1),
     app: &mut App,
-    millis: u64,
-) -> Vec<std::time::Duration> {
+    fps: u32,
+) {
+    let pace = std::time::Duration::from_secs(1) / fps;
     let size = *session.0.lock().unwrap().sizes.last().unwrap();
     let (_fd, buffer) = buffer_for(c, size.0, size.1);
-    let started = std::time::Instant::now();
-    let mut given = Vec::new();
-    let mut flip = false;
-    while started.elapsed().as_millis() < u128::from(millis) {
-        flip = !flip;
-        let colour = if flip { [0, 128, 255, 255] } else { GREEN };
+    let mut renderer = software_renderer();
+    // the last frame's: the time the compositor put on it, and when this test had seen it
+    let mut last: Option<(std::time::Duration, std::time::Instant)> = None;
+    // the checks that found a frame held back, and the gaps shorter than a pace of 30 lets through
+    let (mut held, mut short) = (0, 0);
+    for at in 0..10 {
+        let colour = if at % 2 == 0 { [0, 128, 255, 255] } else { GREEN };
         repaint(koema_comp, app, colour, (400, 300));
         let (told, frame) = ask(koema_comp, c, &session.1, &buffer, (size.0 as i32, size.1 as i32));
-        render(
-            koema_comp,
-            &mut BackgroundEffects::default(),
-            &mut software_renderer(),
-        );
-        koema_comp.roundtrip(c);
-        let told = told.lock().unwrap();
-        if told.ready {
-            given.push(told.time.expect("a ready frame has its time"));
+        loop {
+            let begun = std::time::Instant::now();
+            render(koema_comp, &mut BackgroundEffects::default(), &mut renderer);
+            koema_comp.roundtrip(c);
+            if told.lock().unwrap().ready {
+                break;
+            }
+            let (_, seen) = last.expect("the first frame is given at once");
+            assert!(
+                begun - seen < pace,
+                "frame {at} not given {:?} after the last, at {fps} a second",
+                begun - seen
+            );
+            held += 1;
         }
-        drop(told);
+        let time = told.lock().unwrap().time.expect("a ready frame has its time");
+        if let Some((before, _)) = last {
+            // a little less: the time is put on the frame just after the one the pace runs from
+            let gap = time - before;
+            assert!(gap >= pace.mul_f32(0.85), "frame {at} {gap:?} after the last, at {fps} a second");
+            short += u32::from(gap.as_millis() < 28);
+        }
+        last = Some((time, std::time::Instant::now()));
         frame.destroy();
         koema_comp.roundtrip(c);
     }
-    given
-}
-
-fn gaps(given: &[std::time::Duration]) -> Vec<std::time::Duration> {
-    given.windows(2).map(|pair| pair[1] - pair[0]).collect()
+    if held == 0 || (fps > 30 && short == 0) {
+        println!(
+            "PACE NOT JUDGED: {fps} a second, {held} checks held a frame back, {short} gaps under 28 ms"
+        );
+    }
 }
 
 #[test]
@@ -575,15 +597,9 @@ fn a_session_is_given_at_most_thirty_frames_a_second_or_sixty_if_the_chooser_sai
     let mut koema_comp = Headless::new();
     let mut app = painted(&mut koema_comp, "Laranja", [0, 128, 255, 255], (100, 100));
     let (mut c, list, _object) = listening(&mut koema_comp);
-    // nobody said: 30, and each one a thirtieth of a second after the one before
+    // nobody said: 30
     let slow = share(&mut koema_comp, &mut c, &list, "Laranja");
-    let given = given_while_painting(&mut koema_comp, &mut c, &slow, &mut app, 600);
-    assert!(given.len() >= 3, "{} frames", given.len());
-    assert!(
-        gaps(&given).iter().all(|gap| gap.as_millis() >= 28),
-        "{:?}",
-        gaps(&given)
-    );
+    given_at(&mut koema_comp, &mut c, &slow, &mut app, 30);
 
     // the Painel's chooser says 60: the next session has it, and only that one
     let reply = koema_comp::query::answer_from(
@@ -594,16 +610,8 @@ fn a_session_is_given_at_most_thirty_frames_a_second_or_sixty_if_the_chooser_sai
     assert!(String::from_utf8(reply).unwrap().contains("ok"));
     let fast = share(&mut koema_comp, &mut c, &list, "Laranja");
     let later = share(&mut koema_comp, &mut c, &list, "Laranja");
-    let given = given_while_painting(&mut koema_comp, &mut c, &fast, &mut app, 600);
-    let gaps_fast = gaps(&given);
-    assert!(gaps_fast.iter().all(|gap| gap.as_millis() >= 14), "{gaps_fast:?}");
-    // sooner than a thirtieth of a second, when this computer draws that fast
-    assert!(
-        gaps_fast.iter().any(|gap| gap.as_millis() < 28) || gaps_fast.iter().all(|gap| gap.as_millis() > 25),
-        "{gaps_fast:?}"
-    );
-    let given = given_while_painting(&mut koema_comp, &mut c, &later, &mut app, 400);
-    assert!(gaps(&given).iter().all(|gap| gap.as_millis() >= 28), "back to 30");
+    given_at(&mut koema_comp, &mut c, &fast, &mut app, 60);
+    given_at(&mut koema_comp, &mut c, &later, &mut app, 30);
 }
 
 #[test]
@@ -624,8 +632,7 @@ fn only_the_painel_may_say_the_pace_and_only_thirty_or_sixty() {
     );
     assert!(String::from_utf8(odd).unwrap().contains("error"));
     let session = share(&mut koema_comp, &mut c, &list, "Laranja");
-    let given = given_while_painting(&mut koema_comp, &mut c, &session, &mut app, 500);
-    assert!(gaps(&given).iter().all(|gap| gap.as_millis() >= 28), "still 30");
+    given_at(&mut koema_comp, &mut c, &session, &mut app, 30);
 }
 
 /// An X11 window, through XWayland.
@@ -808,14 +815,32 @@ impl Pair {
         (size, with, without)
     }
 
-    /// The first frame of the sessions the pair was made with.
-    fn first_frames(&mut self) -> ((u32, u32), OwnedFd) {
-        let (size, with, told) = one_frame(&mut self.koema_comp, &mut self.c, &self.with);
-        assert!(told.lock().unwrap().ready, "{:?}", told.lock().unwrap());
-        let (_, _, told) = one_frame(&mut self.koema_comp, &mut self.c, &self.without);
-        assert!(told.lock().unwrap().ready, "{:?}", told.lock().unwrap());
-        (size, with)
+    /// A redraw check, a pace after the last one.
+    fn check(&mut self, renderer: &mut GlesRenderer) {
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        render(&mut self.koema_comp, &mut BackgroundEffects::default(), renderer);
+        self.koema_comp.roundtrip(&mut self.c);
     }
+
+    /// The first frame of the session with the pointer that the pair was made with: the size, and
+    /// when it was given.
+    fn first_frame(&mut self, renderer: &mut GlesRenderer) -> ((u32, u32), std::time::Duration) {
+        let size = *self.with.0.lock().unwrap().sizes.last().unwrap();
+        let (_fd, buffer) = buffer_for(&self.c, size.0, size.1);
+        let shape = (size.0 as i32, size.1 as i32);
+        let (told, frame) = ask(&mut self.koema_comp, &mut self.c, &self.with.1, &buffer, shape);
+        self.check(renderer);
+        frame.destroy();
+        self.koema_comp.roundtrip(&mut self.c);
+        (size, time_of(&told))
+    }
+}
+
+/// When the compositor gave `told`, which is ready, by its own clock.
+fn time_of(told: &Frame) -> std::time::Duration {
+    let told = told.lock().unwrap();
+    assert!(told.ready, "{told:?}");
+    told.time.expect("a ready frame has its time")
 }
 
 /// Whether the two frames are the same pixel for pixel.
@@ -970,56 +995,101 @@ fn the_pointer_over_the_moldura_is_in_the_frame_and_a_bar_in_front_covers_it() {
 
 #[test]
 fn the_pointer_moving_over_the_window_brings_a_frame_at_the_pace_and_leaving_it_brings_the_last() {
+    let started = std::time::Instant::now();
+    let mut laps = 1;
+    while !the_pointer_moves_and_leaves() {
+        assert!(
+            started.elapsed().as_secs() < 120,
+            "nothing was judged in two minutes ({laps} laps): this machine was too busy. Run it alone; \
+             if it says so on an idle machine, the redraw checks have become slow"
+        );
+        laps += 1;
+    }
+    println!("THE POINTER JUDGED in lap {laps}");
+}
+
+/// Whether `told` was given because the window was at rest for [`AT_REST`] since the frame of
+/// `last`, by the compositor's clock, and so says nothing of the pointer. A little less counts: the
+/// time is put on a frame just after the one the second runs from.
+fn given_for_rest(told: &Frame, last: std::time::Duration) -> bool {
+    told.lock().unwrap().ready && time_of(told) - last >= AT_REST.mul_f32(0.9)
+}
+
+/// One lap of the test above; `false` if this machine took so long that a frame came only because
+/// the window was at rest.
+fn the_pointer_moves_and_leaves() -> bool {
     let mut p = pair(1.0);
     p.point((100.0, 100.0));
-    let (size, first) = p.first_frames();
+    let size = *p.with.0.lock().unwrap().sizes.last().unwrap();
     let shape = (size.0 as i32, size.1 as i32);
-    let (fd, buffer) = buffer_for(&p.c, size.0, size.1);
+    let mut renderer = software_renderer();
+    // its first check, the slow one, is before any frame is asked for
+    p.check(&mut renderer);
+    let (first, buffer) = buffer_for(&p.c, size.0, size.1);
     let (_other, buffer_other) = buffer_for(&p.c, size.0, size.1);
+    let (told, f_with) = ask(&mut p.koema_comp, &mut p.c, &p.with.1, &buffer, shape);
+    let (told_without, f_without) = ask(&mut p.koema_comp, &mut p.c, &p.without.1, &buffer_other, shape);
+    p.check(&mut renderer);
+    let (last, last_without) = (time_of(&told), time_of(&told_without));
+    f_with.destroy();
+    f_without.destroy();
+    p.koema_comp.roundtrip(&mut p.c);
+    let (over, buffer) = buffer_for(&p.c, size.0, size.1);
     let (still, f_with) = ask(&mut p.koema_comp, &mut p.c, &p.with.1, &buffer, shape);
     let (still_without, f_without) = ask(&mut p.koema_comp, &mut p.c, &p.without.1, &buffer_other, shape);
-    draw(&mut p.koema_comp);
-    p.koema_comp.roundtrip(&mut p.c);
+    p.check(&mut renderer);
+    if given_for_rest(&still, last) || given_for_rest(&still_without, last_without) {
+        return false;
+    }
     assert!(
         !still.lock().unwrap().ready,
         "the pointer did not move: nothing to give"
     );
     // it moves over the window
     p.point((220.0, 160.0));
-    draw(&mut p.koema_comp);
-    p.koema_comp.roundtrip(&mut p.c);
+    p.check(&mut renderer);
+    if given_for_rest(&still, last) || given_for_rest(&still_without, last_without) {
+        return false;
+    }
     assert!(still.lock().unwrap().ready, "a new frame for the pointer moving");
     assert!(
         !still_without.lock().unwrap().ready,
         "and none for the session that does not paint it"
     );
-    assert!(!same(size, &fd, &first), "it is somewhere else");
+    let last = time_of(&still);
     f_with.destroy();
     f_without.destroy();
     p.koema_comp.roundtrip(&mut p.c);
     // it leaves the window: the next frame has no pointer
-    let (fd, buffer) = buffer_for(&p.c, size.0, size.1);
+    let (off, buffer) = buffer_for(&p.c, size.0, size.1);
     let (gone, f_gone) = ask(&mut p.koema_comp, &mut p.c, &p.with.1, &buffer, shape);
     p.point((-200.0, 150.0));
-    draw(&mut p.koema_comp);
-    p.koema_comp.roundtrip(&mut p.c);
+    p.check(&mut renderer);
+    if given_for_rest(&gone, last) {
+        return false;
+    }
     assert!(
         gone.lock().unwrap().ready,
         "the pointer that left is gone from the next frame"
     );
-    assert_eq!(not_orange(&fd, size, (220, 160), 60), None, "no pointer in it");
+    let last = time_of(&gone);
     f_gone.destroy();
     p.koema_comp.roundtrip(&mut p.c);
     // and once gone, moving outside gives nothing more
     let (_, buffer) = buffer_for(&p.c, size.0, size.1);
     let (more, _f) = ask(&mut p.koema_comp, &mut p.c, &p.with.1, &buffer, shape);
     p.point((-250.0, 160.0));
-    draw(&mut p.koema_comp);
-    p.koema_comp.roundtrip(&mut p.c);
+    p.check(&mut renderer);
+    if given_for_rest(&more, last) {
+        return false;
+    }
     assert!(
         !more.lock().unwrap().ready,
         "a pointer moving off the window is not told"
     );
+    assert!(!same(size, &over, &first), "it is somewhere else");
+    assert_eq!(not_orange(&off, size, (220, 160), 60), None, "no pointer in it");
+    true
 }
 
 #[test]
@@ -1107,27 +1177,53 @@ fn the_corners_of_a_shared_window_are_square_and_not_black_at_a_fractional_scale
 
 #[test]
 fn a_window_at_rest_is_given_a_frame_now_and_then_for_a_program_that_came_late() {
+    let started = std::time::Instant::now();
+    let mut laps = 1;
+    while !the_window_stays_at_rest() {
+        assert!(
+            started.elapsed().as_secs() < 120,
+            "nothing was judged in two minutes ({laps} laps): this machine was too busy. Run it alone; \
+             if it says so on an idle machine, the redraw checks have become slow"
+        );
+        laps += 1;
+    }
+    println!("AT REST JUDGED in lap {laps}");
+}
+
+/// One lap of the test above; `false` if this machine took so long that the frame was due at the first
+/// check, which does not say that one before its time gives nothing.
+fn the_window_stays_at_rest() -> bool {
     let mut p = pair(1.0);
-    let (size, _) = p.first_frames();
+    let mut renderer = software_renderer();
+    // its first check, the slow one, is before any frame is asked for
+    p.check(&mut renderer);
+    let (size, last) = p.first_frame(&mut renderer);
+    let seen = std::time::Instant::now();
     let (_fd, buffer) = buffer_for(&p.c, size.0, size.1);
-    let (told, _frame) = ask(
-        &mut p.koema_comp,
-        &mut p.c,
-        &p.with.1,
-        &buffer,
-        (size.0 as i32, size.1 as i32),
-    );
-    draw(&mut p.koema_comp);
-    p.koema_comp.roundtrip(&mut p.c);
-    assert!(!told.lock().unwrap().ready, "nothing changed and it is early");
-    // a timer queues the check at which it is due, with nothing else happening
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    draw(&mut p.koema_comp);
-    p.koema_comp.roundtrip(&mut p.c);
+    let shape = (size.0 as i32, size.1 as i32);
+    let (told, _frame) = ask(&mut p.koema_comp, &mut p.c, &p.with.1, &buffer, shape);
+    // nothing changes: each redraw check gives nothing until the time comes, and then it gives,
+    // whatever the time this machine takes from one to the next
+    let mut gave_nothing = false;
+    loop {
+        let begun = std::time::Instant::now();
+        p.check(&mut renderer);
+        if told.lock().unwrap().ready {
+            break;
+        }
+        gave_nothing = true;
+        assert!(
+            begun - seen < AT_REST,
+            "a window at rest is still given a frame a second later"
+        );
+    }
+    // a little less: the time is put on a frame just after the one the second runs from
+    let gap = time_of(&told) - last;
     assert!(
-        told.lock().unwrap().ready,
-        "a window at rest is still given a frame a second later"
+        gap >= AT_REST.mul_f32(0.9),
+        "nothing changed and it is early: {gap:?} after the last"
     );
+    gave_nothing
 }
 
 /// A menu, or a popup of another type, of 60x30 painted `colour` (0xRRGGBB), made by the program
@@ -1272,9 +1368,106 @@ fn a_shared_x11_window_has_its_programs_menus_and_nothing_of_another_program() {
     assert_eq!(copied(&fd, size.w, 30, 70), red);
 }
 
+/// A dialog is a window of its own, shared by itself: over its parent, it is not in the picture of
+/// the parent, in Wayland and in X11.
+#[test]
+fn a_dialog_over_a_shared_window_is_not_in_its_picture() {
+    let mut koema_comp = XHeadless::new();
+    let mut parent = painted(&mut koema_comp, "Dona", GREEN, (100, 100));
+    let c = &parent.client;
+    let compositor: wayland_client::protocol::wl_compositor::WlCompositor = c.bind(6);
+    let wm_base: xdg_wm_base::XdgWmBase = c.bind(6);
+    let surface = compositor.create_surface(&c.qh, ());
+    let xdg_surface = wm_base.get_xdg_surface(&surface, &c.qh, ());
+    let dialog = xdg_surface.get_toplevel(&c.qh, ());
+    dialog.set_title("Filha".into());
+    dialog.set_parent(Some(&parent.toplevel));
+    surface.commit();
+    koema_comp.roundtrip(&mut parent.client);
+    xdg_surface.ack_configure(*parent.client.events.xdg_configures.last().unwrap());
+    let blue = |_, _| [255, 0, 0, 255];
+    let buffer = parent.client.painted_buffer(&parent.shm, 200, 100, Some(blue));
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    koema_comp.roundtrip(&mut parent.client);
+
+    let app = koema_comp.open_x11_app("Dona X11", false);
+    let (conn, root) = (app.conn.clone(), app.conn.setup().roots[0].root);
+    let child = conn.generate_id().unwrap();
+    let aux = CreateWindowAux::new().background_pixel(0x0000ff);
+    let class = WindowClass::INPUT_OUTPUT;
+    conn.create_window(0, child, root, 0, 0, 100, 60, 0, class, 0, &aux)
+        .unwrap();
+    let (of, window) = (AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW);
+    conn.change_property32(PropMode::REPLACE, child, of, window, &[app.window])
+        .unwrap();
+    let (property, kind) = (AtomEnum::WM_NAME, AtomEnum::STRING);
+    conn.change_property8(PropMode::REPLACE, child, property, kind, b"Filha X11")
+        .unwrap();
+    conn.map_window(child).unwrap();
+    conn.flush().unwrap();
+    let is_child = |w: &koema_comp::window::WindowElement| w.x11_surface().is_some_and(|s| s.window_id() == child);
+    koema_comp.pump_until("the X11 dialog to be drawn", |k| {
+        k.state.space.elements().any(|w| {
+            is_child(w)
+                && w.wl_surface().is_some_and(|s| {
+                    with_renderer_surface_state(&s, |state| state.buffer().is_some()).unwrap_or(false)
+                })
+        })
+    });
+
+    let (mut c, list, _object) = listening(&mut koema_comp);
+    let titled = |k: &XHeadless, title: &str| {
+        let mut windows = k.state.space.elements();
+        windows.find(|w| w.title() == title).unwrap().clone()
+    };
+    for (mother, daughter, colour) in [
+        ("Dona", "Filha", (0, 200, 0)),
+        ("Dona X11", "Filha X11", (255, 0, 0)),
+    ] {
+        let (below, above) = (titled(&koema_comp, mother), titled(&koema_comp, daughter));
+        koema_comp.state.relocate_window(&below, (100, 100).into());
+        koema_comp.state.relocate_window(&above, (120, 150).into());
+        let session = share(&mut koema_comp, &mut c, &list, mother);
+        let (size, fd, told) = one_frame(&mut koema_comp, &mut c, &session);
+        assert!(told.lock().unwrap().ready, "{:?}", told.lock().unwrap());
+        assert_eq!(copied(&fd, size.0 as i32, 50, 80), colour, "{daughter} over {mother}");
+        // in the list, to be shared by itself, and it is what lies there
+        let session = share(&mut koema_comp, &mut c, &list, daughter);
+        let (size, fd, _) = one_frame(&mut koema_comp, &mut c, &session);
+        assert_eq!(copied(&fd, size.0 as i32, 50, size.1 as i32 - 10), (0, 0, 255), "{daughter}");
+    }
+}
+
+/// The bits of a window's id that tell its program are the X server's to say: one that takes more
+/// programs gives each fewer ids, and with the usual bits two of them would pass for one.
+#[cfg(debug_assertions)]
+#[test]
+fn the_menu_of_another_program_is_told_by_the_servers_own_mask() {
+    let mut koema_comp = XHeadless::with_args(&["-maxclients", "2048"]);
+    let app = koema_comp.open_x11_app("Compartilhada", false);
+    let window = koema_comp.x11_window(&app).unwrap();
+    koema_comp.state.relocate_window(&window, (0, 0).into());
+    let other = koema_comp.open_x11_app("Outra", false);
+    let usual = |id: u32| id & !0x1f_ffff;
+    assert_eq!(usual(app.window), usual(other.window), "the mask is not another one");
+    let (mut c, list, _object) = listening(&mut koema_comp);
+    let session = share(&mut koema_comp, &mut c, &list, "Compartilhada");
+
+    let of = Some(app.window);
+    x11_popup(&mut koema_comp, &app, 0x00c800, (20, 60), of, None);
+    x11_popup(&mut koema_comp, &other, 0x0000ff, (100, 60), of, None);
+
+    let (size, fd, told) = one_frame(&mut koema_comp, &mut c, &session);
+    assert!(told.lock().unwrap().ready, "{:?}", told.lock().unwrap());
+    let pixel = |x, y| copied(&fd, size.0 as i32, x, y);
+    assert_eq!(pixel(30, 70), (0, 200, 0), "its own menu");
+    assert_eq!(pixel(110, 70), (255, 0, 0), "the other program's");
+}
+
 /// Which of a program's windows a popup is of: the one its chain of `WM_TRANSIENT_FOR` ends at,
 /// submenus included, and the one with the keyboard when it ends at none. A bubble of
-/// notification is in no picture.
+/// notification and what is being dragged are in no picture.
 #[test]
 fn a_popup_is_in_the_picture_of_the_window_it_is_of_and_of_no_other() {
     let mut koema_comp = XHeadless::new();
@@ -1321,11 +1514,12 @@ fn a_popup_is_in_the_picture_of_the_window_it_is_of_and_of_no_other() {
     x11_popup(k, &app, blue, (90, 140), None, None);
     x11_popup(k, &app, blue, (180, 40), Some(app.window), Some("NOTIFICATION"));
     x11_popup(k, &app, green, (180, 90), Some(app.window), Some("TOOLTIP"));
+    x11_popup(k, &app, blue, (180, 140), Some(app.window), Some("DND"));
 
     let mut seen = |session: &(Session, ExtImageCopyCaptureSessionV1)| {
         let (size, fd, told) = one_frame(&mut koema_comp, &mut c, session);
         assert!(told.lock().unwrap().ready, "{:?}", told.lock().unwrap());
-        // menu, submenu | the second's menu and submenu | of no window, twice | bubble, tooltip
+        // menu, submenu | the second's menu and submenu | of no window, twice | bubble, tooltip, dragged
         [
             (30, 50),
             (100, 50),
@@ -1335,6 +1529,7 @@ fn a_popup_is_in_the_picture_of_the_window_it_is_of_and_of_no_other() {
             (100, 150),
             (190, 50),
             (190, 100),
+            (190, 150),
         ]
         .map(|(x, y)| match copied(&fd, size.0 as i32, x, y) {
             (255, 0, 0) => '-',
@@ -1346,51 +1541,8 @@ fn a_popup_is_in_the_picture_of_the_window_it_is_of_and_of_no_other() {
         .collect::<String>()
     };
     let both = (seen(&of_first), seen(&of_second));
-    assert_eq!(both, ("vv-----v".to_owned(), "--aaaa--".to_owned()));
+    assert_eq!(both, ("vv-----v-".to_owned(), "--aaaa---".to_owned()));
 }
-
-/// A red menu of `app`, `size` big, opened below and to the right of the point `at` of `parent`
-/// (the window, or another menu), and let to be moved by `may`: the menu, and where it was put,
-/// as the app is told: (x, y, width, height) from its parent.
-fn menu(
-    koema_comp: &mut Headless,
-    app: &mut App,
-    parent: &xdg_surface::XdgSurface,
-    at: (i32, i32),
-    size: (i32, i32),
-    may: xdg_positioner::ConstraintAdjustment,
-) -> (Menu, (i32, i32, i32, i32)) {
-    use xdg_positioner::{Anchor, Gravity};
-    let c = &mut app.client;
-    let compositor: wayland_client::protocol::wl_compositor::WlCompositor = c.bind(6);
-    let wm_base: xdg_wm_base::XdgWmBase = c.bind(6);
-    let positioner = wm_base.create_positioner(&c.qh, ());
-    positioner.set_size(size.0, size.1);
-    positioner.set_anchor_rect(at.0, at.1, 1, 1);
-    positioner.set_anchor(Anchor::TopLeft);
-    positioner.set_gravity(Gravity::BottomRight);
-    positioner.set_constraint_adjustment(may);
-    let surface = compositor.create_surface(&c.qh, ());
-    let xdg_surface = wm_base.get_xdg_surface(&surface, &c.qh, ());
-    let popup = xdg_surface.get_popup(Some(parent), &positioner, &c.qh, ());
-    surface.commit();
-    koema_comp.roundtrip(c);
-    let put = c.events.popup_geometry.take().expect("the menu is put somewhere");
-    xdg_surface.ack_configure(*c.events.xdg_configures.last().unwrap());
-    let red = |_, _| [0, 0, 255, 255];
-    surface.attach(Some(&c.painted_buffer(&app.shm, put.2, put.3, Some(red))), 0, 0);
-    surface.commit();
-    koema_comp.roundtrip(c);
-    let menu = Menu {
-        surface,
-        xdg_surface,
-        popup,
-    };
-    (menu, put)
-}
-
-const SLIDE: xdg_positioner::ConstraintAdjustment =
-    xdg_positioner::ConstraintAdjustment::SlideX.union(xdg_positioner::ConstraintAdjustment::SlideY);
 
 /// A menu that would leave the window by its corner is put inside it while the window is shared,
 /// and is whole in what is sent; before, after, and with only another window or the whole monitor
@@ -1595,4 +1747,193 @@ fn a_menu_too_big_for_the_shared_window_shrinks_or_leaves_it() {
     koema_comp.place(&orange, monitor.size.w - 200, 100);
     let (_, put) = menu(&mut koema_comp, &mut orange, &parent, (150, 50), (100, 80), SLIDE);
     assert_eq!(put, (100, 50, 100, 80));
+}
+
+/// A shared window that goes behind the bar: its menu is put above the bar, whole for the user and
+/// whole in the picture, and so is a menu of it.
+#[test]
+fn a_menu_of_a_shared_window_behind_the_bar_is_above_it_and_whole_in_the_picture() {
+    let mut koema_comp = Headless::new();
+    let mut shell = koema_comp.connect();
+    let _bar = open_bar(&mut koema_comp, &mut shell);
+    let top = 440;
+    let mut orange = painted(&mut koema_comp, "Laranja", [0, 128, 255, 255], (100, top));
+    let content = top + koema_comp.window(&orange).title_bar_height();
+    let (mut c, list, _object) = listening(&mut koema_comp);
+    let shared = share(&mut koema_comp, &mut c, &list, "Laranja");
+    let parent = orange.xdg_surface.clone();
+    let bar_top = OUTPUT_SIZE.1 - BAR_HEIGHT as i32;
+
+    let (first, put) = menu(
+        &mut koema_comp,
+        &mut orange,
+        &parent,
+        (100, 150),
+        (160, 120),
+        SLIDE,
+    );
+    assert_eq!(
+        put,
+        (100, bar_top - 120 - content, 160, 120),
+        "its bottom is the bar's top"
+    );
+    let green = (orange.client).painted_buffer(&orange.shm, 160, 120, Some(|_, _| GREEN));
+    first.surface.attach(Some(&green), 0, 0);
+    first.surface.damage_buffer(0, 0, 160, 120);
+    first.surface.commit();
+    koema_comp.roundtrip(&mut orange.client);
+    let (size, fd, _frame) = one_frame(&mut koema_comp, &mut c, &shared);
+    let screen = draw(&mut koema_comp);
+    let green = (GREEN[2], GREEN[1], GREEN[0]);
+    let is_green = |(r, g, b): (u8, u8, u8)| r < 20 && g > 180 && b < 20;
+    assert!(is_green(green));
+    for (x, y) in [(105, 5), (255, 5), (105, 114), (255, 114)] {
+        let y = put.1 + y;
+        let on_screen = drawn(&screen, 100 + x, content + y);
+        assert!(is_green(on_screen), "the user, at ({x}, {y}): {on_screen:?}");
+        let given = copied(&fd, size.0 as i32, x, content - top + y);
+        assert!(is_green(given), "the picture, at ({x}, {y}): {given:?}");
+    }
+
+    let (_sub, put) = menu(
+        &mut koema_comp,
+        &mut orange,
+        &first.xdg_surface,
+        (100, 100),
+        (120, 60),
+        SLIDE,
+    );
+    assert_eq!((put.1, put.3), (60, 60), "its menu ends at the bar too");
+}
+
+/// Where the part of the shared window above the bar would leave a menu smaller than the whole of the
+/// window does, it has the whole; one the window alone makes smaller goes above the bar.
+#[test]
+fn a_menu_of_a_shared_window_is_not_made_smaller_by_the_bar() {
+    use xdg_positioner::ConstraintAdjustment as May;
+    let mut koema_comp = Headless::new();
+    let mut shell = koema_comp.connect();
+    let _bar = open_bar(&mut koema_comp, &mut shell);
+    let mut orange = painted(&mut koema_comp, "Laranja", [0, 128, 255, 255], (100, 560));
+    let bar = koema_comp.window(&orange).title_bar_height();
+    let (mut c, list, _object) = listening(&mut koema_comp);
+    let _shared = share(&mut koema_comp, &mut c, &list, "Laranja");
+    let parent = orange.xdg_surface.clone();
+    let shrinks = SLIDE | May::ResizeX | May::ResizeY;
+    let mut asked = |size, at, may| {
+        let (menu, put) = menu(&mut koema_comp, &mut orange, &parent, at, size, may);
+        menu.destroy();
+        koema_comp.roundtrip(&mut orange.client);
+        put
+    };
+    // 112 px of the window are above the bar, 160 on the monitor
+    let monitor_end = OUTPUT_SIZE.1 - 560 - bar;
+    assert_eq!(
+        asked((150, 140), (100, 40), shrinks),
+        (100, monitor_end - 140, 150, 140),
+        "whole, behind the bar"
+    );
+    assert_eq!(
+        asked((500, 80), (0, 60), shrinks),
+        (0, monitor_end - BAR_HEIGHT as i32 - 80, 400, 80),
+        "as wide as the window either way"
+    );
+    assert_eq!(
+        asked((150, 140), (100, 40), SLIDE),
+        (100, -bar, 150, 140),
+        "one that only slides is as big there: as little of it behind the bar as can be"
+    );
+}
+
+/// As GTK asks for its menus: turned upwards, or made smaller, but not slid up. One that fits above
+/// where it was clicked is turned; one that would only be made smaller stays as with no bar.
+#[test]
+fn a_menu_that_turns_or_shrinks_is_above_the_bar_only_if_it_turns() {
+    use xdg_positioner::ConstraintAdjustment as May;
+    let mut koema_comp = Headless::new();
+    let mut shell = koema_comp.connect();
+    let _bar = open_bar(&mut koema_comp, &mut shell);
+    let mut orange = painted(&mut koema_comp, "Laranja", [0, 128, 255, 255], (100, 440));
+    let content = 440 + koema_comp.window(&orange).title_bar_height();
+    let (mut c, list, _object) = listening(&mut koema_comp);
+    let _shared = share(&mut koema_comp, &mut c, &list, "Laranja");
+    let parent = orange.xdg_surface.clone();
+    let as_gtk = May::SlideX | May::FlipY | May::ResizeY;
+    let end = OUTPUT_SIZE.1 - BAR_HEIGHT as i32 - content;
+    for (at, size, what) in [
+        (end - 40, 70, "turned"),
+        (end / 2, end / 2 + 40, "as with no bar"),
+    ] {
+        let (menu, put) = menu(
+            &mut koema_comp,
+            &mut orange,
+            &parent,
+            (100, at),
+            (150, size),
+            as_gtk,
+        );
+        assert_eq!(put.3, size, "{what}: {put:?}");
+        match what {
+            "turned" => assert!(put.1 + put.3 <= at + 1, "{what}: {put:?}, clicked at {at}"),
+            _ => assert_eq!(put.1, at, "{what}"),
+        }
+        menu.destroy();
+        koema_comp.roundtrip(&mut orange.client);
+    }
+}
+
+/// The bar is the one of the window's own monitor, and is kept clear at a scale that rounds too.
+#[test]
+fn a_menu_of_a_shared_window_goes_by_its_own_monitors_bar_and_scale() {
+    for (second, scale) in [(true, 1.0), (false, 1.5)] {
+        let mut koema_comp = Headless::new();
+        let mut shell = koema_comp.connect();
+        let mut left = 100;
+        let mut bars = Vec::new();
+        if second {
+            koema_comp.add_monitor("1", OUTPUT_SIZE);
+            koema_comp.roundtrip(&mut shell);
+            left += OUTPUT_SIZE.0;
+        } else {
+            let output = koema_comp.output.clone();
+            // 481 and a third at 1.5
+            (koema_comp.state).resize_output(&output, (OUTPUT_SIZE.0, 722).into());
+            koema_comp.state.set_output_scale(&output, scale);
+            bars.push(open_bar(&mut koema_comp, &mut shell));
+        }
+        let monitor = koema_comp
+            .state
+            .space
+            .output_geometry(&koema_comp.output)
+            .unwrap();
+        let top = monitor.size.h - 280;
+        let mut orange = painted(&mut koema_comp, "Laranja", [0, 128, 255, 255], (left, top));
+        let content = top + koema_comp.window(&orange).title_bar_height();
+        let (mut c, list, _object) = listening(&mut koema_comp);
+        let _shared = share(&mut koema_comp, &mut c, &list, "Laranja");
+        let parent = orange.xdg_surface.clone();
+        let mut bottom = |koema_comp: &mut Headless| {
+            let (menu, put) = menu(koema_comp, &mut orange, &parent, (100, 150), (160, 120), SLIDE);
+            menu.destroy();
+            koema_comp.roundtrip(&mut orange.client);
+            content + put.1 + put.3
+        };
+        if second {
+            assert_eq!(bottom(&mut koema_comp), monitor.size.h, "no bar there");
+            let there = shell.bind_output(1);
+            koema_comp.roundtrip(&mut shell);
+            bars.push(open_bar_on(&mut koema_comp, &mut shell, Some(&there)));
+        }
+        // 433 is where the bar begins: a third of a pixel of the monitor's height is rounded away
+        let free = if second {
+            monitor.size.h - BAR_HEIGHT as i32
+        } else {
+            433
+        };
+        assert_eq!(
+            bottom(&mut koema_comp),
+            free,
+            "second monitor: {second}, scale {scale}"
+        );
+    }
 }

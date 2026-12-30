@@ -2,13 +2,17 @@
 //! and answers by "METHOD path". Nothing here, and no test, talks to a real server.
 #![allow(dead_code)]
 
+#[path = "../../../koema-shell/tests/gio_ready/mod.rs"]
+#[allow(clippy::duplicate_mod)] // two servers in one test program
+mod gio_ready;
+
 use std::{
     collections::HashMap,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     sync::{Arc, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Debug)]
@@ -18,6 +22,8 @@ pub struct Request {
     /// The request line and the headers, lower-cased.
     pub head: String,
     pub body: Vec<u8>,
+    /// When the whole of it was here: before any answer to it.
+    pub came: Instant,
 }
 
 impl Request {
@@ -33,6 +39,8 @@ pub enum Reply {
     Endless,
     /// One byte every 100 ms, with a length that promises thousands.
     Dribble,
+    /// Nothing until the route is given another reply, which is then the answer.
+    Held,
 }
 
 impl Reply {
@@ -49,6 +57,7 @@ pub struct Server {
 
 impl Server {
     pub fn start() -> Server {
+        gio_ready::set_gio_up();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let seen: Arc<Mutex<Vec<Request>>> = Arc::default();
@@ -106,15 +115,22 @@ fn serve(mut stream: TcpStream, seen: &Mutex<Vec<Request>>, routes: &Mutex<HashM
     let line = String::from_utf8_lossy(&buf).lines().next().unwrap_or_default().to_owned();
     let mut words = line.split_whitespace();
     let (method, path) = (words.next().unwrap_or_default().to_owned(), words.next().unwrap_or_default().to_owned());
-    let request = Request { method: method.clone(), path: path.clone(), head, body: buf[head_end + 4..head_end + 4 + length].to_vec() };
+    let request = Request { method: method.clone(), path: path.clone(), head, body: buf[head_end + 4..head_end + 4 + length].to_vec(), came: Instant::now() };
     seen.lock().unwrap().push(request);
-    let reply = routes.lock().unwrap().get(&format!("{method} {path}")).cloned().unwrap_or(Reply::Body(404, Vec::new()));
+    let reply = loop {
+        match routes.lock().unwrap().get(&format!("{method} {path}")).cloned() {
+            Some(Reply::Held) => {}
+            reply => break reply.unwrap_or(Reply::Body(404, Vec::new())),
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
     match reply {
         Reply::Body(status, body) => {
             let head = format!("HTTP/1.1 {status} X\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", body.len());
             let _ = stream.write_all(head.as_bytes());
             let _ = stream.write_all(&body);
         }
+        Reply::Held => unreachable!("waited for above"),
         Reply::Endless => {
             let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
             let zeros = [b' '; 65536];

@@ -109,6 +109,17 @@ const RATE_LIFE: Duration = Duration::from_secs(120);
 /// for the next only after a `ready`), and a window that never changes would never be seen.
 const KEEPALIVE: Duration = Duration::from_secs(1);
 
+/// The time from one frame to the next at `fps` frames a second.
+fn pace(fps: u32) -> Duration {
+    Duration::from_secs(1) / fps
+}
+
+/// When a frame `every` so long after the one of `last` is due, if that is not `now` or before.
+fn due_later(last: Instant, every: Duration, now: Instant) -> Option<Instant> {
+    let due = last + every;
+    (due > now).then_some(due)
+}
+
 /// The `ext-*` capture globals and what their clients asked for.
 pub(crate) struct ExtCapture {
     copy: ImageCopyCaptureState,
@@ -160,11 +171,9 @@ impl ExtCapture {
     /// When `session` may be given its next frame, if that is not now.
     fn wait_for(&mut self, session: &SessionRef, now: Instant) -> Option<Instant> {
         let own = self.sessions.iter().find(|own| own.session == *session)?;
-        let due = own.last? + Duration::from_secs(1) / own.fps;
-        (due > now).then(|| {
-            self.due = Some(self.due.map_or(due, |kept| kept.min(due)));
-            due
-        })
+        let due = due_later(own.last?, pace(own.fps), now)?;
+        self.due = Some(self.due.map_or(due, |kept| kept.min(due)));
+        Some(due)
     }
 
     /// Whether `session` was last given a frame a [`KEEPALIVE`] ago or more; if not, a timer is
@@ -178,11 +187,11 @@ impl ExtCapture {
         else {
             return false;
         };
-        let due = last + KEEPALIVE;
-        if due > now {
-            self.due = Some(self.due.map_or(due, |kept| kept.min(due)));
-        }
-        due <= now
+        let Some(due) = due_later(last, KEEPALIVE, now) else {
+            return true;
+        };
+        self.due = Some(self.due.map_or(due, |kept| kept.min(due)));
+        false
     }
 
     /// `session` was given a frame at `now`.
@@ -715,5 +724,29 @@ fn give(
             eprintln!("Koema Comp: ext_image_copy_capture: {err}");
             frame.fail(CaptureFailureReason::Unknown);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The times are given, not waited for: the tests of `tests/ext_capture` that wait can see
+    /// nothing of the pace on a machine so busy that every redraw check comes late.
+    #[test]
+    fn a_frame_waits_for_its_pace_and_a_window_at_rest_for_its_second() {
+        let last = Instant::now();
+        let ms = Duration::from_millis;
+        for (what, every, early, due) in [
+            ("30 a second", pace(30), 33, 34),
+            ("60 a second", pace(60), 16, 17),
+            ("at rest", KEEPALIVE, 999, 1000),
+        ] {
+            let waits = |after| due_later(last, every, last + ms(after));
+            assert_eq!(waits(0), Some(last + every), "{what}: right after the last");
+            assert_eq!(waits(early), Some(last + every), "{what}: a moment early");
+            assert_eq!(waits(due), None, "{what}: due");
+        }
+        assert_eq!(due_later(last, pace(30), last + pace(30)), None, "due to the moment");
     }
 }

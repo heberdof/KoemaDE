@@ -77,8 +77,14 @@ impl Session {
             true => "KOEMA_TEST_CANCELLED_ANSWERS=1",
             false => "KOEMA_TEST_NOTHING=",
         };
+        // the tests' asker taken for the keyring's ssh agent
+        let ssh_agent = match runtime_dir.join("asker-is-ssh-agent").exists() {
+            true => format!("KOEMA_TEST_SSH_AGENT={}", std::env::current_exe().unwrap().display()),
+            false => "KOEMA_TEST_NOTHING=".to_owned(),
+        };
         let command = [
             desktop,
+            &ssh_agent,
             cancelled_answers,
             "sh",
             "-c",
@@ -232,6 +238,30 @@ impl Session {
         let output = self.koema_comp.outputs[0].clone();
         crate::camera::Screen::new(&output).frame(&mut self.koema_comp.state, false);
         lock
+    }
+
+    /// Presses `keys` 0.15 s apart, as fingers in a hurry do.
+    fn hurried(&mut self, keys: &[u32]) {
+        for key in keys {
+            self.koema_comp.type_key(*key);
+            let until = Instant::now() + Duration::from_millis(150);
+            while Instant::now() < until {
+                self.koema_comp.turn(&mut self.shell);
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    /// Holds `key` down for `millis`: the shell repeats it, as it does a real keyboard's.
+    fn hold(&mut self, key: u32, millis: u64) {
+        for state in [KeyState::Pressed, KeyState::Released] {
+            let time = self.koema_comp.time();
+            self.koema_comp.state.key(Keycode::new(key + 8), state, time);
+            if state == KeyState::Pressed {
+                self.koema_comp.pause(&mut self.shell, millis);
+            }
+        }
+        self.koema_comp.idle(&mut self.shell);
     }
 
     /// Nothing a screen reader is told, or the shell's log, says `word`.
@@ -634,6 +664,66 @@ fn enter_held_as_the_request_is_withdrawn_answers_nothing_and_cancelar_leaves() 
     assert!(heard.is_empty(), "{heard:?}");
 }
 
+/// Keys pressed while the password is checked press no button: Enter twice with a wrong one does not
+/// give the request up, and the field has the keyboard again after the refusal. Esc still gives it up.
+#[test]
+fn keys_pressed_while_the_password_is_checked_do_not_give_the_request_up() {
+    let mut s = Session::start("dois-enter", "segredo", false);
+    std::fs::write(s.runtime_dir.join("polkit-helper.slow"), "").unwrap();
+    let reply = s.polkitd.begin("cookie-1", MESSAGE, "", &[own_uid()]);
+    let entry = s.until_the_entry_has_the_keyboard();
+    s.koema_comp.type_text("errada");
+    s.wait("six letters typed", |_, seen| {
+        (seen.text(&entry).chars().count() == 6).then_some(())
+    });
+    s.hurried(&[KEY_ENTER, KEY_ENTER, KEY_SPACE]);
+    let window = s.window();
+    let on_a_button = window.nodes().iter().any(|n| n.focused && n.role == "button");
+    assert!(!on_a_button, "{}", window.dump());
+    s.wait("the wrong password said", |window, _| {
+        window.says(WRONG).then_some(())
+    });
+    let entry = s.until_the_entry_has_the_keyboard();
+    assert_eq!(answered(&reply), None, "still asked");
+    s.koema_comp.type_text("errada");
+    s.wait("six letters typed again", |_, seen| {
+        (seen.text(&entry).chars().count() == 6).then_some(())
+    });
+    s.hurried(&[KEY_ENTER, 1]);
+    assert_eq!(s.answer_of("given up with Esc", &reply).unwrap_err(), CANCELLED);
+}
+
+/// Enter held down after a wrong password is one attempt: an empty one is no answer, PAM would count it,
+/// and three lock the account.
+#[test]
+fn an_enter_held_down_sends_no_empty_password() {
+    let mut s = Session::start("enter-segurado", "segredo", false);
+    std::fs::write(s.runtime_dir.join("polkit-helper.slow"), "").unwrap();
+    let reply = s.polkitd.begin("cookie-1", MESSAGE, "", &[own_uid()]);
+    let entry = s.until_the_entry_has_the_keyboard();
+    s.koema_comp.type_text("errada");
+    s.wait("six letters typed", |_, seen| {
+        (seen.text(&entry).chars().count() == 6).then_some(())
+    });
+    s.hold(KEY_ENTER, 8000);
+    s.wait("the wrong password said", |window, _| {
+        window.says(WRONG).then_some(())
+    });
+    s.until_the_entry_has_the_keyboard();
+    // the try of the wrong password, and the one that asks now
+    assert_eq!(s.asked().len(), 2, "one attempt");
+    // nor does the button send it: the keyboard goes back to the entry
+    let yes = s.window().find("button", "Autenticar").cloned().expect("Autenticar");
+    s.koema_comp.type_key(KEY_TAB);
+    s.on_cancelar();
+    s.seen.click(&yes);
+    let entry = s.until_the_entry_has_the_keyboard();
+    // the keys of this test do repeat: a letter held is many
+    s.hold(30, 2000);
+    assert!(s.seen.text(&entry).chars().count() > 1, "the letter repeated");
+    assert_eq!((s.asked().len(), answered(&reply)), (2, None), "still asked, still one attempt");
+}
+
 /// The password sent and the request withdrawn at the same moment: polkitd has one answer, whichever
 /// came first, and the window does not stay for a request that was answered.
 #[test]
@@ -689,6 +779,62 @@ fn locked_with_the_cancelled_window_up_it_is_there_at_the_unlock() {
     assert_eq!(s.seen.text(&entry), "");
     assert_eq!((answered(&first).is_some(), answered(&second)), (true, None));
     assert!(locker.sync(&mut s.koema_comp, &mut s.shell).keys.is_empty());
+}
+
+/// The session locked with half the password typed: what is typed at the lock is the lock's, and at
+/// the unlock the window is there with its half, takes the other and is answered.
+#[test]
+fn half_typed_as_the_session_is_locked_the_password_is_accepted_after_the_unlock() {
+    let mut s = Session::start("trancado-metade", "segredo", false);
+    let mut locker = TestWindow::open(&mut s.koema_comp, &mut s.shell, "sob", "Sob a senha");
+    let reply = s.polkitd.begin("cookie-1", MESSAGE, "", &[own_uid()]);
+    let entry = s.until_the_entry_has_the_keyboard();
+    let letters = |s: &mut Session, count: usize| {
+        s.wait("the letters, hidden", |_, seen| {
+            (seen.text(&entry).chars().count() == count).then_some(())
+        });
+    };
+    s.koema_comp.type_text("se");
+    letters(&mut s, 2);
+    let lock = s.lock(&mut locker);
+    s.koema_comp.type_text("meta");
+    s.koema_comp.type_key(KEY_ENTER);
+    s.koema_comp.pause(&mut s.shell, 1000);
+    assert_eq!(answered(&reply), None, "the Enter was the lock's");
+    locker.unlock_session(lock, &mut s.koema_comp, &mut s.shell);
+    s.until_the_entry_has_the_keyboard();
+    letters(&mut s, 2);
+    s.koema_comp.type_text("gredo");
+    letters(&mut s, 7);
+    s.koema_comp.type_key(KEY_ENTER);
+    assert_eq!(s.answer_of("polkitd's answer", &reply), Ok(()));
+    assert_eq!(s.asked().len(), 1, "accepted at the first try");
+    s.wait_open("the window gone", false);
+}
+
+/// The program asking gives up while the session is locked, with half the password typed: at the unlock
+/// the window says it was cancelled, with nothing left of what was typed, and Esc leaves it.
+#[test]
+fn given_up_during_the_lock_it_says_so_at_the_unlock_and_keeps_nothing_typed() {
+    let mut s = Session::start("trancado-desiste", "segredo", false);
+    let mut locker = TestWindow::open(&mut s.koema_comp, &mut s.shell, "sob", "Sob a senha");
+    let reply = s.polkitd.begin("cookie-1", MESSAGE, "", &[own_uid()]);
+    let entry = s.until_the_entry_has_the_keyboard();
+    s.koema_comp.type_text("se");
+    s.wait("two letters typed", |_, seen| {
+        (seen.text(&entry).chars().count() == 2).then_some(())
+    });
+    let lock = s.lock(&mut locker);
+    let _ = s.polkitd.cancel("cookie-1");
+    assert_eq!(s.answer_of("the request withdrawn", &reply).unwrap_err(), CANCELLED);
+    s.koema_comp.type_key(1);
+    s.koema_comp.pause(&mut s.shell, 1000);
+    locker.unlock_session(lock, &mut s.koema_comp, &mut s.shell);
+    let entry = s.until_the_entry_has_the_keyboard();
+    assert!(s.says("Foi cancelado."), "the Esc was the lock's");
+    assert_eq!(s.seen.text(&entry), "");
+    s.koema_comp.type_key(1);
+    s.wait_open("the window gone", false);
 }
 
 /// The session locked as the person leaves the cancelled window: it goes behind the lock, though the

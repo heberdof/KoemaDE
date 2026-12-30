@@ -10,7 +10,7 @@ mod private_nm;
 mod private_objects;
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -29,12 +29,22 @@ fn in_own_context(test: impl FnOnce(&glib::MainContext)) {
     context.with_thread_default(|| test(&context)).unwrap();
 }
 
-/// Runs the main context until `done` holds; fails after a few seconds.
+thread_local! {
+    /// The connection of the test's [`source`], for [`until`].
+    static CLIENT: RefCell<Option<gio::DBusConnection>> = const { RefCell::new(None) };
+}
+
+/// Runs the main context until `done` holds, and until the source has read all that the service had
+/// said by then; fails after a few seconds.
 fn until(context: &glib::MainContext, what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         while context.iteration(false) {}
         if done() {
+            if let Some(client) = CLIENT.with_borrow(Clone::clone) {
+                let run = || while context.iteration(false) {};
+                private_objects::settle(&client, private_nm::NAME, private_nm::ROOT, run);
+            }
             return;
         }
         assert!(Instant::now() < deadline, "timed out waiting: {what}");
@@ -55,6 +65,7 @@ fn source(bus: Option<&Bus>) -> (Source, Rc<Cell<u32>>) {
     let notified = Rc::new(Cell::new(0));
     let count = notified.clone();
     let connection = bus.map(Bus::connect);
+    CLIENT.set(connection.clone());
     let source = Source::start(connection.as_ref(), move |_| count.set(count.get() + 1));
     (source, notified)
 }
@@ -662,6 +673,74 @@ fn a_join_whose_connection_is_gone_before_the_answer_is_read_still_fails_and_is_
         until(context, "the password did not serve", || {
             source.shown().error.as_deref() == Some("A senha de Nova não serviu")
         });
+        until(context, "its connection forgotten", || nm.saved() == 0);
+    });
+}
+
+/// Given up before NetworkManager answers the join, by the Wi-Fi switched off or by a click on the
+/// network on its way: no failure, and nothing left saved, whatever the answer is.
+#[test]
+fn a_join_given_up_before_its_answer_is_no_failure_and_leaves_nothing_saved() {
+    in_own_context(|context| {
+        let bus = Bus::start("network-give-up-early");
+        let nm = Nm::start(&bus.address, Some(true), false, vec![ap(b"Nova", 70, true)], &[]);
+        let (source, _) = source(Some(&bus));
+        let asks_password = || {
+            let shown = source.shown();
+            shown.networks.first().is_some_and(|network| network.asks_password)
+        };
+        for (n, by_switch) in [(1, true), (2, false)] {
+            until(context, "the network asks its password", asks_password);
+            nm.script.lock().unwrap().connect = Connect::AnswersLate;
+            source.join(b"Nova", "senha-certa");
+            until(context, "on its way", || {
+                source.shown().status == "Conectando a Nova…"
+            });
+            match by_switch {
+                true => source.switch(false),
+                false => source.click(b"Nova", true),
+            }
+            until(context, "given up", || {
+                source.shown().status == if by_switch { "Desligado" } else { "Sem conexão" }
+            });
+            assert_eq!(calls(&nm, "Delete"), n - 1, "not answered yet");
+            nm.script.lock().unwrap().connect = Connect::Works;
+            until(context, "nothing left saved", || {
+                calls(&nm, "Delete") == n && nm.saved() == 0
+            });
+            assert_eq!(source.shown().error, None, "by the switch: {by_switch}");
+            source.switch(true);
+        }
+        // the next one is a join like any other
+        until(context, "the password asked again", asks_password);
+        source.join(b"Nova", "senha-certa");
+        until(context, "connected", || {
+            source.shown().status == "Conectado a Nova"
+        });
+        assert_eq!(nm.saved(), 1);
+    });
+}
+
+/// The answer read before the connection it names is announced: not taken for one that is gone, and
+/// what becomes of it is still told.
+#[test]
+fn a_join_answered_before_its_connection_is_announced_is_still_followed() {
+    in_own_context(|context| {
+        let bus = Bus::start("network-answer-first");
+        let nm = Nm::start(&bus.address, Some(true), false, vec![ap(b"Nova", 70, true)], &[]);
+        let (source, _) = source(Some(&bus));
+        until(context, "the network asks its password", || {
+            let shown = source.shown();
+            shown.networks.first().is_some_and(|network| network.asks_password)
+        });
+        nm.script.lock().unwrap().connect = Connect::AnswersFirst;
+        source.join(b"Nova", "senha-certa");
+        until(context, "on its way", || {
+            source.shown().status == "Conectando a Nova…"
+        });
+        assert_eq!((source.shown().error, nm.saved()), (None, 1));
+        nm.script.lock().unwrap().connect = Connect::Fails;
+        until(context, "the failure", || source.shown().error.is_some());
         until(context, "its connection forgotten", || nm.saved() == 0);
     });
 }

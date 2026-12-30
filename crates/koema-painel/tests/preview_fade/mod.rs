@@ -201,7 +201,7 @@ fn pictures_of_the_islands_preview_at_rest_and_scrolled() {
         return;
     };
     let (mut koema_comp, mut painel, config, seen) =
-        open_sized("previa-esmaece", (1280, 800), |runtime_dir| {
+        open_sized("fotos-previa-esmaece", (1280, 800), |runtime_dir| {
             polish_pictures::sample_apps(runtime_dir);
             std::fs::write(runtime_dir.join("config/koema/island.toml"), ILHA_MUITOS).unwrap();
         });

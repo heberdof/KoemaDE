@@ -162,8 +162,6 @@ pub fn section(title: &str) -> (gtk::Box, Group) {
 #[derive(Clone)]
 pub struct Group {
     pub root: gtk::Box,
-    /// What each line is wrapped in, with the hairline over it.
-    wrapped: std::rc::Rc<std::cell::RefCell<Vec<(gtk::Box, gtk::Separator)>>>,
 }
 
 impl Group {
@@ -172,10 +170,7 @@ impl Group {
         root.add_css_class("card");
         root.add_css_class("group");
         root.set_overflow(gtk::Overflow::Hidden);
-        Self {
-            root,
-            wrapped: Default::default(),
-        }
+        Self { root }
     }
 
     /// Puts `line` last in the card. Whatever its own visibility says, the hairline goes only
@@ -191,29 +186,41 @@ impl Group {
             .sync_create()
             .build();
         self.root.append(&wrapper);
-        self.wrapped.borrow_mut().push((wrapper.clone(), hairline));
-        let group = self.clone();
-        wrapper.connect_visible_notify(move |_| group.place_hairlines());
-        self.place_hairlines();
+        // the card is asked of the wrapper: a handler that held it would keep both alive for ever
+        wrapper.connect_visible_notify(|wrapper| {
+            if let Some(card) = wrapper.parent() {
+                place_hairlines(&card);
+            }
+        });
+        place_hairlines(&self.root);
     }
 
     /// Takes `line`, put in with [`Group::append`], out of the card.
     pub fn remove(&self, line: &impl IsA<gtk::Widget>) {
         if let Some(wrapper) = line.parent().and_downcast::<gtk::Box>() {
             self.root.remove(&wrapper);
-            self.wrapped.borrow_mut().retain(|(w, _)| *w != wrapper);
-            self.place_hairlines();
+            // a handler running inside the line keeps the wrapper alive: the line still in it could not be put
+            // back in the card, and would go with it
+            wrapper.remove(line);
+            place_hairlines(&self.root);
         }
     }
+}
 
-    /// The hairline over every shown line but the first.
-    fn place_hairlines(&self) {
-        let mut first = true;
-        for (wrapper, hairline) in self.wrapped.borrow().iter() {
-            if wrapper.is_visible() {
-                hairline.set_visible(!first);
-                first = false;
-            }
+/// The hairline over every shown line of `card` but the first. What was put in the card by other means
+/// than [`Group::append`] has no hairline and is passed over.
+fn place_hairlines(card: &impl IsA<gtk::Widget>) {
+    let mut first = true;
+    let mut place = card.first_child();
+    while let Some(wrapper) = place {
+        place = wrapper.next_sibling();
+        let hairline = wrapper
+            .first_child()
+            .filter(|child| child.has_css_class("hairline"));
+        // the line's own word: the card may be in a section that is not on screen yet
+        if let Some(hairline) = hairline.filter(|_| wrapper.get_visible()) {
+            hairline.set_visible(!first);
+            first = false;
         }
     }
 }

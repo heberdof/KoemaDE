@@ -5,7 +5,7 @@ use std::time::Duration;
 use smithay::{
     desktop::{
         PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, PopupUngrabStrategy, Space, Window,
-        find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output,
+        find_popup_root_surface, layer_map_for_output,
     },
     input::{
         Seat,
@@ -19,16 +19,17 @@ use smithay::{
             protocol::{wl_output::WlOutput, wl_seat, wl_surface::WlSurface},
         },
     },
-    utils::{Point, Rectangle, SERIAL_COUNTER, Serial},
+    utils::{Point, Rectangle, SERIAL_COUNTER, Serial, Size},
     wayland::{
         seat::WaylandFocus,
         shell::xdg::{
-            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState, dialog::XdgDialogHandler,
+            PopupSurface, PositionerState, ShellClient, ToplevelSurface, XdgShellHandler, XdgShellState,
+            dialog::XdgDialogHandler,
         },
-        xdg_toplevel_tag::XdgToplevelTagHandler,
         xdg_activation::{
             XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
         },
+        xdg_toplevel_tag::XdgToplevelTagHandler,
     },
 };
 
@@ -42,6 +43,10 @@ use crate::{
 impl XdgShellHandler for State {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg_shell_state
+    }
+
+    fn client_pong(&mut self, client: ShellClient) {
+        self.wayland_client_is_there(&client);
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
@@ -71,6 +76,7 @@ impl XdgShellHandler for State {
 
     fn minimize_request(&mut self, surface: ToplevelSurface) {
         if let Some(window) = self.window_for(surface.wl_surface()) {
+            self.last_press_may_have_taken(&window);
             self.minimize_window_by(&window, By::Itself);
         }
     }
@@ -151,6 +157,7 @@ impl XdgShellHandler for State {
             grab.ungrab(PopupUngrabStrategy::All);
             return;
         }
+        self.let_the_keyboard_go();
         self.layer_takes_a_number(&layer);
         self.keep_window_to_give_back();
         keyboard.set_focus(self, grab.current_grab(), serial);
@@ -206,6 +213,9 @@ impl XdgShellHandler for State {
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
         if let Some(window) = self.window_for(surface.wl_surface()) {
+            if window.is_maximized() {
+                self.last_press_may_have_taken(&window);
+            }
             self.set_maximized(&window, false);
         } else if self.undrawn.contains(&surface) {
             self.undrawn_asks(&surface, xdg_toplevel::State::Maximized, false, None);
@@ -260,6 +270,8 @@ const TOKEN_KNOWN: Duration = Duration::from_secs(60);
 /// (Firefox, at a click on its notification, first asks with the last key it got, however old). The Koema Shell's brings the window
 /// to the Área de Trabalho the user is on; the app's takes the user to the window's.
 /// Neither does once the user went elsewhere since it was asked for (see [`crate::turns`]).
+/// A window the user told to close from the Barra may ask something first: any token says that it does
+/// (see [`crate::told_to_close`]).
 /// With any other token only a minimised window comes back, in its own Área de Trabalho: no
 /// app pulls the user to another, and the window asks for the user's attention instead (the
 /// Koema Shell shows it until the window gets the focus).
@@ -301,7 +313,11 @@ impl XdgActivationHandler for State {
             return;
         };
         let valid = granted.is_some() && data.timestamp.elapsed() < TOKEN_LIFETIME;
-        let takes = self.uses_token(&window, granted.as_ref().map(|granted| granted.turn), valid);
+        if !valid && self.told_window_asks(&window) {
+            return;
+        }
+        let turn = granted.as_ref().map(|granted| granted.turn);
+        let takes = self.uses_token(&window, turn, valid);
         let to = granted.filter(|_| valid).map(|granted| granted.to);
         if let Some(GrantedTo::Shell(_)) = to {
             self.window_launched(&window, token.as_str());
@@ -312,13 +328,7 @@ impl XdgActivationHandler for State {
         match to.filter(|_| takes) {
             // a single-instance app launched again comes to the user, who stays where they are
             Some(GrantedTo::Shell(output)) => self.bring_to_user(&window, output),
-            Some(GrantedTo::Press) => {
-                self.activate_on_request(&window, true);
-                // a password window, which opens by itself, keeps the keyboard
-                if self.focused_layer().is_some() {
-                    self.window_asks_attention(&window);
-                }
-            }
+            Some(GrantedTo::Press) => self.activate_on_request(&window, true),
             // no focus given: the user is told to look at it instead
             None => {
                 self.activate_on_request(&window, false);
@@ -588,6 +598,23 @@ impl State {
             .set_grab(self, grab, serial, Focus::Clear);
     }
 
+    /// The open menus of the windows are put again, now that the Koema Shell reserves another part
+    /// of a monitor: only those whose program asked to be told (`set_reactive`), as GTK's do.
+    pub(crate) fn place_open_menus_again(&self) {
+        let windows = self.space.elements().filter_map(|window| window.toplevel());
+        let menus = windows.flat_map(|of| PopupManager::popups_for_surface(of.wl_surface()));
+        // a menu before its submenus, which go by where it is sent
+        for (popup, _) in menus.collect::<Vec<_>>().into_iter().rev() {
+            let PopupKind::Xdg(popup) = popup else { continue };
+            let reactive =
+                popup.with_committed_state(|state| state.is_some_and(|state| state.positioner.reactive));
+            if reactive {
+                self.unconstrain_popup(&popup);
+                let _ = popup.send_pending_configure();
+            }
+        }
+    }
+
     pub(crate) fn unconstrain_popup(&self, popup: &PopupSurface) {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else {
             return;
@@ -615,11 +642,22 @@ impl State {
 
         // The target geometry for the positioner should be relative to its parent's geometry, so
         // we will compute that here.
-        let parent_loc = get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone())) + content_loc;
+        // It is by where each parent was last sent, which its program may not have answered yet.
+        let mut parent_loc = content_loc;
+        let mut parent = popup.get_parent_surface();
+        while let Some(PopupKind::Xdg(of)) = parent.and_then(|parent| self.popups.find_popup(&parent)) {
+            parent_loc += of.with_pending_state(|state| state.geometry.loc);
+            parent = of.get_parent_surface();
+        }
         let from_parent = |mut target: Rectangle<i32, _>| {
             target.loc -= parent_loc;
             target
         };
+        // a window's menu is kept off what the Koema Shell reserves, where it would be covered; a
+        // window in tela cheia covers the bar itself, and its menu has the whole monitor
+        let free = (window.as_ref().and_then(|window| self.output_of(window)))
+            .filter(|output| self.fullscreen_on(output) != window)
+            .map(|output| from_parent(self.usable_area(&output)));
         // whoever is sent a window alone is sent its rectangle: a menu is kept in it, in the part
         // the user sees too, to be whole in the picture
         let shared = window
@@ -648,10 +686,33 @@ impl State {
                 .map(|shared| (shared, state.positioner.get_unconstrained_geometry(shared)))
                 .filter(|(shared, put)| {
                     shared.contains_rect(*put) && put.size.w * 2 >= asked.w && put.size.h * 2 >= asked.h
+                })
+                // off what the Koema Shell reserves too, as far as it can be, so that the user sees more
+                // of it, unless that makes it smaller for whoever is sent the window
+                .map(|(shared, put)| {
+                    free.and_then(|free| free.intersection(shared))
+                        .map(|seen| state.positioner.get_unconstrained_geometry(seen))
+                        .filter(|higher| {
+                            shared.contains_rect(*higher)
+                                && higher.size.w >= put.size.w
+                                && higher.size.h >= put.size.h
+                        })
+                        .unwrap_or(put)
                 });
             state.geometry = match inside {
-                Some((_, put)) => put,
-                None => state.positioner.get_unconstrained_geometry(monitor),
+                Some(put) => put,
+                // one that does not fit there still has the least of it covered, unless that
+                // takes more of it off the monitor
+                None => {
+                    let whole = state.positioner.get_unconstrained_geometry(monitor);
+                    let area = |size: Size<i32, _>| i64::from(size.w) * i64::from(size.h);
+                    let off = |put: Rectangle<i32, _>| {
+                        area(put.size) - put.intersection(monitor).map_or(0, |seen| area(seen.size))
+                    };
+                    free.map(|free| state.positioner.get_unconstrained_geometry(free))
+                        .filter(|put| off(*put) <= off(whole))
+                        .unwrap_or(whole)
+                }
             };
         });
     }

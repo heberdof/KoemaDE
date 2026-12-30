@@ -511,11 +511,11 @@ fn the_page_lists_a_row_for_each_stream_of_sound_until_it_ends() {
     });
 }
 
-/// A program of the test that records through libpulse as a real one does, with what `pacat`
+/// A program of the test that records through libpulse as a real one does, with what `pw-cat`
 /// cannot be made to do: the flag of a meter's peak detection, and a stream that starts paused. It
 /// connects only to the private server's address. The private server has no session manager to
 /// link a stream, so the stream never gets as far as "ready": the server lists it all the same, as
-/// it lists the streams of `pacat`.
+/// it lists the streams of `pw-cat`.
 struct Recording {
     stream: PaStream,
     // the stream goes first, then the context it is in, then the loop they run on
@@ -679,17 +679,20 @@ fn when_the_server_goes_the_recorders_go_and_the_server_is_said_not_to_answer() 
     };
     in_own_context(|context| {
         let source = watched(&sound);
-        sound.record("Zoom", "mic", &[]);
+        let zoom = sound.record("Zoom", "mic", &[]);
         until(context, "its stream", || names_of(&source) == ["Zoom"]);
         sound.stop_pulse();
         until(context, "no server", || {
             let mixer = source.mixer();
             mixer.server == Some(false) && mixer.recorders.is_empty()
         });
+        // one that records through the server ends with it, and is not listed when it comes back
+        sound.stop_player(zoom);
         assert!(sound.start_pulse());
         until(context, "the server again", || {
             source.mixer().server == Some(true)
         });
+        assert_eq!(names_of(&source), Vec::<String>::new());
     });
 }
 
@@ -715,7 +718,7 @@ fn a_server_that_comes_back_does_not_say_that_nobody_records_before_it_has_the_l
         until(context, "no server", || source.mixer().server == Some(false));
         told.borrow_mut().clear();
         // the source does not connect meanwhile: its loop is not turned
-        sound.come_back_recording("Zoom");
+        sound.come_back_recording();
         until(context, "its stream again", || names_of(&source) == ["Zoom"]);
         assert!(!told.borrow().contains(&(Some(true), 0)), "{:?}", told.borrow());
     });
@@ -740,6 +743,8 @@ fn who_watches_late_is_not_told_that_the_server_answers_before_the_list_is_read(
     };
     in_own_context(|context| {
         sound.record("Zoom", "mic", &[]);
+        let recording = || !sound.pactl(&["list", "short", "source-outputs"]).trim().is_empty();
+        until(context, "the program that records", recording);
         let source = Source::start(Some(&sound.address), |_| {});
         until(context, "connected", || source.output().is_some());
         source.watch(|_| {});

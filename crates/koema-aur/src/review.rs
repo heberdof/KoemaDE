@@ -9,7 +9,7 @@ use gettextrs::gettext;
 use crate::{
     Aur,
     error::Error,
-    marks::visible,
+    marks::visible_recipe,
     recipe::{Recipe, export},
     rpc::Package,
     sandbox::{ARCHIVE_LIMITS, Job, Limits, Work, run},
@@ -41,7 +41,7 @@ pub struct Change {
     pub to_version: String,
     /// The maintainer is not the one who was there when the earlier recipe was accepted.
     pub maintainer_changed: bool,
-    /// `diff -ruN`, through `marks::visible` and cut at `MAX_DIFF_LINES`; empty when nothing changed.
+    /// `diff -ruN`, through `marks::visible_recipe` and cut at `MAX_DIFF_LINES`; empty when nothing changed.
     pub diff: String,
     pub identical: bool,
 }
@@ -136,7 +136,7 @@ impl Aur {
         let mut lines: Vec<String> = Vec::new();
         let ran = run(&job, &limits, &gio::Cancellable::new(), &mut |l| {
             if lines.len() <= MAX_DIFF_LINES {
-                lines.push(visible(l));
+                lines.push(visible_recipe(l));
             }
         });
         // more output than the sandbox allows is only a cut diff

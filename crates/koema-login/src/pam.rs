@@ -96,6 +96,9 @@ pub fn failure(description: &str) -> String {
     match code {
         "AUTH_ERR" => gettext("Senha incorreta."),
         "USER_UNKNOWN" => gettext("Usuário ou senha incorretos."),
+        // a name that does not exist, whatever the password: pam_securetty asks the terminal, which greetd
+        // only tells PAM after the authentication
+        "SERVICE_ERR" if description.starts_with("pam_authenticate: ") => gettext("Usuário ou senha incorretos."),
         "MAXTRIES" => gettext("Tentativas demais. Espere um pouco e tente de novo."),
         "ACCT_EXPIRED" => gettext("Esta conta expirou. Fale com o administrador do sistema."),
         "CRED_EXPIRED" | "CRED_INSUFFICIENT" | "PERM_DENIED" => gettext("Esta conta não pode entrar agora."),
@@ -168,6 +171,12 @@ mod tests {
             failure("pam_acct_mgmt: ACCT_EXPIRED"),
             "Esta conta expirou. Fale com o administrador do sistema."
         );
+        assert_eq!(
+            failure("pam_authenticate: SERVICE_ERR"),
+            "Usuário ou senha incorretos."
+        );
+        // not about the name
+        assert_eq!(failure("pam_setcred: SERVICE_ERR"), "pam_setcred: SERVICE_ERR");
     }
 
     #[test]

@@ -71,6 +71,9 @@ struct Lock {
     cards: RefCell<Vec<Rc<Card>>>,
     /// A check is on its way: nothing else is sent until its answer.
     busy: Cell<bool>,
+    /// Enter alone was already sent to the check by this lock screen. One started in the place of a dead one
+    /// may send it again.
+    empty_tried: Cell<bool>,
 }
 
 /// What the screen says of the locking failing. One line, on stderr.
@@ -129,6 +132,7 @@ fn start(app: &gtk::Application, authenticator: Arc<dyn Authenticator>) {
         accounts: RefCell::default(),
         cards: RefCell::default(),
         busy: Cell::new(false),
+        empty_tried: Cell::new(false),
     });
     lock.instance.connect_failed(|_| cannot_lock());
     let this = lock.clone();
@@ -280,16 +284,25 @@ impl Lock {
         }
     }
 
+    fn no_password(&self) -> bool {
+        let account = self.accounts.borrow().as_ref().and_then(Accounts::account);
+        account.is_some_and(|account| account.no_password)
+    }
+
     /// Enter in the field of `card`: the password goes to the check, off the main thread.
     fn submit(self: &Rc<Self>, card: &Rc<Card>) {
         let typed = card.entry.text();
-        if typed.is_empty() || self.busy.replace(true) {
+        // PAM would count an empty password as a wrong one, unless the account has none: then it opens to
+        // Enter alone. The accounts service only says whether to ask, once in a lock screen; PAM decides
+        if typed.is_empty() && (self.empty_tried.get() || !self.no_password()) || self.busy.replace(true) {
             return;
         }
+        self.empty_tried.set(self.empty_tried.get() || typed.is_empty());
         let password = Password::new(&typed);
         self.clear_fields();
         self.set_sensitive(false);
-        let this = self.clone();
+        // one window says it, or it is heard once for each monitor
+        let (this, from) = (self.clone(), card.window.clone());
         glib::spawn_future_local(async move {
             let authenticator = this.authenticator.clone();
             let user = this.user.clone();
@@ -309,11 +322,14 @@ impl Lock {
                     let (notices, error) = texts(&verdict);
                     this.show_refusal(&notices, error.as_deref());
                     this.finish();
+                    let said = format!("{}\n{}", notices.join("\n"), error.unwrap_or_default());
+                    koema_login::ui::say_refusal(&from, &said);
                 }
                 Err(_) => {
                     let error = gettext("Não foi possível conferir a senha.");
                     this.show_refusal(&[], Some(&error));
                     this.finish();
+                    koema_login::ui::say_refusal(&from, &error);
                 }
             }
         });

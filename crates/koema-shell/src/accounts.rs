@@ -58,6 +58,8 @@ pub struct Account {
     /// The photo's file, if the account has one.
     pub icon_file: Option<PathBuf>,
     pub kind: Kind,
+    /// The account has no password, as the live system's.
+    pub no_password: bool,
 }
 
 /// The uid of this session's user, whose account the page shows.

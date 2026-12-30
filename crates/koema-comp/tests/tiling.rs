@@ -1577,7 +1577,12 @@ fn in_a_floating_area_the_focus_and_move_shortcuts_do_nothing() {
 }
 
 /// A window of `parent`'s app whose parent it is, mapped at width x height, as a dialog.
-fn open_child(koema_comp: &mut Headless, parent: &mut App, width: i32, height: i32) {
+fn open_child(
+    koema_comp: &mut Headless,
+    parent: &mut App,
+    width: i32,
+    height: i32,
+) -> xdg_toplevel::XdgToplevel {
     let c = &parent.client;
     let compositor: wl_compositor::WlCompositor = c.bind(6);
     let wm_base: xdg_wm_base::XdgWmBase = c.bind(6);
@@ -1591,6 +1596,7 @@ fn open_child(koema_comp: &mut Headless, parent: &mut App, width: i32, height: i
     surface.attach(Some(&parent.client.shm_buffer(&parent.shm, width, height)), 0, 0);
     surface.commit();
     koema_comp.roundtrip(&mut parent.client);
+    toplevel
 }
 
 /// A window floating in an Área de Trabalho in Tiling is no one's
@@ -1820,6 +1826,107 @@ fn a_window_with_a_parent_opens_floating_in_front_of_the_layout() {
     koema_comp.chord(&TOGGLE_FLOATING);
     koema_comp.roundtrip(&mut a.client);
     assert_eq!(koema_comp.state.space.element_geometry(&child), Some(centred));
+}
+
+/// A dialog in an Área de Trabalho in Tiling whose parent closed, and with it the app said, as GTK
+/// does, that it has no parent any more; with the focus. And the window of another app, in the layout.
+fn child_left_alone(koema_comp: &mut Headless) -> (App, App, WindowElement) {
+    let (mut a, mut b) = two_settled_in_tiling(koema_comp);
+    let toplevel = open_child(koema_comp, &mut a, 200, 100);
+    let child = focused(koema_comp).unwrap();
+    toplevel.set_parent(None);
+    a.toplevel.destroy();
+    a.xdg_surface.destroy();
+    a.surface.destroy();
+    koema_comp.roundtrip(&mut a.client);
+    settle(koema_comp, &mut [&mut b]);
+    assert_eq!(koema_comp.geometry(&b), rect(0, 0, 1280, 720), "alone in the layout");
+    assert_eq!(focused(koema_comp).as_ref(), Some(&child));
+    assert!(!child.is_tiled());
+    (a, b, child)
+}
+
+/// A window that opened floating for its parent still floats after that one closed, as Tiling is
+/// turned off and on again; the user may put it in the layout all the same.
+#[test]
+fn a_child_whose_parent_closed_floats_still_when_tiling_is_turned_on_again() {
+    let mut koema_comp = new();
+    let (mut a, mut b, child) = child_left_alone(&mut koema_comp);
+
+    koema_comp.chord(&TOGGLE_TILING);
+    settle(&mut koema_comp, &mut [&mut b]);
+    assert_eq!(mode(&koema_comp), WindowMode::Floating);
+    koema_comp.chord(&TOGGLE_TILING);
+    settle(&mut koema_comp, &mut [&mut b]);
+    assert!(!child.is_tiled());
+    assert_eq!(koema_comp.geometry(&b), rect(0, 0, 1280, 720), "a common one goes in");
+
+    assert_eq!(focused(&koema_comp).as_ref(), Some(&child));
+    koema_comp.chord(&TOGGLE_FLOATING);
+    koema_comp.roundtrip(&mut a.client);
+    assert!(child.is_tiled(), "the user asked for it");
+}
+
+/// And one that opened, and lost its parent, before Tiling was ever turned on.
+#[test]
+fn a_child_whose_parent_closed_in_flutuante_floats_still_when_tiling_is_turned_on() {
+    let mut koema_comp = new();
+    let mut a = koema_comp.open_app(300, 200);
+    let mut b = koema_comp.open_app(300, 200);
+    let toplevel = open_child(&mut koema_comp, &mut a, 200, 100);
+    let child = focused(&koema_comp).unwrap();
+    toplevel.set_parent(None);
+    a.toplevel.destroy();
+    a.xdg_surface.destroy();
+    a.surface.destroy();
+    koema_comp.roundtrip(&mut a.client);
+    assert_eq!(mode(&koema_comp), WindowMode::Floating);
+
+    koema_comp.chord(&TOGGLE_TILING);
+    settle(&mut koema_comp, &mut [&mut b]);
+
+    assert_eq!(mode(&koema_comp), WindowMode::Tiling);
+    assert_eq!(koema_comp.geometry(&b), rect(0, 0, 1280, 720), "alone in the layout");
+    assert!(koema_comp.stacking().contains(&child), "it is there");
+    assert!(!child.is_tiled());
+}
+
+/// So it does sent to another Área de Trabalho in Tiling.
+#[test]
+fn a_child_whose_parent_closed_floats_still_in_another_tiling_area() {
+    let mut koema_comp = new();
+    let (_a, _b, child) = child_left_alone(&mut koema_comp);
+    koema_comp.chord(&NEW_WORKSPACE);
+    koema_comp.chord(&TOGGLE_TILING);
+    koema_comp.chord(&PREVIOUS_WORKSPACE);
+    assert_eq!(focused(&koema_comp).as_ref(), Some(&child));
+
+    koema_comp.chord(&MOVE_TO_NEXT_AREA);
+
+    assert_eq!(koema_comp.state.workspaces[&koema_comp.output].visible, 1);
+    assert_eq!(mode(&koema_comp), WindowMode::Tiling);
+    assert!(koema_comp.stacking().contains(&child), "it is there");
+    assert!(!child.is_tiled());
+}
+
+/// And to another monitor whose Área de Trabalho is in Tiling.
+#[test]
+fn a_child_whose_parent_closed_floats_still_on_another_monitor_in_tiling() {
+    let mut koema_comp = new();
+    let second = koema_comp.add_output(OUTPUT_SIZE);
+    koema_comp.motion(1500.0, 100.0);
+    let mut c = koema_comp.open_app(300, 200);
+    koema_comp.chord(&TOGGLE_TILING);
+    settle(&mut koema_comp, &mut [&mut c]);
+    assert!(koema_comp.window(&c).is_tiled());
+    koema_comp.motion(100.0, 100.0);
+    let (_a, _b, child) = child_left_alone(&mut koema_comp);
+
+    koema_comp.chord(&TO_RIGHT_MONITOR);
+
+    assert_eq!(koema_comp.state.output_of(&child), Some(second));
+    assert!(!child.is_tiled());
+    assert_eq!(koema_comp.geometry(&c), rect(1280, 0, 1280, 720));
 }
 
 /// Found by hand with Firefox (2026-12-02): in a layout only the

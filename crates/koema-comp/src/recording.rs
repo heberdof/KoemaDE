@@ -765,7 +765,7 @@ fn dies_with_its_thread(command: &mut Command) -> &mut Command {
     let parent = std::process::id() as libc::pid_t;
     // SAFETY: only async-signal-safe calls between fork and exec
     unsafe {
-        command.pre_exec(move || {
+        crate::spawn::own_open_files(command).pre_exec(move || {
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
             // one that died before that line sends no signal
             if libc::getppid() != parent {
@@ -962,7 +962,7 @@ fn wait_for(child: &mut Child, limit: Duration) -> bool {
 /// Whether `source` can be opened for a moment, which a Pulse server with no device behind it
 /// refuses.
 fn probe(program: &Path, source: &str) -> bool {
-    let child = Command::new(program)
+    let child = crate::spawn::own_open_files(&mut Command::new(program))
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-f", "pulse", "-i", source])
         .args(["-t", "0.05", "-f", "null", "-"])
         .stdin(Stdio::null())

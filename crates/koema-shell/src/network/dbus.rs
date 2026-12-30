@@ -89,9 +89,11 @@ struct Inner {
     /// answer read after its connection came and went still knows it was there.
     actives: RefCell<HashSet<String>>,
     gone: RefCell<HashSet<String>>,
-    /// Set from a connection asked for until NetworkManager answers: a click meanwhile asks
-    /// nothing.
+    /// Set from a connection asked for until NetworkManager answers: a click meanwhile connects
+    /// to nothing.
     calling: Cell<bool>,
+    /// The connection asked for was given up before NetworkManager answered.
+    given_up: Cell<bool>,
     error: RefCell<Option<String>>,
     /// The Wi-Fi as last seen: an error is about the state it came in, and goes when that
     /// changes.
@@ -117,6 +119,7 @@ impl Source {
             actives: RefCell::default(),
             gone: RefCell::default(),
             calling: Cell::default(),
+            given_up: Cell::default(),
             error: RefCell::default(),
             last: RefCell::default(),
             asked: Cell::default(),
@@ -177,10 +180,14 @@ impl Source {
         self.tell();
     }
 
-    /// A click on the network of `ssid`: connects to it, or leaves it. Nothing while a
-    /// connection asked for is not answered yet.
+    /// A click on the network of `ssid`: connects to it, or leaves it. While a connection asked
+    /// for is not answered yet, only gives up the one on its way.
     pub fn click(&self, ssid: &[u8], secured: bool) {
-        if self.0.calling.get() {
+        let on_its_way = |shown: super::Shown| {
+            (shown.networks.iter())
+                .any(|n| n.ssid == ssid && n.secured == secured && !n.in_use && !n.state.is_empty())
+        };
+        if self.0.calling.get() && !on_its_way(self.shown()) {
             return;
         }
         let ask = super::clicked(&self.service(), *self.0.permissions.borrow(), ssid, secured);
@@ -424,6 +431,7 @@ impl Source {
     /// with `created`, the connection saved for it.
     fn accepted(&self, reply: Result<Variant, String>, created: bool, name: String, login: Login) {
         self.0.calling.set(false);
+        let given_up = self.0.given_up.take();
         match reply {
             Ok(reply) => {
                 let path = |index: usize| reply.try_child_value(index).and_then(|path| object_path(&path));
@@ -441,9 +449,13 @@ impl Source {
                         login,
                         reason: None,
                     });
-                    self.service_changed();
+                    match given_up {
+                        true => self.forget_awaited(),
+                        false => self.service_changed(),
+                    }
                 }
             }
+            Err(_) if given_up => {}
             // the service's words may repeat what it was sent: not shown, not printed
             Err(_) if login != Login::Nothing => {
                 // TRANSLATORS: NetworkManager refused to join a network with the password typed, {network} its name
@@ -501,6 +513,7 @@ impl Source {
     /// The connection on its way is no longer waited for. One saved for it just now would stay
     /// saved for a network never joined, and there is no way here to forget it: it is deleted.
     fn forget_awaited(&self) {
+        self.0.given_up.set(self.0.calling.get());
         // asked anew: what went before is no business of the next answer
         self.0.gone.borrow_mut().clear();
         let awaited = self.0.awaited.borrow_mut().take();
@@ -615,6 +628,7 @@ impl Source {
             } else {
                 *self.0.awaited.borrow_mut() = None;
                 self.0.calling.set(false);
+                self.0.given_up.set(false);
             }
         }
         // an error goes when the Wi-Fi is switched, when a network comes into use or is left,

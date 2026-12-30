@@ -8,10 +8,11 @@ use koema_config::appearance::Accessibility;
 use smithay::{
     backend::input::{InputTime, KeyState},
     input::keyboard::Keycode,
+    reexports::wayland_server::Resource,
     utils::{IsAlive, SERIAL_COUNTER},
 };
 
-use crate::{State, focus::KeyboardFocusTarget};
+use crate::{State, focus::KeyboardFocusTarget, turns::Held};
 
 /// A surface that was already active when the reader came up gets no "activated" event from its
 /// toolkit, and the reader reads nothing of it (seen with the lock and login screens, GTK 4 and
@@ -36,7 +37,8 @@ const NUDGE_AFTER: Duration = Duration::from_millis(2500);
 const NUDGE_AWAY: Duration = Duration::from_millis(400);
 /// How long after a window opens its nudge comes: a window's toolkit is activated before it has
 /// told the accessibility bus of itself (seen in Orca's log as an activation of an object that
-/// is gone), so the reader never hears of the window until it is activated again.
+/// is gone), so the reader never hears of the window until it is activated again. Such a signal,
+/// if Koema Comp hears it, still spares the window its nudge, and its title goes unsaid.
 const NEW_WINDOW_NUDGE_AFTER: Duration = Duration::from_millis(1500);
 /// Most key events held in the gap.
 const MAX_HELD_KEYS: usize = 256;
@@ -109,8 +111,9 @@ impl State {
     }
 
     /// A window opened and has the keyboard: asks for the keyboard to be taken from it and given
-    /// back soon, so that the reader hears its title (see [`NEW_WINDOW_NUDGE_AFTER`]). Not on the
-    /// lock screen or the login screen, which have a nudge of their own.
+    /// back soon, so that the reader hears its title (see [`NEW_WINDOW_NUDGE_AFTER`]), unless it
+    /// is heard to have by then. Not on the lock screen or the login screen, which have a nudge of
+    /// their own.
     pub fn nudge_screen_reader_for_window(&mut self, window: &crate::window::WindowElement) {
         if self.screen_reader_runs() && !self.logind.asleep && !self.login_mode && !self.is_locked() {
             self.end_nudge();
@@ -119,6 +122,18 @@ impl State {
                 Some(KeyboardFocusTarget::Window(window.clone())),
             ));
         }
+    }
+
+    /// Whether the program of `window` told the accessibility bus of a window activated at `since`
+    /// or later. Not known, so no, of an X11 window, whose process is only what it says, and of one
+    /// that reaches that bus through another process (a Flatpak).
+    fn heard_by_the_reader(&self, window: &crate::window::WindowElement, since: Instant) -> bool {
+        window
+            .toplevel()
+            .and_then(|toplevel| toplevel.wl_surface().client())
+            .and_then(|client| client.get_credentials(&self.display_handle).ok())
+            .and_then(|credentials| u32::try_from(credentials.pid).ok())
+            .is_some_and(|pid| self.activations.heard(pid, since))
     }
 
     /// Whether the reader is wanted and running.
@@ -135,14 +150,18 @@ impl State {
         }
     }
 
-    /// What has the keyboard; while the nudge has it away and nobody took it, what it was taken
+    /// What has the keyboard, or is to have it as it is let go (see
+    /// [`hold_the_keyboard`](Self::hold_the_keyboard)); while the nudge has it away and nobody took it, what it was taken
     /// from. Whoever decides where the keyboard goes next asks this, so that the gap changes nothing.
     pub(crate) fn keyboard_focus(&self) -> Option<KeyboardFocusTarget> {
         let away = || match &self.screen_reader_nudge {
             Some(Nudge::Away(_, target, _)) => target.clone(),
             _ => None,
         };
-        self.keyboard().current_focus().or_else(away)
+        match &self.turns.held {
+            Some(Held { to: Some((target, _)), .. }) => target.clone(),
+            _ => self.keyboard().current_focus().or_else(away),
+        }
     }
 
     /// The keyboard was taken from everybody in the session: one the nudge has away goes back to
@@ -162,6 +181,7 @@ impl State {
         target: Option<KeyboardFocusTarget>,
         mut held: Vec<(Keycode, KeyState, InputTime)>,
     ) {
+        self.let_the_keyboard_go();
         let keyboard = self.keyboard();
         // decided from the focus as it is now, before giving it back
         match (keyboard.current_focus(), target) {
@@ -227,6 +247,10 @@ impl State {
         let held = self.reader_keys.hold_start(now);
         let started = !held && self.screen_reader.as_mut().is_some_and(|reader| reader.poll(now));
         self.tell_keys_the_reader();
+        if started {
+            self.activations.reader_started(now);
+        }
+        self.activations.follow(self.screen_reader_runs() && !self.login_mode);
         if started && (self.login_mode || self.is_locked() && self.lock.confirmed) {
             // the reader was just turned on (or came back): the screen is to be announced, even
             // if the user typed before. Keys pressed in the gap are held, so this costs none.
@@ -234,6 +258,9 @@ impl State {
             self.nudge_screen_reader();
         }
         match self.screen_reader_nudge.take() {
+            // it was heard already, and a nudge would only have its title said again
+            Some(Nudge::Wait(at, Some(KeyboardFocusTarget::Window(window))))
+                if now >= at && self.heard_by_the_reader(&window, at - NEW_WINDOW_NUDGE_AFTER) => {}
             Some(Nudge::Wait(at, only)) if now >= at => {
                 // asked a while ago: the reader may be off since, or the user at the keys (a
                 // window that opened is announced whatever was typed before)

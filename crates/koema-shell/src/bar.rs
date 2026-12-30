@@ -11,7 +11,7 @@ mod calendar;
 mod caps_lock_feedback;
 mod capture_bar;
 mod card;
-mod clock;
+pub mod clock;
 pub mod island_keys;
 mod keyboard_layout;
 pub mod keys;

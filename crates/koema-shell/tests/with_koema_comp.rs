@@ -94,9 +94,12 @@ mod ilha_rede;
 mod ilha_teclado;
 // how tall the Painéis of the Ilha are against the room between the Ilha and the Barra
 mod painel_cabe;
+// Tab all the way round the Painéis and the bars, with something in what scrolls and with nothing
+mod tab_lap;
 // the Menu Iniciar's finishing touches
 mod menu_polish;
 mod caps_lock_card;
+mod announcements;
 mod password_window;
 mod pictures;
 mod privacy_widget;
@@ -240,6 +243,8 @@ impl Drop for KoemaComp {
 
 impl KoemaComp {
     fn new() -> Self {
+        // the tests share one process: together they go past the 1024 files a program starts with
+        koema_comp::spawn::raise_open_files();
         let display = Display::<State>::new().unwrap();
         let state = State::new(&display.handle());
         Self {
@@ -298,6 +303,15 @@ impl KoemaComp {
             self.state.send_frame_callbacks(output, true, Instant::now());
         }
         self.display.flush_clients().unwrap();
+    }
+
+    /// Runs Koema Comp for `long`: for what must not happen, which nothing says.
+    fn run_for(&mut self, shell: &mut ShellSupervisor, long: Duration) {
+        let until = Instant::now() + long;
+        while Instant::now() < until {
+            self.turn(shell);
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Runs Koema Comp until `found` gives something, failing after [`TIMEOUT`].
@@ -574,10 +588,17 @@ fn started_as_the_shell(
     seen: Option<&Seen>,
     command: &[&str],
 ) -> ShellSupervisor {
-    let mut args: Vec<String> = ["WAYLAND_DISPLAY", "DISPLAY", "GDK_BACKEND", "GSK_RENDERER"]
-        .iter()
-        .flat_map(|var| ["-u".to_owned(), var.to_string()])
-        .collect();
+    let mut args: Vec<String> = [
+        "WAYLAND_DISPLAY",
+        "DISPLAY",
+        "GDK_BACKEND",
+        "GSK_RENDERER",
+        "GTK_A11Y",
+        "AT_SPI_BUS_ADDRESS",
+    ]
+    .iter()
+    .flat_map(|var| ["-u".to_owned(), var.to_string()])
+    .collect();
     // no test sees the backlight of the machine it runs on: a folder of its own, there only
     // when the test makes it
     args.push(format!(
@@ -714,6 +735,10 @@ fn started_as_the_shell(
     // runtime folder, which a test makes when it wants them (without a catalogue none is written)
     args.push(format!("KOEMA_LOJA_INDICE={}", runtime_dir.join("loja-indice.tsv").display()));
     args.push(format!("KOEMA_LOJA_CATALOGO={}", runtime_dir.join("catalogo").display()));
+    // how long the Loja may take to write it, in seconds, when a test says so
+    if let Ok(limit) = std::fs::read_to_string(runtime_dir.join("loja-limite")) {
+        args.push(format!("KOEMA_LOJA_LIMITE={limit}"));
+    }
     // never the user's ~/.config/koema/
     args.push(format!(
         "XDG_CONFIG_HOME={}",
@@ -752,6 +777,11 @@ fn started_as_the_shell(
             args.push(format!("AT_SPI_BUS_ADDRESS={}", seen.address()));
         }
         None => args.push("GTK_A11Y=none".to_owned()),
+    }
+    // the accessibility of a session of another kind, where a test writes it: these variables alone
+    if let Ok(own) = std::fs::read_to_string(runtime_dir.join("accessibility")) {
+        args.truncate(args.iter().position(|arg| arg.starts_with("GTK_A11Y=")).unwrap());
+        args.extend(own.lines().map(str::to_owned));
     }
     // claro ou escuro is announced in Koema's session (below): never to the developer's dconf
     args.push("GSETTINGS_BACKEND=memory".to_owned());
@@ -2170,10 +2200,11 @@ fn the_calendar_painel_lists_the_notifications_under_the_month() {
     let limpar = koema_comp.run_until(&mut shell, "its button's place", |k, s| {
         let panel = k.panel_with_the_keyboard(s)?;
         let (x, y, w, h) = seen.place(painel().find("button", "Limpar")?)?;
-        // the places of the tree leave out the Painel's padding
+        // the places of the tree leave out the paddings and borders above the button: 20 at the
+        // left, 33 at the top
         Some((
-            f64::from(panel.geometry.loc.x + 16 + x + w / 2),
-            f64::from(panel.geometry.loc.y + 16 + y + h / 2),
+            f64::from(panel.geometry.loc.x + 20 + x + w / 2),
+            f64::from(panel.geometry.loc.y + 33 + y + h / 2),
         ))
     });
     koema_comp.press_and_release(limpar);
@@ -4096,6 +4127,29 @@ fn an_apps_icon_menu_works_from_the_keyboard_and_gives_it_back_to_the_window() {
     let events = app.sync(&mut koema_comp, &mut shell);
     assert!(events.keyboard);
     assert_eq!(events.keys, [KEY_A]);
+
+    // the session locked with the menu open: the shell leaves it open, and at the unlock it has the
+    // keyboard again, arrows and Enter as before
+    open_menu(&mut koema_comp, &mut shell);
+    let lock = app.lock_session(&mut koema_comp, &mut shell);
+    // a frame without the session is what confirms the lock
+    let output = koema_comp.outputs[0].clone();
+    camera::Screen::new(&output).frame(&mut koema_comp.state, false);
+    koema_comp.pause(&mut shell, 1000);
+    assert!(koema_comp.state.is_locked());
+    assert_eq!(koema_comp.bar_menus(&shell), 1, "still open behind the lock");
+    app.unlock_session(lock, &mut koema_comp, &mut shell);
+    koema_comp.run_until(&mut shell, "the menu with the keyboard again", menu_open);
+    for key in [KEY_DOWN, KEY_DOWN, KEY_UP, KEY_ENTER] {
+        koema_comp.type_key(key);
+    }
+    koema_comp.run_until(&mut shell, "Down, Up and Enter unpin the app", |_, _| {
+        pinned::read(&config).unwrap().filter(|apps| apps.is_empty())
+    });
+    koema_comp.run_until(&mut shell, "the menu closed, the window has the keyboard", window_back);
+    let events = app.sync(&mut koema_comp, &mut shell);
+    assert!(events.keyboard);
+    assert_eq!(events.keys, [KEY_A], "no key of the menu reached the window");
 }
 
 /// The bar follows the pinned file when it is saved, by the Painel de
@@ -5158,6 +5212,13 @@ fn a_right_click_on_the_ilha_offers_editar_a_ilha_which_opens_the_painel_on_its_
         koema_comp.run_until(shell, "the Ilha's menu", |k, s| popups(k, s).first().copied())
     };
     let menu = open_menu(&mut koema_comp, &mut shell);
+    // where it was clicked, over the strip the Ilha reserves: only the menus of windows keep off it
+    let click = (centre.0 as i32, centre.1 as i32);
+    assert!((menu.loc.y - click.1).abs() <= 2, "{menu:?}, clicked at {click:?}");
+    assert!(
+        (menu.loc.x + menu.size.w / 2 - click.0).abs() <= 2,
+        "{menu:?}, clicked at {click:?}"
+    );
     let item = (
         f64::from(menu.loc.x + menu.size.w / 2),
         f64::from(menu.loc.y + menu.size.h / 2),
@@ -7699,6 +7760,33 @@ fn sink_input(sound: &private_sound::Sound, app: &str) -> Option<(String, u32, b
 /// centred on the Widget and 12 px from the monitor's edges, with Koema Comp told where it opens
 /// from; the Widget shows it is open. Esc closes it, so does a second click on the Widget, and
 /// the Painel of another Widget takes its place: one at a time.
+/// A Painel never waits without the keyboard, so what it does when a device or a network comes or goes never has to ask
+/// where the keyboard was before somebody left.
+#[test]
+fn a_painel_that_loses_the_keyboard_closes() {
+    let runtime_dir = runtime_dir("painel-sem-teclado");
+    let Some(sound) = private_sound::Sound::start("runtime-painel-sem-teclado", &["a", "b"]) else {
+        return;
+    };
+    pin(&runtime_dir, &[]);
+    island(&runtime_dir, "[[bar]]\nname = \"main\"\nright = [\"volume\", \"quick_settings\"]\n");
+    let seen = Seen::start("shell-painel-sem-teclado");
+    let mut koema_comp = KoemaComp::new();
+    koema_comp.add_monitor("1", (1280, 720));
+    sound.pactl(&["set-sink-volume", "a", "55%"]);
+    let mut shell = real_shell(&runtime_dir, None, None, Some(&seen));
+    let widget = |name: &str| island_window(&seen.screen(), "main", "headless-1").find("button", name).cloned();
+    for name in ["Volume", "Ajustes rápidos"] {
+        let button = koema_comp.run_until(&mut shell, name, |_, _| widget(name));
+        seen.click(&button);
+        koema_comp.run_until(&mut shell, "the Painel", |k, s| k.panel_with_the_keyboard(s));
+        let keyboard = koema_comp.state.seat.get_keyboard().unwrap();
+        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        keyboard.set_focus(&mut koema_comp.state, None, serial);
+        koema_comp.run_until(&mut shell, "the Painel closes", |k, s| k.no_panel(s, None));
+    }
+}
+
 #[test]
 fn a_click_on_the_ilhas_volume_opens_its_painel_one_at_a_time_and_esc_and_a_second_click_close_it() {
     const KEY_ESC: u32 = 1;
@@ -8097,13 +8185,10 @@ fn the_wheel_over_a_programs_slider_scrolls_the_list_and_changes_no_volume() {
             .find("button", "Volume")
             .cloned()
     });
-    // the programs start only now: the players of this server's tests end half a minute after
-    // they start
     for app in apps {
+        // the list is in the order the server had them: each only once the one before is there
         sound.play(app, &[]);
-    }
-    // each at 100%: a new stream of this server starts at 0
-    for app in apps {
+        // at 100%: a new stream of this server starts at 0
         let (index, ..) = koema_comp.run_until(&mut shell, app, |_, _| sink_input(&sound, app));
         sound.pactl(&["set-sink-input-volume", &index, "100%"]);
     }
@@ -8645,6 +8730,423 @@ fn the_wifi_of_the_ajustes_rapidos_follows_networkmanager_and_connects_a_network
     koema_comp.run_until(&mut shell, "the cable on the Ilha", |_, _| {
         on_the_ilha("Rede cabeada")
     });
+}
+
+/// The role and the name of what has the keyboard in `painel`.
+fn with_the_keyboard(painel: &seen::Screen) -> Option<(String, String)> {
+    let nodes = painel.nodes();
+    let node = nodes.iter().rfind(|node| node.focused)?;
+    Some((node.role.clone(), node.name.clone()))
+}
+
+/// The keyboard on the row `title` itself, where Enter and Space do nothing.
+fn on_the_row(title: &str) -> Option<(String, String)> {
+    Some(("group".to_owned(), title.to_owned()))
+}
+
+/// Whether an Enter there does something.
+fn acts(on: &Option<(String, String)>) -> bool {
+    matches!(on, Some((role, _)) if role == "button" || role == "switch")
+}
+
+/// Types Tab until the keyboard is on what is named `name` in the window `window`.
+fn tab_to(koema_comp: &mut KoemaComp, shell: &mut ShellSupervisor, seen: &Seen, window: &str, name: &str) {
+    for _ in 0..12 {
+        let on = koema_comp.run_until(shell, "the window", |_, _| {
+            Some(with_the_keyboard(&seen.screen().window(window)))
+        });
+        if on.is_some_and(|(_, on)| on == name) {
+            return;
+        }
+        koema_comp.type_key(15); // Tab
+        koema_comp.run_for(shell, Duration::from_millis(200));
+    }
+    panic!("Tab never came to {name}");
+}
+
+/// In a list longer than its part of the Ilha's Painel, the network with the keyboard goes far down as
+/// its signal falls: the list scrolls to where it went.
+#[test]
+fn the_network_with_the_keyboard_stays_in_view_while_the_signals_change_the_order() {
+    use private_nm::{Nm, ap};
+    let runtime_dir = runtime_dir("wifi-in-view");
+    pin(&runtime_dir, &[]);
+    island(&runtime_dir, "[[bar]]\nname = \"main\"\nright = [\"network\"]\n");
+    let system = Bus::system(&runtime_dir);
+    let names: Vec<String> = (1..=20).map(|n| format!("Rede {n:02}")).collect();
+    let aps = names.iter().map(|name| ap(name.as_bytes(), 60, true)).collect();
+    let nm = Nm::start(&system.address, Some(true), false, aps, &[]);
+    let seen = Seen::start("shell-wifi-in-view");
+    let mut koema_comp = KoemaComp::new();
+    koema_comp.add_monitor("1", (1280, 720));
+    let mut shell = real_shell(&runtime_dir, None, None, Some(&seen));
+    let widget = koema_comp.run_until(&mut shell, "the Ilha's Widget", |_, _| {
+        (island_window(&seen.screen(), "main", "headless-1"))
+            .find("button", "Rede")
+            .filter(|button| seen.description(button) == "Wi-Fi: sem conexão")
+            .cloned()
+    });
+    seen.click(&widget);
+    koema_comp.run_until(&mut shell, "the Painel", |k, s| k.panel_with_the_keyboard(s));
+    let window = "Rede do monitor headless-1";
+    let painel = || seen.screen().window(window);
+    koema_comp.run_until(&mut shell, "the networks, free to click", |_, _| {
+        painel()
+            .find("button", "Rede 20")
+            .filter(|button| button.sensitive)
+            .cloned()
+    });
+    tab_to(&mut koema_comp, &mut shell, &seen, window, "Rede 02");
+    let place = |painel: &seen::Screen, name: &str| {
+        (painel.nodes().iter()).position(|node| node.role == "button" && node.name == name)
+    };
+    nm.set_strength(2, 10);
+    koema_comp.run_until(&mut shell, "the last", |_, _| {
+        let painel = painel();
+        (place(&painel, "Rede 02") > place(&painel, "Rede 20")).then_some(())
+    });
+    koema_comp.run_for(&mut shell, Duration::from_secs(1));
+    let shown = koema_comp.run_until(&mut shell, "what is shown", |_, _| Some(painel()));
+    assert_eq!(with_the_keyboard(&shown), Some(("button".into(), "Rede 02".into())));
+    // the list ends the Painel, which is no higher than the monitor
+    let (top, bottom) = seen.top_and_bottom(shown.find("button", "Rede 02").unwrap());
+    let (_, end) = seen.top_and_bottom(shown.all("window")[0]);
+    assert!(top >= 0 && bottom <= end, "{top} to {bottom} of {end}: {}", shown.dump());
+}
+
+/// The keyboard on a network of the Ilha's Painel stays on it while the signal of the others
+/// changes their order; an Enter then is for that network. When the network itself goes, the
+/// keyboard is where Enter does nothing, also with no network left, and one Tab goes on.
+#[test]
+fn the_keyboard_stays_on_its_network_while_the_signals_change_the_order() {
+    use private_nm::{Nm, ap};
+    let runtime_dir = runtime_dir("wifi-keyboard");
+    pin(&runtime_dir, &[]);
+    island(&runtime_dir, "[[bar]]\nname = \"main\"\nright = [\"network\"]\n");
+    let system = Bus::system(&runtime_dir);
+    let aps = [b"Antes".as_slice(), b"Casa", b"Depois"].map(|name| ap(name, 60, true));
+    let nm = Nm::start(&system.address, Some(true), false, aps.into(), &[]);
+    let seen = Seen::start("shell-wifi-keyboard");
+    let mut koema_comp = KoemaComp::new();
+    koema_comp.add_monitor("1", (1280, 720));
+    let mut shell = real_shell(&runtime_dir, None, None, Some(&seen));
+    let widget = koema_comp.run_until(&mut shell, "the Ilha's Widget", |_, _| {
+        (island_window(&seen.screen(), "main", "headless-1"))
+            .find("button", "Rede")
+            .filter(|button| seen.description(button) == "Wi-Fi: sem conexão")
+            .cloned()
+    });
+    seen.click(&widget);
+    koema_comp.run_until(&mut shell, "the Painel", |k, s| k.panel_with_the_keyboard(s));
+    let window = "Rede do monitor headless-1";
+    let painel = || seen.screen().window(window);
+    let place = |painel: &seen::Screen, name: &str| {
+        (painel.nodes().iter()).position(|node| node.role == "button" && node.name == name)
+    };
+    let on = |name: &str| Some(("button".to_owned(), name.to_owned()));
+    koema_comp.run_until(&mut shell, "the networks, free to click", |_, _| {
+        painel()
+            .find("button", "Depois")
+            .filter(|button| button.sensitive)
+            .cloned()
+    });
+    tab_to(&mut koema_comp, &mut shell, &seen, window, "Casa");
+
+    // another network's signal rises: it goes to the top, and the keyboard stays
+    nm.set_strength(3, 90);
+    koema_comp.run_until(&mut shell, "another order", |_, _| {
+        let painel = painel();
+        (place(&painel, "Depois") < place(&painel, "Antes")).then_some(())
+    });
+    koema_comp.run_for(&mut shell, Duration::from_millis(300));
+    let shown = koema_comp.run_until(&mut shell, "what is shown", |_, _| Some(painel()));
+    assert_eq!(with_the_keyboard(&shown), on("Casa"), "{}", shown.dump());
+    // Enter is for the network the keyboard is on
+    koema_comp.type_key(28);
+    koema_comp.run_until(&mut shell, "its password asked", |_, _| {
+        painel().says("Senha de Casa").then_some(())
+    });
+    koema_comp.type_key(1); // Esc
+    koema_comp.run_until(&mut shell, "back on the network", |_, _| {
+        (with_the_keyboard(&painel()) == on("Casa")).then_some(())
+    });
+
+    // the network goes, then every other one: Enter does nothing, and one Tab goes on
+    for (gone, name) in [(vec![2], "Casa"), (vec![1, 3], "Depois")] {
+        tab_to(&mut koema_comp, &mut shell, &seen, window, name);
+        for n in gone {
+            nm.remove_ap(n);
+        }
+        koema_comp.run_until(&mut shell, "gone", |_, _| {
+            place(&painel(), name).is_none().then_some(())
+        });
+        koema_comp.run_for(&mut shell, Duration::from_millis(300));
+        let calls = nm.service.calls().len();
+        koema_comp.type_key(28);
+        koema_comp.type_key(57); // Space
+        koema_comp.run_for(&mut shell, Duration::from_millis(300));
+        let shown = koema_comp.run_until(&mut shell, "what is shown", |_, _| Some(painel()));
+        // named, and of a role a screen reader speaks
+        assert_eq!(with_the_keyboard(&shown), on_the_row("Wi-Fi"), "{}", shown.dump());
+        assert!(!shown.dump().contains("Senha de"), "{}", shown.dump());
+        assert_eq!(nm.service.calls().len(), calls);
+        assert!(nm.wifi_enabled());
+        assert!(koema_comp.panel_with_the_keyboard(&shell).is_some());
+        koema_comp.type_key(15); // Tab
+        koema_comp.run_until(&mut shell, "the switch", |_, _| {
+            (with_the_keyboard(&painel()) == Some(("switch".into(), "Wi-Fi".into()))).then_some(())
+        });
+    }
+}
+
+/// The network whose password is being typed in the Ilha's Painel goes, alone, as the last one, with the
+/// Wi-Fi switched off elsewhere or with NetworkManager itself: the rest of what is typed, spaces and an
+/// Enter in it, does nothing.
+#[test]
+fn the_rest_of_a_password_does_nothing_once_its_network_is_gone() {
+    use private_nm::{Nm, ap};
+    let runtime_dir = runtime_dir("wifi-typing");
+    pin(&runtime_dir, &[]);
+    island(&runtime_dir, "[[bar]]\nname = \"main\"\nright = [\"network\"]\n");
+    let system = Bus::system(&runtime_dir);
+    let names = [b"Antes".as_slice(), b"Casa", b"Depois"];
+    let aps = names.map(|name| ap(name, 60, true));
+    let nm = Nm::start(&system.address, Some(true), false, aps.into(), &[]);
+    let seen = Seen::start("shell-wifi-typing");
+    let mut koema_comp = KoemaComp::new();
+    koema_comp.add_monitor("1", (1280, 720));
+    let mut shell = real_shell(&runtime_dir, None, None, Some(&seen));
+    let widget = koema_comp.run_until(&mut shell, "the Ilha's Widget", |_, _| {
+        (island_window(&seen.screen(), "main", "headless-1"))
+            .find("button", "Rede")
+            .filter(|button| seen.description(button) == "Wi-Fi: sem conexão")
+            .cloned()
+    });
+    seen.click(&widget);
+    koema_comp.run_until(&mut shell, "the Painel", |k, s| k.panel_with_the_keyboard(s));
+    let painel = || seen.screen().window("Rede do monitor headless-1");
+    let free = |name: &str| painel().find("button", name).filter(|button| button.sensitive).cloned();
+    let wifi = |on: bool| {
+        let name = "org.freedesktop.NetworkManager";
+        let on = glib::variant::ToVariant::to_variant(&on);
+        nm.service.set("/org/freedesktop/NetworkManager", name, "WirelessEnabled", on);
+    };
+    let mut found = Vec::new();
+    let cases = ["alone", "the last", "with the Wi-Fi", "with the service"];
+    for case in cases {
+        let casa = koema_comp.run_until(&mut shell, "the network, free to click", |_, _| {
+            free("Depois").and(free("Casa"))
+        });
+        if case == "the last" {
+            nm.remove_ap(1);
+            nm.remove_ap(3);
+            koema_comp.run_until(&mut shell, "only one", |_, _| free("Depois").is_none().then_some(()));
+        }
+        seen.click(&casa);
+        let field = koema_comp.run_until(&mut shell, "the field, with the keyboard", |_, _| {
+            (painel().nodes().iter())
+                .find(|node| node.name == "Senha de Casa" && node.role != "label" && node.focused)
+                .cloned()
+        });
+        koema_comp.type_text("comeco");
+        koema_comp.run_until(&mut shell, "typed", |_, _| (seen.text(&field).chars().count() == 6).then_some(()));
+        match case {
+            "with the Wi-Fi" => wifi(false),
+            "with the service" => nm.service.quit(),
+            _ => nm.remove_ap(2),
+        }
+        koema_comp.run_until(&mut shell, "gone", |_, _| (!painel().says("Senha de Casa")).then_some(()));
+        koema_comp.run_for(&mut shell, Duration::from_millis(300));
+        let keyboard = with_the_keyboard(&painel());
+        let calls = nm.service.calls().len();
+        koema_comp.type_text("resto");
+        koema_comp.type_key(57); // Space
+        koema_comp.type_text("da");
+        koema_comp.type_key(57);
+        koema_comp.type_text("senha");
+        koema_comp.type_key(28); // Enter
+        koema_comp.run_for(&mut shell, Duration::from_millis(500));
+        let after = painel();
+        let asked = nm.service.calls().split_off(calls);
+        let open = koema_comp.panel_with_the_keyboard(&shell).is_some();
+        let asks = after.dump().contains("Senha de");
+        found.push((case, keyboard, with_the_keyboard(&after), open, asks, asked));
+        if case == "with the service" {
+            break;
+        }
+        // as it was
+        koema_comp.type_key(1); // Esc
+        koema_comp.run_for(&mut shell, Duration::from_millis(300));
+        wifi(true);
+        for (n, name) in (1..).zip(names) {
+            if case == "the last" || (case == "alone" && n == 2) {
+                nm.add_ap(n, ap(name, 60, true));
+            }
+        }
+        if koema_comp.panel_with_the_keyboard(&shell).is_none() {
+            seen.click(&widget);
+            koema_comp.run_until(&mut shell, "the Painel again", |k, s| k.panel_with_the_keyboard(s));
+        }
+    }
+    let want = |case| {
+        // a row that is off cannot have the keyboard: then nothing has it
+        let on = if case == "with the service" { None } else { on_the_row("Wi-Fi") };
+        (case, on.clone(), on, true, false, Vec::<String>::new())
+    };
+    assert_eq!(found, cases.map(want));
+}
+
+/// Enter sends the password and the field goes: a second Enter presses nothing.
+#[test]
+fn a_second_enter_after_a_password_presses_nothing() {
+    use private_nm::{Nm, ap};
+    let runtime_dir = runtime_dir("wifi-second-enter");
+    pin(&runtime_dir, &[]);
+    island(&runtime_dir, "[[bar]]\nname = \"main\"\nright = [\"network\"]\n");
+    let system = Bus::system(&runtime_dir);
+    let nm = Nm::start(&system.address, Some(true), false, vec![ap(b"Casa", 60, true)], &[]);
+    let seen = Seen::start("shell-wifi-second-enter");
+    let mut koema_comp = KoemaComp::new();
+    koema_comp.add_monitor("1", (1280, 720));
+    let mut shell = real_shell(&runtime_dir, None, None, Some(&seen));
+    let widget = koema_comp.run_until(&mut shell, "the Ilha's Widget", |_, _| {
+        (island_window(&seen.screen(), "main", "headless-1"))
+            .find("button", "Rede")
+            .filter(|button| seen.description(button) == "Wi-Fi: sem conexão")
+            .cloned()
+    });
+    seen.click(&widget);
+    koema_comp.run_until(&mut shell, "the Painel", |k, s| k.panel_with_the_keyboard(s));
+    let painel = || seen.screen().window("Rede do monitor headless-1");
+    let casa = koema_comp.run_until(&mut shell, "the network, free to click", |_, _| {
+        painel().find("button", "Casa").filter(|button| button.sensitive).cloned()
+    });
+    seen.click(&casa);
+    koema_comp.run_until(&mut shell, "the field, with the keyboard", |_, _| {
+        (painel().nodes().iter())
+            .any(|node| node.name == "Senha de Casa" && node.role != "label" && node.focused)
+            .then_some(())
+    });
+    koema_comp.type_text("senhacerta");
+    koema_comp.type_key(28); // Enter
+    koema_comp.run_until(&mut shell, "sent", |_, _| {
+        (nm.service.calls().iter())
+            .any(|call| call.ends_with(" AddAndActivateConnection"))
+            .then_some(())
+    });
+    koema_comp.run_for(&mut shell, Duration::from_millis(300));
+    assert_eq!(with_the_keyboard(&painel()), on_the_row("Wi-Fi"));
+    koema_comp.type_key(28);
+    koema_comp.run_for(&mut shell, Duration::from_millis(500));
+    assert!(koema_comp.panel_with_the_keyboard(&shell).is_some(), "the Painel closed");
+}
+
+/// A Bluetooth Painel open from the Ilha with the paired devices Fone, Mouse and Teclado, and the
+/// keyboard on Mouse.
+fn on_a_device(name: &str) -> (Bus, private_bluez::Bluez, Seen, KoemaComp, ShellSupervisor) {
+    use private_bluez::{Bluez, device};
+    let runtime_dir = runtime_dir(name);
+    pin(&runtime_dir, &[]);
+    let bar = "[[bar]]\nname = \"main\"\nright = [\"bluetooth\"]\n";
+    island(&runtime_dir, bar);
+    let system = Bus::system(&runtime_dir);
+    let devices = vec![
+        device("Fone", "audio-headset", true, false),
+        device("Mouse", "input-mouse", true, false),
+        device("Teclado", "input-keyboard", true, false),
+    ];
+    let bluez = Bluez::start(&system.address, Some("on"), devices);
+    let seen = Seen::start(&format!("shell-{name}"));
+    let mut koema_comp = KoemaComp::new();
+    koema_comp.add_monitor("1", (1280, 720));
+    let mut shell = real_shell(&runtime_dir, None, None, Some(&seen));
+    let widget = koema_comp.run_until(&mut shell, "the Ilha's Widget", |_, _| {
+        (island_window(&seen.screen(), "main", "headless-1"))
+            .find("button", "Bluetooth")
+            .cloned()
+    });
+    seen.click(&widget);
+    koema_comp.run_until(&mut shell, "the Painel", |k, s| k.panel_with_the_keyboard(s));
+    koema_comp.run_until(&mut shell, "the devices", |_, _| {
+        let painel = seen.screen().window(BLUETOOTH);
+        painel.find("button", "Teclado").cloned()
+    });
+    tab_to(&mut koema_comp, &mut shell, &seen, BLUETOOTH, "Mouse");
+    (system, bluez, seen, koema_comp, shell)
+}
+
+const BLUETOOTH: &str = "Bluetooth do monitor headless-1";
+
+/// The methods called on the devices, in order.
+fn device_calls(bluez: &private_bluez::Bluez) -> Vec<String> {
+    let mut calls = bluez.service.calls();
+    calls.retain(|call| call.ends_with("onnect"));
+    calls
+}
+
+/// The keyboard on a device stays on it while others come and go; when the device itself goes, it
+/// is where Enter does nothing.
+#[test]
+fn the_keyboard_stays_on_its_device_while_others_come_and_go() {
+    let (_system, bluez, seen, mut koema_comp, mut shell) = on_a_device("bluetooth-keyboard");
+    let painel = || seen.screen().window(BLUETOOTH);
+    // one comes above it, and one goes
+    let caixa = private_bluez::device("Caixa", "audio-speakers", true, false);
+    bluez.arrives(4, caixa);
+    bluez.gone(1);
+    koema_comp.run_until(&mut shell, "another list", |_, _| {
+        let painel = painel();
+        (painel.find("button", "Caixa").is_some() && painel.find("button", "Fone").is_none()).then_some(())
+    });
+    koema_comp.run_for(&mut shell, Duration::from_millis(300));
+    let on = koema_comp.run_until(&mut shell, "what is shown", |_, _| {
+        Some(with_the_keyboard(&painel()))
+    });
+    assert_eq!(on, Some(("button".to_owned(), "Mouse".to_owned())));
+
+    bluez.gone(2);
+    koema_comp.run_until(&mut shell, "gone", |_, _| {
+        painel().find("button", "Mouse").is_none().then_some(())
+    });
+    koema_comp.run_for(&mut shell, Duration::from_millis(300));
+    koema_comp.type_key(28);
+    koema_comp.type_key(57); // Space
+    koema_comp.run_for(&mut shell, Duration::from_millis(300));
+    let on = koema_comp.run_until(&mut shell, "what is shown", |_, _| {
+        Some(with_the_keyboard(&painel()))
+    });
+    assert_eq!(on, on_the_row("Bluetooth"));
+    assert!(device_calls(&bluez).is_empty() && bluez.powered());
+    koema_comp.type_key(15); // Tab
+    koema_comp.run_until(&mut shell, "the switch", |_, _| {
+        (with_the_keyboard(&painel()) == Some(("switch".into(), "Bluetooth".into()))).then_some(())
+    });
+}
+
+/// A device that is connecting takes no click, and does not hand the keyboard to another: a second
+/// Enter meanwhile connects nothing else.
+#[test]
+fn a_second_enter_while_a_device_connects_is_for_no_other_device() {
+    let (_system, bluez, seen, mut koema_comp, mut shell) = on_a_device("bluetooth-trying");
+    let painel = || seen.screen().window(BLUETOOTH);
+    bluez.script.lock().unwrap().connect = private_bluez::Connect::Waits;
+    koema_comp.type_key(28);
+    koema_comp.run_until(&mut shell, "trying", |_, _| {
+        painel()
+            .find("button", "Mouse")
+            .filter(|button| !button.sensitive)
+            .cloned()
+    });
+    koema_comp.run_for(&mut shell, Duration::from_millis(300));
+    let on = koema_comp.run_until(&mut shell, "what is shown", |_, _| {
+        Some(with_the_keyboard(&painel()))
+    });
+    koema_comp.type_key(28);
+    koema_comp.type_key(57); // Space
+    koema_comp.run_for(&mut shell, Duration::from_millis(300));
+    let only = vec![format!("{} Connect", private_bluez::device_path(2))];
+    assert_eq!(device_calls(&bluez), only, "the keyboard was on {on:?}");
+    assert!(!acts(&on) && bluez.powered(), "{on:?}");
 }
 
 /// A new network with a password, joined from the row with the keyboard.

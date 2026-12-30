@@ -7,6 +7,13 @@
 //! points it at a folder of the test, never the user's `~/.config/koema/`. What the Painel
 //! shows is not seen here.
 
+/// [`KoemaComp::saved`], which says the condition when it never comes.
+macro_rules! saved {
+    ($koema_comp:expr, $painel:expr, $file:expr, $is:expr) => {
+        $koema_comp.saved($painel, $file, stringify!($is), $is)
+    };
+}
+
 #[path = "../../koema-shell/tests/short_dir/mod.rs"]
 mod short_dir;
 
@@ -57,7 +64,13 @@ mod title_buttons;
 // pictures and dumps of the eleven pages of a service, not compared
 mod service_pictures;
 
+// a question that comes under a second Enter
+mod second_enter;
+mod focus_rings;
+mod ring;
 mod focus_within;
+
+mod enter_twice;
 
 mod fontes_page;
 // the fade at the cut edge of the Ilha's preview
@@ -108,6 +121,8 @@ mod private_packagekit;
 #[allow(dead_code)]
 #[path = "../../koema-shell/tests/private_power/mod.rs"]
 mod private_power;
+
+mod announcements;
 #[allow(dead_code)]
 #[path = "../../koema-shell/tests/private_polkit/mod.rs"]
 mod private_polkit;
@@ -176,6 +191,8 @@ struct KoemaComp {
 
 impl KoemaComp {
     fn new() -> Self {
+        // the tests share one process: together they go past the 1024 files a program starts with
+        koema_comp::spawn::raise_open_files();
         let display = Display::<State>::new().unwrap();
         let mut state = State::new(&display.handle());
         let properties = PhysicalProperties {
@@ -215,7 +232,7 @@ impl KoemaComp {
         painel: &mut Painel,
         log: &Path,
         what: &str,
-        mut done: impl FnMut(&Self) -> bool,
+        mut done: impl FnMut(&mut Self) -> bool,
     ) {
         let deadline = Instant::now() + TIMEOUT;
         while !done(self) {
@@ -438,10 +455,17 @@ fn painel(
     };
     let dh = &mut koema_comp.state.display_handle;
     dh.insert_client(server_end, Arc::new(data)).unwrap();
-    let mut args: Vec<String> = ["WAYLAND_DISPLAY", "DISPLAY", "GDK_BACKEND", "GSK_RENDERER"]
-        .iter()
-        .flat_map(|var| ["-u".to_owned(), var.to_string()])
-        .collect();
+    let mut args: Vec<String> = [
+        "WAYLAND_DISPLAY",
+        "DISPLAY",
+        "GDK_BACKEND",
+        "GSK_RENDERER",
+        "GTK_A11Y",
+        "AT_SPI_BUS_ADDRESS",
+    ]
+    .iter()
+    .flat_map(|var| ["-u".to_owned(), var.to_string()])
+    .collect();
     if !inside {
         args.extend(["-u".to_owned(), "KOEMA_COMP_SOCKET".to_owned()]);
     }
@@ -509,6 +533,10 @@ fn painel(
         runtime_dir.join("flatpak-ajudante").display()
     ));
     args.push(format!("KOEMA_PAINEL_PROC={}", runtime_dir.join("proc").display()));
+    // the running kernel's modules: there, until the test takes them away
+    std::fs::create_dir_all(runtime_dir.join("kernel")).unwrap();
+    std::fs::write(runtime_dir.join("kernel/modules.order"), "").unwrap();
+    args.push(format!("KOEMA_PAINEL_KERNEL={}", runtime_dir.join("kernel").display()));
     if let Ok(port) = std::fs::read_to_string(runtime_dir.join("rede-local")) {
         args.push(format!("KOEMA_PAINEL_REDE_LOCAL={}", port.trim()));
     }
@@ -589,6 +617,11 @@ fn painel(
         }
         None => args.push("GTK_A11Y=none".to_owned()),
     }
+    // the accessibility of a session of another kind, where a test writes it: these variables alone
+    if let Ok(own) = std::fs::read_to_string(runtime_dir.join("accessibility")) {
+        args.truncate(args.iter().position(|arg| arg.starts_with("GTK_A11Y=")).unwrap());
+        args.extend(own.lines().map(str::to_owned));
+    }
     args.push("GSETTINGS_BACKEND=memory".to_owned());
     // a test that runs outside the Koema's session (the window mode) writes its desktop here
     let desktop = std::fs::read_to_string(runtime_dir.join("desktop")).unwrap_or("Koema".to_owned());
@@ -608,20 +641,25 @@ fn painel(
     if let Ok(language) = std::fs::read_to_string(runtime_dir.join("locale-language")) {
         args.push(format!("LANGUAGE={}", language.trim()));
     }
+    // the disk that a test holds, where it writes its variables
+    if let Ok(disk) = std::fs::read_to_string(runtime_dir.join("slow-disk")) {
+        args.extend(disk.lines().map(str::to_owned));
+    }
     // what a test wants the Painel started with besides the folder (word by word, unquoted)
     let extra = std::fs::read_to_string(runtime_dir.join("painel-args")).unwrap_or_default();
     args.push(format!("KOEMA_PAINEL_ARGS={}", extra.trim()));
     args.push("sh".to_owned());
     args.push("-c".to_owned());
     args.push(r#"exec "$0" --config-dir "$1" $KOEMA_PAINEL_ARGS 2>"$2""#.to_owned());
-    args.push(env!("CARGO_BIN_EXE_koema-painel").to_owned());
+    // by another name, if the test links it so: GTK tells it as the app's, and to the Barra it is another
+    let renamed = runtime_dir.join("outro-programa");
+    let program = if renamed.exists() { renamed } else { env!("CARGO_BIN_EXE_koema-painel").into() };
+    args.push(program.display().to_string());
     args.push(config.display().to_string());
     args.push(log.display().to_string());
-    let child = Command::new("env")
-        .args(args)
-        .stdin(Stdio::from(OwnedFd::from(client_end)))
-        .spawn_tied()
-        .unwrap();
+    let mut command = Command::new("env");
+    command.args(args).stdin(Stdio::from(OwnedFd::from(client_end)));
+    let child = koema_comp::spawn::own_open_files(&mut command).spawn_tied().unwrap();
     Painel {
         child,
         ended: None,
@@ -799,6 +837,7 @@ fn the_painel_started_by_the_tests_has_a_home_of_its_own() {
     // not the real ones (no `KOEMA_PAINEL_REDE_LOCAL` unless a test starts its own server)
     assert_eq!(var("KOEMA_PAINEL_FLATPAK"), Some(runtime_dir.join("flatpak-ajudante")));
     assert_eq!(var("KOEMA_PAINEL_PROC"), Some(runtime_dir.join("proc")));
+    assert_eq!(var("KOEMA_PAINEL_KERNEL"), Some(runtime_dir.join("kernel")));
     assert_eq!(var("KOEMA_PAINEL_REDE_LOCAL"), None);
     assert_eq!(var("KOEMA_PAINEL_AUR"), None);
     assert_eq!(var("KOEMA_PAINEL_PACMAN"), Some(runtime_dir.join("pacman-local")));
@@ -829,6 +868,32 @@ impl KoemaComp {
         // and the Painel's own reload of the file it watches, after the save settles
         self.wait(painel, Duration::from_millis(500));
         std::fs::read_to_string(file).unwrap_or_default()
+    }
+}
+
+impl KoemaComp {
+    /// `file` once it is there and `is` holds of it, which must come: called by [`saved!`], which says
+    /// `expected`. What was just chosen is on the screen before it is on the disk: the pages show the
+    /// file with the changes that wait, and a thread writes them.
+    #[track_caller]
+    fn saved(&mut self, painel: &mut Painel, file: &Path, expected: &str, is: impl Fn(&str) -> bool) -> String {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let now = std::fs::read_to_string(file);
+            if let Ok(text) = &now
+                && is(text)
+            {
+                return text.clone();
+            }
+            assert!(
+                Instant::now() < deadline && painel.ended.is_none(),
+                "{} is not as chosen within {TIMEOUT:?}; Painel {:?}\nexpected: {expected}\nit has: {now:?}",
+                file.display(),
+                painel.ended,
+            );
+            self.turn(painel);
+            thread::sleep(Duration::from_millis(5)); // pacing only
+        }
     }
 }
 
@@ -1203,7 +1268,9 @@ fn an_action_is_recorded_takes_anothers_keys_is_left_without_and_goes_back() {
         koema_comp.wait(&mut painel, pause);
         koema_comp.shows(&mut painel, &seen, "Restaurar a janela", then, None);
     }
+    koema_comp.restarts(&mut painel, &config, &seen);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "nothing recorded");
+    koema_comp.go(&mut painel, &seen, "restaurar a janela");
 
     // a combination of Koema Comp's own: the recorder gets it, the Painel's window is not
     // maximized, and the Painel asks before taking it from the other action
@@ -1256,6 +1323,7 @@ fn an_action_is_recorded_takes_anothers_keys_is_left_without_and_goes_back() {
         !page.says(question)
     });
     koema_comp.shows(&mut painel, &seen, "Maximizar a janela", "Nenhum", None);
+    koema_comp.restarts(&mut painel, &config, &seen);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), taken);
 
     // Deixar sem atalho, beside the recorder
@@ -1440,6 +1508,7 @@ fn a_shortcut_of_the_users_is_made_edited_and_deleted_and_all_go_at_once() {
     koema_comp.type_key(&mut painel, SPACE);
     koema_comp.wait(&mut painel, Duration::from_secs(1));
     says(&mut koema_comp, &mut painel, &[], &[refused]);
+    koema_comp.restarts(&mut painel, &config, &seen);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), both, "refused");
 
     // the card's Voltar ao padrão, before the shortcut's Editar, asks; Cancelar has the keyboard
@@ -1464,6 +1533,7 @@ fn a_shortcut_of_the_users_is_made_edited_and_deleted_and_all_go_at_once() {
     koema_comp.type_key(&mut painel, SPACE);
     koema_comp.wait(&mut painel, Duration::from_secs(1));
     says(&mut koema_comp, &mut painel, &["Alt+Return"], &[question]);
+    koema_comp.restarts(&mut painel, &config, &seen);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), both, "cancelled");
     koema_comp.go(&mut painel, &seen, "seus atalhos");
     koema_comp.chord(&mut painel, &[SHIFT, TAB]);
@@ -1489,9 +1559,14 @@ fn save(file: &Path, text: &str) {
 }
 
 /// `dump` without the lines of a clock to the second (`dd/mm/aaaa HH:MM:SS`, as the Data e hora page
-/// shows, moving each second) and without the countdown of "Manter esta configuração?" (its
-/// seconds move each second too): two readings a second or more apart are never the same with them.
+/// shows, moving each second) and without the countdown of "Manter esta configuração?", in the three
+/// languages (its seconds move each second too): two readings a second or more apart are never the same with them.
 fn without_the_clock(dump: &str) -> String {
+    const COUNTDOWN: [&str; 3] = [
+        "a anterior volta em",
+        "the previous one returns in",
+        "se restaura la anterior en",
+    ];
     let is_clock = |line: &str| {
         let Some(text) = line.strip_suffix('"') else {
             return false;
@@ -1505,7 +1580,7 @@ fn without_the_clock(dump: &str) -> String {
                 == "00/00/0000 00:00:00"
     };
     dump.lines()
-        .filter(|line| !is_clock(line) && !line.contains("a anterior volta em"))
+        .filter(|line| !is_clock(line) && !COUNTDOWN.iter().any(|text| line.contains(text)))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -1643,7 +1718,7 @@ fn the_teclado_and_mouse_pages_show_the_file_as_it_is_saved_under_them() {
     seen.click(page.find("button", "Tirar da lista: Dhivehi").unwrap());
     let page = koema_comp.until(&mut painel, &seen, "three layouts", |page| !page.says("Dhivehi"));
     assert!(page.find("search box", search).unwrap().sensitive);
-    assert!(!std::fs::read_to_string(&file).unwrap().contains("mv"));
+    saved!(koema_comp, &mut painel, &file, |text| !text.contains("mv"));
 
     // a layout XKB lacks is marked, with what Koema Comp does with the list
     save(&file, &layouts(", variant = \"nao-existe\""));
@@ -1740,7 +1815,7 @@ fn the_teclado_and_mouse_pages_show_the_file_as_it_is_saved_under_them() {
     let page = koema_comp.until(&mut painel, &seen, "its Voltar ao padrão lit", lit);
     seen.click(page.find("button", reset).unwrap());
     let page = koema_comp.until(&mut painel, &seen, "its Voltar ao padrão off", |page| !lit(page));
-    assert!(!std::fs::read_to_string(&file).unwrap().contains("speed"));
+    saved!(koema_comp, &mut painel, &file, |text| !text.contains("speed"));
     assert!(!page.find("slider", speed).unwrap().sensitive);
     assert_eq!(painel.ended, None);
 }
@@ -1766,7 +1841,6 @@ fn the_temas_and_barra_de_tarefas_pages_show_and_write_what_is_chosen() {
         std::fs::create_dir_all(runtime_dir.join("config/koema/themes")).unwrap();
     });
     let shell = config.join("shell.toml");
-    let read = |file: &Path| std::fs::read_to_string(file).unwrap_or_default();
     let tema = "toggle button";
     // a Tema's row has a sample of the bar when it has the sample's clock (the hour and the date,
     // two labels) and its two Áreas de Trabalho, which are toggle buttons too, and its own name
@@ -1804,7 +1878,7 @@ fn the_temas_and_barra_de_tarefas_pages_show_and_write_what_is_chosen() {
         "Koema Claro chosen, with the keyboard",
         |page| chosen(page) == ["Koema Claro"] && page.find(tema, "Koema Claro").is_some_and(|b| b.focused),
     );
-    assert_eq!(read(&shell), "theme = \"Koema Claro\"\n");
+    saved!(koema_comp, &mut painel, &shell, |text| text == "theme = \"Koema Claro\"\n");
     seen.click(page.find(tema, "Koema Escuro").unwrap());
     koema_comp.until(&mut painel, &seen, "Koema Escuro again", |page| {
         chosen(page) == ["Koema Escuro"]
@@ -1846,14 +1920,14 @@ fn the_temas_and_barra_de_tarefas_pages_show_and_write_what_is_chosen() {
     koema_comp.until(&mut painel, &seen, "Koema Claro chosen", |page| {
         chosen(page) == ["Koema Claro"] && page.find("button", reset).is_some_and(|b| b.sensitive)
     });
-    assert_eq!(read(&shell), "theme = \"Koema Claro\"\n");
+    saved!(koema_comp, &mut painel, &shell, |text| text == "theme = \"Koema Claro\"\n");
     // the one with the error is written too, and the page says the bar stays as it was
     let stays = "O Tema escolhido tem um erro: a barra continua com o que estava em vigor.";
     seen.click(page.find(tema, "quebrado.css").unwrap());
     koema_comp.until(&mut painel, &seen, "the chosen Tema's error", |page| {
         chosen(page) == ["quebrado.css"] && page.names("label").iter().any(|label| label.starts_with(stays))
     });
-    assert_eq!(read(&shell), "theme = \"quebrado.css\"\n");
+    saved!(koema_comp, &mut painel, &shell, |text| text == "theme = \"quebrado.css\"\n");
     // the reset: no Tema chosen is Koema Escuro, the note gone too
     seen.click(page.find("button", reset).unwrap());
     koema_comp.until(&mut painel, &seen, "Koema Escuro, the default", |page| {
@@ -1861,7 +1935,7 @@ fn the_temas_and_barra_de_tarefas_pages_show_and_write_what_is_chosen() {
             && !page.names("label").iter().any(|label| label.starts_with(stays))
             && page.find("button", reset).is_some_and(|b| !b.sensitive)
     });
-    assert!(!read(&shell).contains("theme"), "{}", read(&shell));
+    saved!(koema_comp, &mut painel, &shell, |text| !text.contains("theme"));
 
     // Barra de Tarefas: the drawn bar and the list have the pinned apps, in the file's order
     let pinned = config.join(koema_shell::pinned::FILE);
@@ -1888,13 +1962,14 @@ fn the_temas_and_barra_de_tarefas_pages_show_and_write_what_is_chosen() {
     let page = koema_comp.until(&mut painel, &seen, "alfa after beta", |page| {
         order(page) == both(&[beta, alfa, gama])
     });
-    let text = read(&pinned);
-    assert!(text.find(beta) < text.find(alfa), "{text}");
+    saved!(koema_comp, &mut painel, &pinned, |text| {
+        text.contains(beta) && text.find(beta) < text.find(alfa)
+    });
     click(&page, "Tirar da barra: koema-test-beta");
     let page = koema_comp.until(&mut painel, &seen, "beta out", |page| {
         order(page) == both(&[alfa, gama])
     });
-    assert!(!read(&pinned).contains(beta));
+    saved!(koema_comp, &mut painel, &pinned, |text| !text.contains(beta));
     // back to the default apps: none of the test's is one
     click(&page, "Voltar ao padrão: Aplicativos fixados");
     let page = koema_comp.until(&mut painel, &seen, "the default apps", |page| {
@@ -1906,8 +1981,8 @@ fn the_temas_and_barra_de_tarefas_pages_show_and_write_what_is_chosen() {
             .unwrap()
             .sensitive
     );
-    // which default apps show depends on what the machine has installed
-    assert_eq!(read(&pinned).trim(), "", "the key is gone");
+    // which default apps show depends on what the machine has installed; the key is gone
+    saved!(koema_comp, &mut painel, &pinned, |text| text.trim().is_empty());
 
     // the clock: 12 hours without the date, and back, on the drawn bar too
     let clock = |page: &seen::Screen| -> String {
@@ -2011,7 +2086,9 @@ fn lease(file: &std::fs::File, kind: std::ffi::c_int) {
 }
 
 /// Holds the next save of `file` until [`let_saves_go`], as a disk that is busy: the test has the
-/// lease of the file the save writes first, and whoever opens it waits for the lease to be given up.
+/// lease of the file the save writes first, and whoever opens it waits for the lease to be given up. The
+/// kernel ends the wait after 45 s (`/proc/sys/fs/lease-break-time`), and the save goes on by itself:
+/// what a loaded machine takes longer to do meanwhile is for [`stall_the_disk`].
 fn hold_saves(file: &Path) -> Held {
     // SAFETY: SIG_IGN (1); the kernel tells the lease is wanted with SIGIO, which would end the test
     unsafe { signal(29, 1) };
@@ -2033,6 +2110,21 @@ fn let_saves_go(held: &Held) {
 /// The next save of `file` finds the disk full.
 fn fill_the_disk(file: &Path) {
     std::os::unix::fs::symlink("/dev/full", made_first(file)).unwrap();
+}
+
+/// The next save of `file` waits, however long, for [`let_it_fail`], and then fails: the file it writes
+/// first is a FIFO, whose opening waits for a reader.
+fn stall_the_disk(file: &Path) {
+    let made = Command::new("mkfifo").arg(made_first(file)).status().unwrap();
+    assert!(made.success());
+}
+
+/// The stalled save of `file` fails, now or when it comes, and with it those of the file that wait.
+fn let_it_fail(file: &Path) {
+    let fifo = made_first(file);
+    // the opening waits for the save; what it writes is refused if the reader is gone by then, and
+    // if not its sync is, for a FIFO has none
+    thread::spawn(move || std::fs::File::open(fifo).map(drop));
 }
 
 /// Why no save goes in.
@@ -2067,28 +2159,6 @@ fn protect(folder: &Path, on: bool) {
     use std::os::unix::fs::PermissionsExt;
     let mode = if on { 0o555 } else { 0o755 };
     std::fs::set_permissions(folder, PermissionsExt::from_mode(mode)).unwrap();
-}
-
-/// Opens again the folders of the test of this name when it ends and, if it passed, takes them out: a name
-/// with the process's number is not made anew by the next run. One that failed leaves them to be read.
-struct Removed(String);
-
-impl Drop for Removed {
-    fn drop(&mut self) {
-        let folder = |kind: &str| Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{kind}-{}", self.0));
-        let runtime = folder("runtime");
-        for protected in [runtime.join("config"), runtime.join("config/koema")] {
-            if protected.exists() {
-                protect(&protected, false);
-            }
-        }
-        if std::thread::panicking() {
-            return;
-        }
-        for folder in [runtime, folder("bus")] {
-            let _ = std::fs::remove_dir_all(folder);
-        }
-    }
 }
 
 /// The notice of a save the disk refused.
@@ -2322,10 +2392,18 @@ fn a_page_chosen_by_a_screen_reader_keeps_the_painel_open() {
 
 #[test]
 fn a_text_put_with_no_key_keeps_the_painel_open() {
-    used_again("fecha-texto", |koema_comp, painel, seen| {
-        let page = koema_comp.read(painel, seen);
-        seen.put(page.find("search box", SEARCH).unwrap(), "wi");
-    });
+    let (mut koema_comp, mut painel, _, seen, _first) = close_with_a_rule_unsaved("fecha-texto", false);
+    acted_on(
+        (&mut koema_comp, &mut painel, &seen),
+        "the text",
+        |koema_comp, painel| {
+            // only a text put where the keyboard is counts as the user's
+            koema_comp.chord(painel, &[CTRL, F]);
+            let page = koema_comp.focus_on(painel, &seen, SEARCH);
+            page.find("search box", SEARCH).unwrap().clone()
+        },
+        |search| seen.put(search, "wi"),
+    );
 }
 
 fn used_again(name: &str, using: impl FnOnce(&mut KoemaComp, &mut Painel, &Seen)) {
@@ -2556,13 +2634,22 @@ fn closing_the_painel_waits_for_a_rule_taken_out() {
     }
 }
 
-/// The session ended meanwhile: the Painel goes with Koema Comp, and waits for no disk.
+/// What the journal says of a disk that did not answer before the end.
+const LATE: &str = "o disco não respondeu a tempo";
+
+/// The session ended meanwhile: the Painel goes with Koema Comp, waits for no disk, and leaves in the
+/// journal which files may lack their last change.
 #[test]
 fn a_painel_that_waits_to_close_does_not_hold_the_end_of_the_session() {
-    let (koema_comp, painel, _, _seen, first) = close_with_a_rule_unsaved("fecha-sessao", false);
+    let (koema_comp, painel, file, _seen, first) = close_with_a_rule_unsaved("fecha-sessao", false);
     assert_eq!(koema_comp.state.space.elements().count(), 1, "it waits");
     ends_with_the_session(koema_comp, painel);
     assert!(first.exists(), "the disk never answered");
+    let log = std::fs::read_to_string(file.with_file_name("../../painel.log")).unwrap();
+    let said: Vec<&str> = log.lines().filter(|line| line.contains(LATE)).collect();
+    let line = "Painel de Configurações: o disco não respondeu a tempo; a última mudança em \
+                appearance.toml, koema-comp.toml pode não ter sido gravada.";
+    assert_eq!(said, [line], "{log}");
 }
 
 fn ends_with_the_session(koema_comp: KoemaComp, mut painel: Painel) {
@@ -2790,6 +2877,8 @@ fn refuse_the_terminal(
 }
 
 const NOT_SAVED: &str = "Não foi possível gravar: o disco está cheio.";
+/// The reason of any other failure, as a stalled save's.
+const NOT_SAVED_AT_ALL: &str = "Não foi possível gravar a mudança.";
 const PROTECTED: &str =
     "Não foi possível gravar: a pasta das configurações está protegida contra gravação.";
 
@@ -2799,7 +2888,6 @@ fn a_protected_folder_is_told_in_each_place_and_nothing_is_left_changed() {
     // a folder of this process: one still protected, of a run beside this or killed, cannot be made anew
     let name = format!("pasta-protegida-{}", std::process::id());
     // before the programs, to go after them
-    let _removed = Removed(name.clone());
     let (mut koema_comp, mut painel, config, seen) = open_seen(&name, |runtime_dir| {
         std::fs::write(runtime_dir.join("config/koema/koema-comp.toml"), ONE_RULE).unwrap();
         with_a_terminal(runtime_dir);
@@ -2874,9 +2962,10 @@ fn refused_out_of_sight(name: &str, hide: impl FnOnce(&mut KoemaComp, &koema_com
     let listed = rules_listed(&page);
     let gone = listed[0].replacen("Editar", "Apagar", 1);
     seen.click(page.find("button", &gone).unwrap());
-    // the keyboard goes to the next rule's
+    // the keyboard goes to the next rule, on no button of it
+    let next = listed[1].strip_prefix("Editar: ").unwrap();
     koema_comp.until(&mut painel, &seen, "the first gone", |page| {
-        page.nodes().iter().any(|node| node.focused && node.name == listed[1].replacen("Editar", "Apagar", 1))
+        (page.nodes().iter()).any(|node| node.focused && node.role == "group" && node.name == next)
     });
     edit_the_rule(&mut koema_comp, &mut painel, &seen);
     koema_comp.until(&mut painel, &seen, "its window gone", |page| {
@@ -2919,8 +3008,6 @@ struct Away {
     painel: Painel,
     seen: Seen,
     file: PathBuf,
-    /// Lets the disk refuse them.
-    first: Held,
     window: koema_comp::window::WindowElement,
     /// The window of the other program: another Painel, on settings of its own.
     its: koema_comp::window::WindowElement,
@@ -2936,11 +3023,7 @@ impl Away {
         });
         let window = koema_comp.in_use().unwrap();
         let file = config.join("koema-comp.toml");
-        let first = hold_saves(&config.join("appearance.toml"));
-        fill_the_disk(&file);
-        koema_comp.go(&mut painel, &seen, "texto grande");
-        koema_comp.chord(&mut painel, &[RIGHT]);
-        koema_comp.wait(&mut painel, Duration::from_millis(300));
+        stall_the_disk(&file);
         for app in apps {
             if mouse {
                 koema_comp.open_the_rule(&mut painel, &seen, app);
@@ -2967,13 +3050,13 @@ impl Away {
         });
         koema_comp.wait(&mut painel, Duration::from_secs(1));
         let its = koema_comp.in_use().unwrap();
-        Self { koema_comp, painel, seen, file, first, window, its, _other: other }
+        Self { koema_comp, painel, seen, file, window, its, _other: other }
     }
 
     fn refuse(&mut self) {
-        let_saves_go(&self.first);
         let file = self.file.clone();
-        (self.koema_comp).run_until(&mut self.painel, &file, "refused", |_| !made_first(&file).is_symlink());
+        let_it_fail(&file);
+        (self.koema_comp).run_until(&mut self.painel, &file, "refused", |_| !made_first(&file).exists());
     }
 
     /// Refused: the other program stays in use, where it is, the Painel asks for attention, and no more
@@ -3005,7 +3088,7 @@ impl Away {
     fn saves(&mut self, windows: usize, typed: &str) {
         let long = Duration::from_secs(15);
         let page = self.koema_comp.until_within(&mut self.painel, &self.seen, long, "back, with why", |page| {
-            gravar(page).len() == windows && page.window(RULE_WINDOW).says(NOT_SAVED)
+            gravar(page).len() == windows && page.window(RULE_WINDOW).says(NOT_SAVED_AT_ALL)
         });
         self.seen.click(&gravar(&page)[0]);
         let (file, saved) = (self.file.clone(), ONE_RULE.replace("koema", typed));
@@ -3043,6 +3126,29 @@ impl KoemaComp {
             self.wait(painel, Duration::from_millis(50));
         }
         assert!(painel.ended.is_some_and(|status| status.success()), "{:?}", painel.ended);
+    }
+
+    /// The Painel asked to close, and ended: it ends only once all it was asked to write is on the
+    /// disk, so that a file read now and found as it was had nothing on the way to it. A slider's
+    /// change takes `koema_config::SAVE_SETTLE` to get on the way: wait that out first.
+    fn quits(&mut self, painel: &mut Painel) {
+        let window = self.state.space.elements().next().expect("the Painel's window").clone();
+        self.closes(painel, &window);
+    }
+
+    /// [`quits`](Self::quits), and another Painel on the same folder, to go on with.
+    fn restarts(&mut self, painel: &mut Painel, config: &Path, seen: &Seen) {
+        self.quits(painel);
+        // the next one empties the log
+        log_clean(config);
+        let runtime_dir = config.parent().unwrap().parent().unwrap();
+        let log = runtime_dir.join("painel.log");
+        let _ = std::fs::remove_file(runtime_dir.join("koema-comp.sock"));
+        *painel = painel_process(self, runtime_dir, config, &log, true, Some(seen));
+        self.run_until(painel, &log, "the Painel's window with the keyboard", |k| {
+            k.a_window_has_the_keyboard()
+        });
+        self.wait(painel, Duration::from_secs(2));
     }
 
     /// Clicks on `window` where `other`, in front of it, does not cover it.
@@ -3087,7 +3193,10 @@ impl KoemaComp {
                 return;
             }
         }
-        panic!("Gravar was never clicked");
+        // on a loaded machine the window goes after the last of the clicks
+        self.run_until(painel, Path::new("no log"), "its window gone after Gravar", |k| {
+            k.state.space.elements().all(|shown| *shown != window)
+        });
     }
 }
 
@@ -3185,11 +3294,7 @@ fn a_refused_rule_takes_the_keyboard_from_no_painel_of_the_shell() {
             koema_comp.wait(&mut painel, Duration::from_secs(2));
         }
         let window = koema_comp.in_use().unwrap();
-        let first = hold_saves(&config.join("appearance.toml"));
-        fill_the_disk(&file);
-        koema_comp.go(&mut painel, &seen, "texto grande");
-        koema_comp.chord(&mut painel, &[RIGHT]);
-        koema_comp.wait(&mut painel, Duration::from_millis(300));
+        stall_the_disk(&file);
         koema_comp.open_the_rule(&mut painel, &seen, "outro");
         koema_comp.wait(&mut painel, Duration::from_millis(500));
         koema_comp.click_gravar(&mut painel);
@@ -3214,6 +3319,17 @@ fn a_refused_rule_takes_the_keyboard_from_no_painel_of_the_shell() {
         });
         koema_comp.wait(&mut painel, Duration::from_secs(1));
         let open = focus(&koema_comp);
+        // the window of the Shell with the keyboard: its Painels share a namespace, so only one is open
+        let holder = |k: &KoemaComp| {
+            let map = smithay::desktop::layer_map_for_output(&k.outputs[0]);
+            let surface = match focus(k) {
+                Some(KeyboardFocusTarget::Surface(surface)) => surface,
+                _ => return None,
+            };
+            let panels = map.layers().filter(|layer| layer.namespace() == "koema-panel").count();
+            let its = map.layers().find(|layer| *layer.wl_surface() == surface)?;
+            Some((its.namespace().to_owned(), panels))
+        };
         // what is typed: a letter in the Menu's search and in the password, else Tab, which moves the
         // keyboard to the next control
         let types = widget.is_empty();
@@ -3238,6 +3354,8 @@ fn a_refused_rule_takes_the_keyboard_from_no_painel_of_the_shell() {
             } else if widget == "quick_settings" {
                 // every control is off, with no service here: only the Esc below is heard
                 assert!(before.is_none(), "{case}: {}", before.unwrap().name);
+                // `at` found «Ajustes rápidos» open; the only Painel of the Shell there is has the keyboard
+                assert_eq!(holder(koema_comp), Some(("koema-panel".to_owned(), 1)), "{case}");
             } else {
                 koema_comp.type_key(painel, TAB);
                 koema_comp.wait(painel, Duration::from_millis(500));
@@ -3250,8 +3368,8 @@ fn a_refused_rule_takes_the_keyboard_from_no_painel_of_the_shell() {
         if case != "senha" {
             reaches(&mut koema_comp, &mut painel);
         }
-        let_saves_go(&first);
-        koema_comp.run_until(&mut painel, &file, "refused", |_| !made_first(&file).is_symlink());
+        let_it_fail(&file);
+        koema_comp.run_until(&mut painel, &file, "refused", |_| !made_first(&file).exists());
         koema_comp.wait(&mut painel, Duration::from_secs(2));
         assert!(gravar(&koema_comp.read(&mut painel, &seen)).is_empty(), "{case}: it waits");
         assert!(window.asks_attention(), "{case}");
@@ -3265,8 +3383,13 @@ fn a_refused_rule_takes_the_keyboard_from_no_painel_of_the_shell() {
                 koema_comp.wait(&mut painel, Duration::from_secs(1));
             }
         }
+        if widget == "quick_settings" {
+            let page = koema_comp.read(&mut painel, &shell_seen);
+            let open = page.names("window").into_iter().any(|name| name.starts_with(its_name));
+            assert!(!open, "{case}: Esc closed it:\n{}", page.dump());
+        }
         koema_comp.until(&mut painel, &seen, "the rule's window, with why", |page| {
-            page.window(RULE_WINDOW).says(NOT_SAVED)
+            page.window(RULE_WINDOW).says(NOT_SAVED_AT_ALL)
         });
         let its = koema_comp.in_use().expect("a window has the keyboard");
         assert_eq!(its.title(), RULE_WINDOW, "{case}");
@@ -3412,13 +3535,15 @@ fn a_painel_that_does_not_close_leaves_the_arrangement_waiting() {
 #[test]
 #[ignore]
 fn closing_all_from_the_real_bar_loses_nothing_typed_in_a_rule() {
-    closes_all_from_the_real_bar("regra-fechar-todas", false);
-    closes_all_from_the_real_bar("regra-fechar-monitor", true);
+    closes_all_from_the_real_bar("regra-fechar-todas", false, false);
+    closes_all_from_the_real_bar("regra-fechar-monitor", true, false);
+    closes_all_from_the_real_bar("regra-fechar-outro", false, true);
 }
 
 /// With the rule's window `apart`, on another monitor and the Painel minimised, it is alone in the icon
-/// of that monitor's Barra, where the item is chosen.
-fn closes_all_from_the_real_bar(name: &str, apart: bool) {
+/// of that monitor's Barra, where the item is chosen. With `another` program in use, over both windows,
+/// the rule's comes in front of it, and that program stays open.
+fn closes_all_from_the_real_bar(name: &str, apart: bool, another: bool) {
     let (mut koema_comp, mut painel, config, seen) = open_seen(name, |runtime_dir| {
         std::fs::write(runtime_dir.join("config/koema/koema-comp.toml"), ONE_RULE).unwrap();
     });
@@ -3442,8 +3567,32 @@ fn closes_all_from_the_real_bar(name: &str, apart: bool) {
         koema_comp.state.minimize_window(&painels);
         koema_comp.wait(&mut painel, Duration::from_secs(1));
     }
-    // the Painel's icon, the last of the buttons, which are centred together
-    let icon = (f64::from(screen.loc.x) + f64::from(screen.size.w) / 2.0 + 48.0, f64::from(screen.size.h - 24));
+    // a Painel by another name, on settings of its own: another program to the Barra, with its own icon
+    let other = another.then(|| {
+        let dir = runtime_dir(&format!("{name}-programa"));
+        let its_config = dir.join("config/koema");
+        std::fs::create_dir_all(&its_config).unwrap();
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_koema-painel"), dir.join("outro-programa")).unwrap();
+        let log = dir.join("painel.log");
+        let program = self::painel(&mut koema_comp, &dir, &its_config, &log, false, None);
+        koema_comp.run_until(&mut painel, &log, "the other program in use", |k| {
+            k.in_use().is_some_and(|its| its != rule && its != painels)
+        });
+        koema_comp.wait(&mut painel, Duration::from_secs(2));
+        let its = koema_comp.in_use().unwrap();
+        let space = &koema_comp.state.space;
+        assert!(space.elements().last() == Some(&its), "{name}: the other program in front");
+        let place = |window| space.element_geometry(window).unwrap();
+        for under in [&rule, &painels] {
+            assert!(place(&its).overlaps(place(under)), "{name}: over both windows");
+        }
+        (its, program)
+    });
+    // the Painel's icon, the last of the buttons, which are centred together, or the one before the other
+    // program's
+    let from_centre = if another { 24.0 } else { 48.0 };
+    let middle = f64::from(screen.loc.x) + f64::from(screen.size.w) / 2.0;
+    let icon = (middle + from_centre, f64::from(screen.size.h - 24));
     let time = koema_comp.time();
     koema_comp.state.pointer_motion(icon.into(), time);
     koema_comp.wait(&mut painel, Duration::from_millis(100));
@@ -3461,7 +3610,11 @@ fn closes_all_from_the_real_bar(name: &str, apart: bool) {
     koema_comp.chord(&mut painel, &[ENTER]);
     koema_comp.wait(&mut painel, Duration::from_secs(2));
     assert_eq!(painel.ended, None);
-    assert!(koema_comp.in_use() == Some(rule), "the rule's window with the keyboard");
+    assert!(koema_comp.in_use().as_ref() == Some(&rule), "{name}: the rule's window with the keyboard");
+    assert!(koema_comp.state.space.elements().last() == Some(&rule), "{name}: in front");
+    if let Some((its, _)) = &other {
+        assert!(koema_comp.state.space.elements().any(|shown| shown == its), "the other program stays open");
+    }
     let page = koema_comp.read(&mut painel, &seen);
     seen.click(page.find("button", "Gravar").unwrap());
     koema_comp.run_until(&mut painel, &file, "saved as typed", |_| {
@@ -3730,10 +3883,16 @@ fn the_screen_reader_says_why_a_save_was_refused() {
     let file = config.join("koema-comp.toml");
     let said = seen.announcements();
     let once = |koema_comp: &mut KoemaComp, painel: &mut Painel, what: &str| {
+        let mut told = Vec::new();
+        koema_comp.run_until(painel, &file, what, |_| {
+            told.extend(said.take());
+            !told.is_empty()
+        });
         // and not again as the files are read again
         std::fs::write(config.join("shell.toml"), format!("# {what}\n")).unwrap();
         koema_comp.wait(painel, Duration::from_secs(1));
-        assert_eq!(said.take(), [NOT_SAVED], "{what}");
+        told.extend(said.take());
+        assert_eq!(told, [NOT_SAVED], "{what}");
     };
     koema_comp.go(&mut painel, &seen, "foco segue o mouse");
     for time in ["an option", "the same option again"] {
@@ -3955,9 +4114,9 @@ fn a_list_changed_twice_while_a_save_waits_keeps_both_changes() {
         found.sort();
         found.into_iter().map(|(_, i)| i).collect::<Vec<_>>()
     };
-    koema_comp.run_until(&mut painel, &file, "the list in the file", |_| order() != [0, 1, 2]);
+    koema_comp.run_until(&mut painel, &file, "the first app down twice", |_| order() == [1, 2, 0]);
     koema_comp.wait(&mut painel, Duration::from_secs(1));
-    assert_eq!(order(), [1, 2, 0], "the first app went down twice");
+    assert_eq!(order(), [1, 2, 0], "and nothing after");
 }
 
 /// The keyboard's layouts changed twice while the disk is busy: the second change is made on what the
@@ -3977,11 +4136,11 @@ fn layouts_changed_twice_while_a_save_waits_keep_both_changes() {
     }
     assert!(held.exists(), "still held");
     let_saves_go(&held);
-    koema_comp.run_until(&mut painel, &file, "the layouts in the file", |_| {
-        keyboard(&config).0 != ["br", "us", "mv"]
+    koema_comp.run_until(&mut painel, &file, "the layout down twice", |_| {
+        keyboard(&config).0 == ["us", "mv", "br"]
     });
     koema_comp.wait(&mut painel, Duration::from_secs(1));
-    assert_eq!(keyboard(&config).0, ["us", "mv", "br"], "it went down twice");
+    assert_eq!(keyboard(&config).0, ["us", "mv", "br"], "and nothing after");
 }
 
 /// Two XKB options taken out while the disk is busy: the second is taken from what the first left.
@@ -4001,11 +4160,11 @@ fn options_taken_out_one_after_the_other_while_a_save_waits_are_both_out() {
     }
     assert!(held.exists(), "still held");
     let_saves_go(&held);
-    koema_comp.run_until(&mut painel, &file, "the options in the file", |_| {
-        keyboard(&config).1.len() < 2
+    koema_comp.run_until(&mut painel, &file, "both options out", |_| {
+        keyboard(&config).1.is_empty()
     });
     koema_comp.wait(&mut painel, Duration::from_secs(1));
-    assert_eq!(keyboard(&config).1, Vec::<String>::new(), "both out");
+    assert_eq!(keyboard(&config).1, Vec::<String>::new(), "and nothing after");
 }
 
 /// Two of the user's shortcuts deleted while another file's save waits for the disk: each Apagar
@@ -4030,8 +4189,8 @@ fn shortcuts_deleted_one_after_the_other_while_a_save_waits_are_the_ones_chosen(
     }
     assert!(held.exists(), "still held");
     let_saves_go(&held);
-    koema_comp.run_until(&mut painel, &file, "the shortcuts in the file", |_| {
-        std::fs::read_to_string(&file).is_ok_and(|text| text != written)
+    saved!(koema_comp, &mut painel, &file, |text| {
+        text != written && !text.contains("alfa") && !text.contains("beta")
     });
     koema_comp.wait(&mut painel, Duration::from_secs(1));
     let left = koema_config::load(&config, &koema_config::koema_comp::KoemaComp::default()).config;
@@ -4073,6 +4232,247 @@ fn opened_again_with_a_save_waiting_it_goes_on_from_what_was_chosen() {
     koema_comp.wait(&mut painel, Duration::from_secs(1));
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("corner_radius = 11"), "{text}");
+}
+
+/// A slider's change is written some time after its last step: a window closed before that time is
+/// over loses nothing.
+#[test]
+fn a_slider_moved_just_before_the_window_closes_is_written() {
+    let (mut koema_comp, mut painel, config, seen) = open_seen("fecha-no-deslizante", |_| {});
+    let file = config.join("koema-comp.toml");
+    koema_comp.go(&mut painel, &seen, "cantos das janelas");
+    let window = koema_comp.state.space.elements().next().unwrap().clone();
+    // the key and the request to close go to the Painel together, with no wait between them
+    for state in [KeyState::Pressed, KeyState::Released] {
+        let time = koema_comp.time();
+        koema_comp.state.key(Keycode::new(RIGHT + 8), state, time);
+    }
+    koema_comp.closes(&mut painel, &window);
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(text.contains("corner_radius"), "the last step is lost: {text:?}");
+}
+
+impl KoemaComp {
+    /// `keys` held down together and let go, with no wait between them.
+    fn at_once(&mut self, keys: &[u32]) {
+        let down = keys.iter().map(|key| (*key, KeyState::Pressed));
+        let up = keys.iter().rev().map(|key| (*key, KeyState::Released));
+        for (key, state) in down.chain(up).collect::<Vec<_>>() {
+            let time = self.time();
+            self.state.key(Keycode::new(key + 8), state, time);
+        }
+    }
+
+    /// `keys` and the request to close, sent to the Painel with no wait between them; until it has ended.
+    fn closes_with(&mut self, painel: &mut Painel, keys: &[u32]) {
+        let window = self.state.space.elements().next().unwrap().clone();
+        self.at_once(keys);
+        self.closes(painel, &window);
+    }
+}
+
+/// The letters of the title are written some time after the last step too.
+#[test]
+fn the_letters_of_the_title_changed_just_before_the_window_closes_are_written() {
+    let (mut koema_comp, mut painel, config, seen) = open_seen("fecha-nas-letras", |runtime_dir| {
+        std::fs::write(runtime_dir.join("config/koema/island.toml"), ILHA_PADRAO).unwrap();
+    });
+    koema_comp.search(&mut painel, &seen, "letras do titulo");
+    koema_comp.until(&mut painel, &seen, "the letters, with the keyboard", |page| {
+        (page.find("spin button", "Letras do título")).is_some_and(|letters| letters.focused)
+    });
+    koema_comp.closes_with(&mut painel, &[UP]);
+    let text = std::fs::read_to_string(config.join("island.toml")).unwrap();
+    assert!(text.contains("max_length"), "the last step is lost: {text:?}");
+}
+
+/// A name chosen in a list is written once the list is done with it.
+#[test]
+fn a_name_chosen_just_before_the_window_closes_is_written() {
+    let (mut koema_comp, mut painel, config, seen) = open_seen("fecha-na-lista", |_| {});
+    koema_comp.go(&mut painel, &seen, "layout padrao");
+    for key in [SPACE, DOWN, DOWN, DOWN] {
+        koema_comp.type_key(&mut painel, key);
+        koema_comp.wait(&mut painel, Duration::from_millis(400));
+    }
+    koema_comp.closes_with(&mut painel, &[ENTER]);
+    let text = std::fs::read_to_string(config.join("koema-comp.toml")).unwrap_or_default();
+    assert!(text.contains("default_layout"), "the choice is lost: {text:?}");
+}
+
+/// A combination recorded is written once its recorder is taken away.
+#[test]
+fn a_shortcut_recorded_just_before_the_window_closes_is_written() {
+    let (mut koema_comp, mut painel, config, seen) = open_seen("fecha-no-atalho", |_| {});
+    koema_comp.go(&mut painel, &seen, "fechar a janela");
+    koema_comp.type_key(&mut painel, SPACE);
+    koema_comp.wait(&mut painel, Duration::from_millis(400));
+    koema_comp.shows(&mut painel, &seen, "Fechar a janela", WAITING, None);
+    koema_comp.closes_with(&mut painel, &[ALT, SHIFT, Q]);
+    let text = std::fs::read_to_string(config.join("koema-comp.toml")).unwrap_or_default();
+    assert!(text.contains("Mod+Shift+Q"), "the combination is lost: {text:?}");
+}
+
+/// A Widget dropped in the preview is written once the drop is over.
+#[test]
+fn a_widget_dropped_just_before_the_window_closes_is_written() {
+    let (mut koema_comp, mut painel, config, seen) = open_seen("fecha-no-arrasto", |runtime_dir| {
+        std::fs::write(runtime_dir.join("config/koema/island.toml"), ILHA).unwrap();
+    });
+    koema_comp.go(&mut painel, &seen, "ilha");
+    let page = koema_comp.until(&mut painel, &seen, "the preview", |page| {
+        preview(page) == ["workspaces", "clock", "volume"]
+    });
+    let clock = "Relógio: Esquerda, posição 2 de 2";
+    let from = koema_comp.spot(&seen, &page, "list item", clock, (0.5, 0.5));
+    let to = koema_comp.spot(&seen, &page, "list", "Centro", (0.5, 0.5));
+    koema_comp.drag_to(&mut painel, from, to);
+    let window = koema_comp.state.space.elements().next().unwrap().clone();
+    let time = koema_comp.time();
+    koema_comp.state.pointer_button(BTN_LEFT, ButtonState::Released, time);
+    koema_comp.closes(&mut painel, &window);
+    let written = [[strings(&["workspaces"]), strings(&["clock"]), strings(&["volume"])]];
+    assert_eq!(zonas(&config), written, "the drop is lost");
+}
+
+/// What closing writes is not the arrangement of the monitors that nobody confirmed: it goes back, and
+/// the last step of a slider moved after it stays.
+#[test]
+fn closing_writes_a_slider_s_last_step_and_still_undoes_the_monitors() {
+    ends_with_monitors_unconfirmed("fecha-nos-monitores", |mut koema_comp, mut painel| {
+        let window = koema_comp.state.space.elements().next().unwrap().clone();
+        koema_comp.closes(&mut painel, &window);
+    });
+}
+
+/// So does the end of the session, which asks no window to close: Koema Comp goes away.
+#[test]
+fn the_end_of_the_session_writes_a_slider_s_last_step_and_undoes_the_monitors() {
+    ends_with_monitors_unconfirmed("sessao-nos-monitores", ends_with_the_session);
+}
+
+/// And the signals that end the programs of a session, one right after the other, whichever comes first.
+#[test]
+fn a_signal_to_end_writes_a_slider_s_last_step_and_undoes_the_monitors() {
+    ends_with_signals("sinal-nos-monitores", &["-HUP", "-TERM", "-HUP"]);
+}
+
+#[test]
+fn a_hangup_alone_writes_a_slider_s_last_step_and_undoes_the_monitors() {
+    ends_with_signals("desligado-nos-monitores", &["-HUP"]);
+}
+
+fn ends_with_signals(name: &str, signals: &[&str]) {
+    ends_with_monitors_unconfirmed(name, |mut koema_comp, mut painel| {
+        for signal in signals {
+            let sent = Command::new("kill").args([*signal, &painel.child.id().to_string()]).status();
+            assert!(sent.unwrap().success());
+        }
+        let deadline = Instant::now() + TIMEOUT;
+        while painel.ended.is_none() && Instant::now() < deadline {
+            koema_comp.wait(&mut painel, Duration::from_millis(20));
+        }
+        assert!(painel.ended.is_some(), "still there");
+    });
+}
+
+/// A save of the same file that still waited, and that the disk refuses as the session ends, does not take
+/// the way back of the monitors with it.
+#[test]
+fn a_save_refused_as_the_session_ends_still_undoes_the_monitors() {
+    let name = "sessao-recusa-na-fila";
+    let (mut koema_comp, mut painel, config, seen) = open_on_twins(name, (1280, 800), false, |_| {});
+    let file = config.join("koema-comp.toml");
+    let before = arrangement(&config);
+    koema_comp.moves_a_monitor(&mut painel, &seen, &config);
+    let first = hold_saves(&config.join("appearance.toml"));
+    koema_comp.go(&mut painel, &seen, "texto grande");
+    koema_comp.chord(&mut painel, &[RIGHT]);
+    koema_comp.wait(&mut painel, Duration::from_millis(300));
+    koema_comp.go(&mut painel, &seen, "cantos das janelas");
+    koema_comp.chord(&mut painel, &[RIGHT]);
+    koema_comp.wait(&mut painel, Duration::from_millis(300));
+    fill_the_disk(&file);
+    let released = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(500));
+        let_saves_go(&first);
+    });
+    ends_with_the_session(koema_comp, painel);
+    released.join().unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("corner_radius"), "not refused: {text}");
+    assert_eq!(arrangement(&config), before, "{text}");
+    let log = std::fs::read_to_string(config.join("../../painel.log")).unwrap();
+    assert!(log.contains("a conexão com o Koema Comp acabou"), "{log}");
+}
+
+/// A Painel that did not close when asked, a rule being refused, still has its monitors unconfirmed: the end
+/// of the session undoes them then too.
+#[test]
+fn the_end_of_the_session_undoes_the_monitors_of_a_painel_that_did_not_close() {
+    let name = "sessao-sem-fechar";
+    let (mut koema_comp, mut painel, config, seen) = open_on_twins(name, (1280, 800), false, |_| {});
+    let file = config.join("koema-comp.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{ONE_RULE}{text}")).unwrap();
+    koema_comp.wait(&mut painel, Duration::from_secs(1));
+    let before = arrangement(&config);
+    koema_comp.moves_a_monitor(&mut painel, &seen, &config);
+    let first = hold_saves(&config.join("appearance.toml"));
+    fill_the_disk(&file);
+    koema_comp.go(&mut painel, &seen, "texto grande");
+    koema_comp.chord(&mut painel, &[RIGHT]);
+    koema_comp.wait(&mut painel, Duration::from_millis(300));
+    edit_the_rule(&mut koema_comp, &mut painel, &seen);
+    koema_comp.until(&mut painel, &seen, "its window gone", |page| {
+        page.window(RULE_WINDOW).nodes().is_empty()
+    });
+    koema_comp.state.space.elements().next().unwrap().close();
+    koema_comp.wait(&mut painel, Duration::from_secs(1));
+    let_saves_go(&first);
+    koema_comp.until_within(&mut painel, &seen, Duration::from_secs(15), "told in its window", |page| {
+        page.window(RULE_WINDOW).says(NOT_SAVED)
+    });
+    assert_eq!(painel.ended, None);
+    assert_ne!(arrangement(&config), before, "not undone yet");
+    ends_with_the_session(koema_comp, painel);
+    assert_eq!(arrangement(&config), before);
+}
+
+fn arrangement(config: &Path) -> Vec<koema_config::koema_comp::Arrangement> {
+    koema_config::load(config, &koema_config::koema_comp::KoemaComp::default()).config.arrangement
+}
+
+impl KoemaComp {
+    /// Moves a monitor on the Monitores page, until the file has it, unconfirmed.
+    fn moves_a_monitor(&mut self, painel: &mut Painel, seen: &Seen, config: &Path) {
+        let before = arrangement(config);
+        self.go(painel, seen, "monitores");
+        self.type_key(painel, DOWN);
+        let deadline = Instant::now() + TIMEOUT;
+        while arrangement(config) == before {
+            assert!(Instant::now() < deadline, "the move was never written");
+            self.wait(painel, Duration::from_millis(100));
+        }
+    }
+}
+
+/// A monitor moved and not confirmed, a slider moved just after it, and the Painel ended by `end`: the
+/// file, once it has ended, has the slider's step and the arrangement of before.
+fn ends_with_monitors_unconfirmed(name: &str, end: impl FnOnce(KoemaComp, Painel)) {
+    let (mut koema_comp, mut painel, config, seen) = open_on_twins(name, (1280, 800), false, |_| {});
+    let before = arrangement(&config);
+    koema_comp.moves_a_monitor(&mut painel, &seen, &config);
+    koema_comp.go(&mut painel, &seen, "cantos das janelas");
+    let drawn = koema_comp.painel_pictures();
+    koema_comp.at_once(&[RIGHT]);
+    koema_comp.until_drawn(&mut painel, drawn, Duration::from_secs(2));
+    end(koema_comp, painel);
+    let text = std::fs::read_to_string(config.join("koema-comp.toml")).unwrap();
+    let undone = arrangement(&config) == before;
+    assert_eq!((text.contains("corner_radius"), undone), (true, true), "the step, the monitors: {text}");
+    let log = std::fs::read_to_string(config.join("../../painel.log")).unwrap();
+    assert!(!log.contains(LATE), "{log}");
 }
 
 /// Janelas e Efeitos de Fundo, what the Painel writes from the keyboard: quick
@@ -4195,14 +4595,16 @@ fn the_janelas_and_efeitos_pages_write_each_key_and_none_goes_back() {
     // a point more there is not
     koema_comp.chord(&mut painel, &[RIGHT]);
     koema_comp.wait(&mut painel, Duration::from_secs(1));
+    koema_comp.restarts(&mut painel, &config, &seen);
     assert_eq!(read(&shell), text);
+    koema_comp.go(&mut painel, &seen, "forca do desfoque");
     koema_comp.press(&mut painel, &[], &[HOME], &shell);
     let reset = "Voltar ao padrão: Força do Desfoque";
     let lit = |page: &seen::Screen| page.find("button", reset).is_some_and(|reset| reset.sensitive);
     let page = koema_comp.until(&mut painel, &seen, "its Voltar ao padrão lit", lit);
     seen.click(page.find("button", reset).unwrap());
     koema_comp.until(&mut painel, &seen, "its Voltar ao padrão off", |page| !lit(page));
-    assert!(!read(&shell).contains("blur_strength"), "{}", read(&shell));
+    saved!(koema_comp, &mut painel, &shell, |text| !text.contains("blur_strength"));
     assert_eq!(painel.ended, None);
 }
 
@@ -4226,6 +4628,15 @@ fn the_tiling_page_keeps_a_name_it_does_not_know_follows_the_folder_and_writes_e
     koema_comp.until(&mut painel, &seen, "the page, the name and the reason", |page| {
         page.says("Tiling") && shows(page, "sumiu") && page.says(why)
     });
+    let again = |koema_comp: &mut KoemaComp, painel: &mut Painel| {
+        koema_comp.restarts(painel, &config, &seen);
+        koema_comp.narrow(painel);
+        koema_comp.go(painel, &seen, "layout padrao");
+        koema_comp.until(painel, &seen, "the page again", |page| {
+            shows(page, "sumiu") && page.says(why)
+        });
+    };
+    again(&mut koema_comp, &mut painel);
     assert_eq!(read(&file), start, "opening the page writes nothing");
     // Koema Comp's reason, the one of the Faixa de erros, is the card's
     koema_comp.state.load_config(&config);
@@ -4255,6 +4666,7 @@ fn the_tiling_page_keeps_a_name_it_does_not_know_follows_the_folder_and_writes_e
     koema_comp.until(&mut painel, &seen, "the reason back", |page| {
         shows(page, "sumiu") && page.says(why)
     });
+    again(&mut koema_comp, &mut painel);
     assert_eq!(read(&file), start, "the folder's files write nothing");
 
     // the list opens with the keyboard on no row, and the first arrow puts it on the first:
@@ -4301,7 +4713,7 @@ fn the_tiling_page_keeps_a_name_it_does_not_know_follows_the_folder_and_writes_e
     koema_comp.until(&mut painel, &seen, "its Voltar ao padrão off", |page| {
         page.find("button", reset).is_some_and(|reset| !reset.sensitive)
     });
-    assert!(!read(&file).contains("margin"), "{}", read(&file));
+    saved!(koema_comp, &mut painel, &file, |text| !text.contains("margin"));
 
     // Koema Comp with the file as the Painel left it: the Tiling turned on for the first time in
     // the Área de Trabalho has the layout, the border and the margin written
@@ -4389,7 +4801,7 @@ fn a_rule_is_made_decides_the_next_window_is_put_right_moved_and_taken_out() {
     let page = koema_comp.until(&mut painel, &seen, "the rule's row, its window closed", |page| {
         page.says(rule) && !page.says("Aplicativo (app_id)")
     });
-    assert_eq!(read(&file), format!("{start}{made}"));
+    saved!(koema_comp, &mut painel, &file, |text| text == format!("{start}{made}"));
     for button in ["Mover para cima", "Mover para baixo", "Editar", "Apagar"] {
         let button = page.find("button", &format!("{button}: {rule}")).expect(button);
         assert_eq!(
@@ -4462,19 +4874,33 @@ fn a_rule_is_made_decides_the_next_window_is_put_right_moved_and_taken_out() {
     save(&file, &with_wrong);
     let why = "O Koema Comp deixa esta regra de fora: title: a regex não é válida";
     let broken = "Título casa com a regex \"(\" → Ignorar";
-    let page = koema_comp.until(&mut painel, &seen, "the reason on its row", |page| {
-        page.says(broken) && page.says(why) && page.says(rule)
-    });
     // refused as it is, in its window, and nothing written
-    seen.click(page.find("button", &format!("Editar: {broken}")).unwrap());
-    let page = koema_comp.until(&mut painel, &seen, "its window", |page| {
-        page.find("button", "Gravar").is_some()
+    let refuse = |koema_comp: &mut KoemaComp, painel: &mut Painel| {
+        let page = koema_comp.until(painel, &seen, "the reason on its row", |page| {
+            page.says(broken) && page.says(why) && page.says(rule)
+        });
+        seen.click(page.find("button", &format!("Editar: {broken}")).unwrap());
+        let page = koema_comp.until(painel, &seen, "its window", |page| {
+            page.find("button", "Gravar").is_some()
+        });
+        seen.click(page.find("button", "Gravar").unwrap());
+        koema_comp.until(painel, &seen, "the reason in the window", |page| {
+            page.says("title: a regex não é válida") && page.find("button", "Gravar").is_some()
+        });
+    };
+    refuse(&mut koema_comp, &mut painel);
+    let page = koema_comp.read(&mut painel, &seen);
+    seen.click(page.find("button", "Cancelar").expect("Cancelar"));
+    koema_comp.until(&mut painel, &seen, "its window closed", |page| {
+        page.find("button", "Gravar").is_none()
     });
-    seen.click(page.find("button", "Gravar").unwrap());
-    koema_comp.until(&mut painel, &seen, "the reason in the window", |page| {
-        page.says("title: a regex não é válida") && page.find("button", "Gravar").is_some()
-    });
+    // the rule made above would send the next Painel to the other Área: Koema Comp without it meanwhile
+    koema_comp.state.load_config(&runtime_dir("regras-nenhuma"));
+    koema_comp.restarts(&mut painel, &config, &seen);
     assert_eq!(read(&file), with_wrong);
+    koema_comp.state.load_config(&config);
+    koema_comp.go(&mut painel, &seen, "regras por aplicativo");
+    refuse(&mut koema_comp, &mut painel);
     // put right: the keyboard is on the title's text, the one in use, written over as a whole
     koema_comp.type_text(&mut painel, "fim");
     let page = koema_comp.read(&mut painel, &seen);
@@ -4487,7 +4913,7 @@ fn a_rule_is_made_decides_the_next_window_is_put_right_moved_and_taken_out() {
         |page| page.says(right) && !page.says(why) && page.find("button", "Gravar").is_none(),
     );
     let fixed = with_wrong.replace("regex = \"(\"", "regex = \"fim\"");
-    assert_eq!(read(&file), fixed);
+    saved!(koema_comp, &mut painel, &file, |text| text == fixed);
 
     // the second goes up, with the keyboard still on its button, which cannot go further
     let page = koema_comp.read(&mut painel, &seen);
@@ -4497,7 +4923,7 @@ fn a_rule_is_made_decides_the_next_window_is_put_right_moved_and_taken_out() {
         let at = |text: &str| rows.iter().position(|label| *label == text);
         at(rule) < at(right) && at(rule).is_some()
     });
-    let moved = read(&file);
+    let moved = saved!(koema_comp, &mut painel, &file, |text| text != fixed);
     assert!(
         moved.find("contains").unwrap() < moved.find("# a errada\n[[tiling.rules]]\ntitle").unwrap(),
         "{moved}"
@@ -4510,7 +4936,7 @@ fn a_rule_is_made_decides_the_next_window_is_put_right_moved_and_taken_out() {
         seen.click(page.find("button", &format!("Apagar: {row}")).unwrap());
         koema_comp.until(&mut painel, &seen, "the rule gone", |page| !page.says(row));
     }
-    assert_eq!(read(&file).trim_end(), start.trim_end());
+    saved!(koema_comp, &mut painel, &file, |text| text.trim_end() == start.trim_end());
     assert_eq!(painel.ended, None);
     log_clean(&config);
 }
@@ -4586,7 +5012,7 @@ fn the_efeitos_page_writes_the_quality_and_the_light_and_says_the_level_koema_co
     let page = koema_comp.until(&mut painel, &seen, "the light back", |page| {
         light(page).as_deref() == Some("De cima, à esquerda")
     });
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "[effects]\n");
+    saved!(koema_comp, &mut painel, &file, |text| text == "[effects]\n");
     assert!(!page.find("button", reset).unwrap().sensitive);
 
     // by hand, a quality that is not one: Automático shown, with why, and Koema Comp's error
@@ -4695,7 +5121,7 @@ fn the_animacoes_page_works_from_the_keyboard_in_a_narrow_window() {
     koema_comp.until(&mut painel, &seen, "its Voltar ao padrão off", |page| {
         page.find("button", reset).is_some_and(|reset| !reset.sensitive)
     });
-    assert_eq!(std::fs::read_to_string(&appearance).unwrap(), "[motion]\n");
+    saved!(koema_comp, &mut painel, &appearance, |text| text == "[motion]\n");
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
         "[animations]\nminimize = \"genie\"\n"
@@ -4829,7 +5255,6 @@ fn the_search_keeps_the_keyboard_as_the_window_narrows() {
 fn the_temas_page_follows_the_file_edited_by_hand_and_keeps_its_comment() {
     let (mut koema_comp, mut painel, config, seen) = open_seen("claro", |_| {});
     let file = config.join("shell.toml");
-    let read = || std::fs::read_to_string(&file).unwrap_or_default();
     let reset = "Voltar ao padrão: Tema";
     // which of the two is chosen, and whether Voltar ao padrão is lit
     let scheme = |page: &seen::Screen| -> Option<(String, bool)> {
@@ -4858,10 +5283,10 @@ fn the_temas_page_follows_the_file_edited_by_hand_and_keeps_its_comment() {
     let page = shows(&mut koema_comp, &mut painel, "Koema Escuro", false);
     seen.click(page.find("toggle button", "Koema Claro").unwrap());
     let page = shows(&mut koema_comp, &mut painel, "Koema Claro", true);
-    assert_eq!(read(), "theme = \"Koema Claro\"\n");
+    saved!(koema_comp, &mut painel, &file, |text| text == "theme = \"Koema Claro\"\n");
     seen.click(page.find("button", reset).unwrap());
     shows(&mut koema_comp, &mut painel, "Koema Escuro", false);
-    assert_eq!(read().trim(), "");
+    saved!(koema_comp, &mut painel, &file, |text| text.trim().is_empty());
 
     // a comment of the user's stays through what the Painel writes
     let comment = "# meu comentário\n";
@@ -4870,13 +5295,13 @@ fn the_temas_page_follows_the_file_edited_by_hand_and_keeps_its_comment() {
     // the reset takes the line out: no Tema chosen is Koema Escuro
     seen.click(page.find("button", reset).unwrap());
     shows(&mut koema_comp, &mut painel, "Koema Escuro", false);
-    assert_eq!(read(), comment);
+    saved!(koema_comp, &mut painel, &file, |text| text == comment);
     // Koema Claro written by hand above the comment, as an editor would
     save(&file, &format!("theme = \"Koema Claro\"\n{comment}"));
     let page = shows(&mut koema_comp, &mut painel, "Koema Claro", true);
     seen.click(page.find("button", reset).unwrap());
     shows(&mut koema_comp, &mut painel, "Koema Escuro", false);
-    assert_eq!(read(), comment);
+    saved!(koema_comp, &mut painel, &file, |text| text == comment);
 
     // a file that is not TOML: the card says where and why, and leads to the file
     save(&file, &format!("{comment}theme = \"Koema Claro\"\n[clock\n"));
@@ -4990,7 +5415,6 @@ fn choosing_the_tema_turns_the_open_painel_light_or_dark_at_once() {
 fn the_papel_de_parede_cards_say_what_the_file_has_and_the_colour_alone_dims_the_mode() {
     let (mut koema_comp, mut painel, config, seen) = open_seen("papel", |_| {});
     let file = config.join("appearance.toml");
-    let read = || std::fs::read_to_string(&file).unwrap_or_default();
     let (alone, only, plumagem) = ("Usar só a cor", "Só a cor", "Plumagem do Koema");
     let has = |page: &seen::Screen, button: &str| page.find("button", button).is_some();
     let mode = |page: &seen::Screen| page.all("combo box")[0].sensitive;
@@ -5001,7 +5425,7 @@ fn the_papel_de_parede_cards_say_what_the_file_has_and_the_colour_alone_dims_the
 
     seen.click(page.find("button", alone).unwrap());
     let page = koema_comp.until(&mut painel, &seen, "the colour alone", |page| has(page, only));
-    assert_eq!(read(), "[wallpaper]\nimage = \"\"\n");
+    saved!(koema_comp, &mut painel, &file, |text| text == "[wallpaper]\nimage = \"\"\n");
     assert!(!has(&page, alone) && !mode(&page), "{}", page.dump());
     assert!(page.says("Vale só com uma imagem."), "{}", page.dump());
     // and the way back to the image's card puts the keyboard on its button
@@ -5035,7 +5459,7 @@ fn the_papel_de_parede_cards_say_what_the_file_has_and_the_colour_alone_dims_the
     let page = koema_comp.until(&mut painel, &seen, "the Plumagem again", |page| {
         has(page, plumagem)
     });
-    assert_eq!(read(), "[wallpaper]\nmode = \"fit\"\n");
+    saved!(koema_comp, &mut painel, &file, |text| text == "[wallpaper]\nmode = \"fit\"\n");
     assert!(
         mode(&page) && !page.find("button", reset).unwrap().sensitive,
         "{}",
@@ -5640,6 +6064,152 @@ fn an_option_of_a_gear_found_opens_the_gear_and_takes_the_keyboard() {
         row + 40 <= natural,
         "the row at {row}, and {natural} with the page at its top"
     );
+}
+
+/// A line searched for again and again is in view every time once the page is at rest, and at the
+/// same height: also when the keyboard goes far from it, to the way out of a file in error, and with
+/// "Menos movimento".
+#[test]
+fn a_line_searched_for_again_rests_in_view_at_the_same_height() {
+    let mut found = Vec::new();
+    let still = "[accessibility]\nreduce_motion = true\n";
+    for (name, island, appearance) in [
+        ("altura", ILHA_PADRAO, ""),
+        ("altura-erro", "[[bar]\n", ""),
+        ("altura-parada", ILHA_PADRAO, still),
+    ] {
+        let (mut koema_comp, mut painel, _, seen) = open_seen(&format!("busca-{name}"), |runtime_dir| {
+            std::fs::write(runtime_dir.join("config/koema/island.toml"), island).unwrap();
+            std::fs::write(runtime_dir.join("config/koema/appearance.toml"), appearance).unwrap();
+        });
+        let mut heights = Vec::new();
+        for _ in 0..4 {
+            for (search, line) in [
+                ("timer e cronometro", "Timer e cronômetro"),
+                ("titulo da janela ativa", "Título da janela ativa"),
+                ("titulo da janela ativa", "Título da janela ativa"),
+            ] {
+                koema_comp.search(&mut painel, &seen, search);
+                // later, when whatever scrolls by itself has had its time
+                koema_comp.wait(&mut painel, Duration::from_secs(2));
+                let page = koema_comp.until(&mut painel, &seen, line, |page| {
+                    results_of(page).is_none() && page.holder("group", line).is_some()
+                });
+                let (top, bottom) = seen.top_and_bottom(page.holder("group", line).unwrap());
+                let (_, end) = seen.top_and_bottom(page.all("window")[0]);
+                heights.push((top, top >= 48 && bottom <= end - 16));
+            }
+        }
+        found.push((name, heights));
+    }
+    for (name, heights) in &found {
+        assert!(heights.iter().all(|(_, in_view)| *in_view), "{name}: {found:?}");
+        // the first round begins with the page at its top
+        let rounds: Vec<_> = heights.chunks(3).skip(1).collect();
+        assert!(rounds.windows(2).all(|two| two[0] == two[1]), "{name}: {found:?}");
+    }
+}
+
+/// A page can make its lines again as it is shown, with the monitors there are then: Ilha
+/// right after the Painel opens, and it and Monitores after a monitor was plugged in with another page
+/// shown. The search leads to the line the page has now.
+#[test]
+fn a_line_made_again_as_its_page_is_shown_is_the_one_the_search_leads_to() {
+    let (mut koema_comp, mut painel, _, seen) = open_seen("busca-linha-refeita", |runtime_dir| {
+        std::fs::write(runtime_dir.join("config/koema/island.toml"), ILHA_PADRAO).unwrap();
+    });
+    let bar = (None, "Monitores da barra “main”", "monitores da barra main");
+    // each monitor has its own, and the search leads to the first's
+    let on = (Some("Koema Headless"), "Ligado", "liga ou desliga este monitor");
+    led_to(&mut koema_comp, &mut painel, &seen, bar, "right after the Painel opened");
+    led_to(&mut koema_comp, &mut painel, &seen, on, "the first time");
+
+    koema_comp.go(&mut painel, &seen, "cantos das janelas");
+    let properties = PhysicalProperties {
+        size: (0, 0).into(),
+        subpixel: Subpixel::Unknown,
+        make: "Koema".into(),
+        model: "Another".into(),
+        serial_number: "2".into(),
+    };
+    let mode = koema_comp.outputs[0].current_mode().unwrap();
+    let output = (koema_comp.state).add_output("headless-2".into(), properties, mode, Transform::Normal);
+    koema_comp.outputs.push(output);
+    led_to(&mut koema_comp, &mut painel, &seen, bar, "a monitor plugged in");
+    led_to(&mut koema_comp, &mut painel, &seen, on, "a monitor plugged in");
+}
+
+/// Searches for the line `name` with `words` and sees the keyboard in it, in view; in the card of the
+/// monitor `card`, if it is on one.
+fn led_to(
+    koema_comp: &mut KoemaComp,
+    painel: &mut Painel,
+    seen: &Seen,
+    (card, name, words): (Option<&str>, &str, &str),
+    when: &str,
+) {
+    let on_it = |page: &seen::Screen| {
+        let line = match card {
+            Some(card) => page.inside("grid cell", card).holding("group", name),
+            None => page.holding("group", name),
+        };
+        line.nodes().iter().find(|node| node.focused).cloned()
+    };
+    koema_comp.search(painel, seen, words);
+    koema_comp.until(painel, seen, &format!("the keyboard on {name:?}, {when}"), |page| on_it(page).is_some());
+    // the scroll and the blink are over
+    koema_comp.wait(painel, Duration::from_secs(2));
+    let page = koema_comp.read(painel, seen);
+    let (top, bottom) = seen.top_and_bottom(&on_it(&page).unwrap());
+    let (start, end) = seen.top_and_bottom(page.all("window")[0]);
+    // what is asked of a control starts under the title bar, and the window's height has it
+    let end = end - start - 47;
+    assert!(top >= 0 && bottom <= end, "{name}, {when}: {top} to {bottom} of {end}");
+}
+
+/// A line that leaves the page before the search arrives at it, as a bar's does when the Ilha's file
+/// changes, does not leave the page still for good: it goes on following the keyboard.
+#[test]
+fn a_page_whose_line_left_before_the_search_arrived_still_follows_the_keyboard() {
+    let (mut koema_comp, mut painel, config, seen) = open_seen("busca-linha-some", |runtime_dir| {
+        std::fs::write(runtime_dir.join("config/koema/island.toml"), ILHA_PADRAO).unwrap();
+    });
+    // the page shown a first time makes the bars' lines again, with the monitors it has read
+    koema_comp.go(&mut painel, &seen, "ilha");
+    koema_comp.wait(&mut painel, Duration::from_secs(1));
+    koema_comp.chord(&mut painel, &[CTRL, F]);
+    koema_comp.focus_on(&mut painel, &seen, SEARCH);
+    koema_comp.type_text(&mut painel, "barra main");
+    koema_comp.until(&mut painel, &seen, "the bar found", |page| results_of(page).is_some());
+    // with no frame given to the Painel, it is on its way to the line until there is one
+    let outputs = std::mem::take(&mut koema_comp.outputs);
+    koema_comp.type_key(&mut painel, ENTER);
+    koema_comp.until(&mut painel, &seen, "on its way", |page| results_of(page).is_none());
+    let other = ILHA_PADRAO.replace("\"volume\", ", "");
+    std::fs::write(config.join("island.toml"), other).unwrap();
+    // the bars' lines are made again together with the preview
+    koema_comp.until(&mut painel, &seen, "the page made again", |page| {
+        page.find("list item", "Layout do teclado: Direita, posição 1 de 1").is_some()
+    });
+    koema_comp.outputs = outputs;
+    koema_comp.wait(&mut painel, Duration::from_secs(1));
+    let mut places: Vec<(String, i32, i32, bool)> = Vec::new();
+    // down to a control some 700 px under what the window shows with the page at its top
+    for _ in 0..40 {
+        if places.last().is_some_and(|(name, ..)| name == "Bateria") {
+            break;
+        }
+        koema_comp.type_key(&mut painel, TAB);
+        koema_comp.wait(&mut painel, Duration::from_millis(400));
+        let page = koema_comp.read(&mut painel, &seen);
+        let (_, end) = seen.top_and_bottom(page.all("window")[0]);
+        if let Some(on) = page.nodes().iter().find(|node| node.focused) {
+            let (top, bottom) = seen.top_and_bottom(on);
+            places.push((on.name.clone(), top, bottom, top >= 0 && bottom <= end));
+        }
+    }
+    assert!(places.iter().all(|(.., in_view)| *in_view), "{places:#?}");
+    assert!(places.last().is_some_and(|(name, ..)| name == "Bateria"), "{places:#?}");
 }
 
 /// The brightness, over the first 3.5 seconds after the search led to the line of the relógio
@@ -6405,7 +6975,7 @@ fn in_the_window_mode_the_monitores_page_changes_the_scale_alone_and_only_a_rese
         asks(page) && !question(page).is_empty() && scales(page) == ["Automática", "Automática"]
     });
     let first = question(&page);
-    assert_eq!(applied(&mut koema_comp), [1.0, 1.0]);
+    koema_comp.run_until(&mut painel, &file, "the scales gone", |k| applied(k) == [1.0, 1.0]);
     koema_comp.until_once(&mut painel, &seen, "the countdown", |page| {
         let later = question(page);
         !later.is_empty() && later != first
@@ -6415,7 +6985,7 @@ fn in_the_window_mode_the_monitores_page_changes_the_scale_alone_and_only_a_rese
     koema_comp.until_within(&mut painel, &seen, undone, "the scales from before", |page| {
         !asks(page) && scales(page) == ["2×", "1×"]
     });
-    assert_eq!(applied(&mut koema_comp), [2.0, 1.0]);
+    koema_comp.run_until(&mut painel, &file, "and applied", |k| applied(k) == [2.0, 1.0]);
 }
 
 /// Makes the Painel of the test wait a minute, not 15 seconds, for an answer to "Manter esta
@@ -6479,7 +7049,7 @@ fn the_monitores_rotation_list_asks_to_keep_and_goes_back_in_a_narrow_window() {
         asks(page) && turns(page).get(3).is_some_and(|turn| turn == "90°")
     });
     assert!(
-        page.find("toggle button", "90°").unwrap().focused,
+        page.find("button", "Desfazer").unwrap().focused,
         "{}",
         page.dump()
     );
@@ -6497,8 +7067,10 @@ fn the_monitores_rotation_list_asks_to_keep_and_goes_back_in_a_narrow_window() {
     koema_comp.until_within(&mut painel, &seen, undone, "the rotation from before", |page| {
         !asks(page) && turns(page).get(3).is_some_and(|turn| turn == "Normal")
     });
-    koema_comp.state.load_config(&config);
-    assert_eq!(output.current_transform(), Transform::Normal);
+    koema_comp.run_until(&mut painel, &file, "and applied", |k| {
+        k.state.load_config(&config);
+        output.current_transform() == Transform::Normal
+    });
     assert_eq!(painel.ended, None);
 }
 
@@ -6564,10 +7136,7 @@ fn the_monitores_mirror_list_asks_to_keep_and_goes_back_in_a_narrow_window() {
             && (lists(page, "headless-2").get(4)).is_some_and(|list| list.0.starts_with("Koema Headless"))
     });
     assert!(
-        page.inside("grid cell", "headless-2")
-            .find("toggle button", "Koema Headless (headless-1)")
-            .unwrap()
-            .focused,
+        page.find("button", "Desfazer").unwrap().focused,
         "{}",
         page.dump()
     );
@@ -6588,8 +7157,10 @@ fn the_monitores_mirror_list_asks_to_keep_and_goes_back_in_a_narrow_window() {
     koema_comp.until_within(&mut painel, &seen, undone, "the monitors from before", |page| {
         !asks(page) && (lists(page, "headless-2").get(4)).is_some_and(|list| list.0 == "Não")
     });
-    koema_comp.state.load_config(&config);
-    assert!(koema_comp.state.mirrors.is_empty());
+    koema_comp.run_until(&mut painel, &file, "and applied", |k| {
+        k.state.load_config(&config);
+        k.state.mirrors.is_empty()
+    });
     assert_eq!(koema_comp.state.space.outputs().count(), 2);
     assert_eq!(painel.ended, None);
 }
@@ -6779,6 +7350,10 @@ fn a_monitor_unplugged_while_it_is_dragged_ends_the_drag() {
     (koema_comp.state).pointer_button(BTN_LEFT, ButtonState::Released, time);
     koema_comp.wait(&mut painel, Duration::from_secs(1));
     assert_eq!(painel.ended, None);
+    // a move would be asked about, and closing the window would take it back
+    let page = koema_comp.read(&mut painel, &seen);
+    assert!(page.find("button", "Desfazer").is_none(), "asked to keep a move:\n{}", page.dump());
+    koema_comp.quits(&mut painel);
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
         before,
@@ -6860,69 +7435,71 @@ fn the_screen_reader_hears_the_countdown_once_and_that_the_arrangement_went_back
         ),
     ];
     for (language, page, drawing, question, back, [keep, undo]) in languages {
-        let name = format!("monitores-volta-{language}");
-        let (mut koema_comp, mut painel, _config, seen) =
-            open_on_twins(&name, (1280, 800), false, |runtime_dir| {
-                std::fs::write(runtime_dir.join("confirmation-secs"), "6").unwrap();
-                if language != "pt" {
-                    std::fs::write(runtime_dir.join("english-locale"), locale.display().to_string()).unwrap();
-                    std::fs::write(runtime_dir.join("locale-language"), language).unwrap();
-                }
+        // a short count for the time that runs out, which is only listened to, never looked for on
+        // the screen; a long one, in a second Painel, for the two buttons, found and pressed
+        for (secs, answers) in [("6", false), ("60", true)] {
+            let name = format!("monitores-volta-{language}-{secs}");
+            let (mut koema_comp, mut painel, _config, seen) =
+                open_on_twins(&name, (1280, 800), false, |runtime_dir| {
+                    std::fs::write(runtime_dir.join("confirmation-secs"), secs).unwrap();
+                    if language != "pt" {
+                        std::fs::write(runtime_dir.join("english-locale"), locale.display().to_string())
+                            .unwrap();
+                        std::fs::write(runtime_dir.join("locale-language"), language).unwrap();
+                    }
+                });
+            // `go` waits for the search box by its Portuguese name
+            koema_comp.chord(&mut painel, &[CTRL, F]);
+            koema_comp.until(&mut painel, &seen, "the search with the keyboard", |screen| {
+                screen.all("search box").iter().any(|node| node.focused)
             });
-        // `go` waits for the search box by its Portuguese name
-        koema_comp.chord(&mut painel, &[CTRL, F]);
-        koema_comp.until(&mut painel, &seen, "the search with the keyboard", |screen| {
-            screen.all("search box").iter().any(|node| node.focused)
-        });
-        koema_comp.type_text(&mut painel, page);
-        koema_comp.type_key(&mut painel, ENTER);
-        let has_drawing = |screen: &seen::Screen| {
-            (screen.nodes().iter()).any(|node| node.focused && node.name.contains(drawing))
-        };
-        koema_comp.until(&mut painel, &seen, "the drawing with the keyboard", has_drawing);
-        let heard = seen.hear();
-        let questions = || {
-            (heard.all().iter())
-                .filter(|said| said.starts_with(question))
-                .count()
-        };
-        let backs = || (heard.all().iter()).filter(|said| *said == back).count();
-        let asked = |screen: &seen::Screen| screen.find("button", undo).is_some();
-        // no answer: a few seconds of countdown, then the arrangement goes back
-        koema_comp.type_key(&mut painel, DOWN);
-        koema_comp.until(&mut painel, &seen, "the question", asked);
-        koema_comp.until(&mut painel, &seen, "the time run out", |screen| !asked(screen));
-        koema_comp.wait(&mut painel, Duration::from_millis(700));
-        assert_eq!(
-            (questions(), backs()),
-            (1, 1),
-            "{language}: time out: {:?}",
-            heard.all()
-        );
-        // "Desfazer"
-        koema_comp.type_key(&mut painel, DOWN);
-        let screen = koema_comp.until(&mut painel, &seen, "the question again", asked);
-        seen.click(screen.find("button", undo).unwrap());
-        koema_comp.until(&mut painel, &seen, "undone", |screen| !asked(screen));
-        koema_comp.wait(&mut painel, Duration::from_millis(700));
-        assert_eq!(
-            (questions(), backs()),
-            (2, 2),
-            "{language}: undone: {:?}",
-            heard.all()
-        );
-        // "Manter"
-        koema_comp.type_key(&mut painel, DOWN);
-        let screen = koema_comp.until(&mut painel, &seen, "the question a third time", asked);
-        seen.click(screen.find("button", keep).unwrap());
-        koema_comp.until(&mut painel, &seen, "kept", |screen| !asked(screen));
-        koema_comp.wait(&mut painel, Duration::from_millis(700));
-        assert_eq!(
-            (questions(), backs()),
-            (3, 2),
-            "{language}: kept: {:?}",
-            heard.all()
-        );
+            koema_comp.type_text(&mut painel, page);
+            koema_comp.type_key(&mut painel, ENTER);
+            let has_drawing = |screen: &seen::Screen| {
+                (screen.nodes().iter()).any(|node| node.focused && node.name.contains(drawing))
+            };
+            koema_comp.until(&mut painel, &seen, "the drawing with the keyboard", has_drawing);
+            let heard = seen.hear();
+            // how many times the question was said, and that the arrangement went back
+            let said = || {
+                let all = heard.all();
+                (
+                    all.iter().filter(|said| said.starts_with(question)).count(),
+                    all.iter().filter(|said| *said == back).count(),
+                )
+            };
+            // until that much was said, and then what is said right after, for nothing to be twice
+            let hears = |koema_comp: &mut KoemaComp, painel: &mut Painel, what: &str, expected| {
+                let deadline = Instant::now() + TIMEOUT;
+                while said() != expected && Instant::now() < deadline {
+                    koema_comp.wait(painel, Duration::from_millis(50));
+                }
+                koema_comp.wait(painel, Duration::from_millis(700));
+                assert_eq!(said(), expected, "{language}: {what}: heard {:?}", heard.all());
+            };
+            let asked = |screen: &seen::Screen| screen.find("button", undo).is_some();
+            if !answers {
+                // no answer: the question once, the count, and the arrangement goes back
+                koema_comp.type_key(&mut painel, DOWN);
+                hears(&mut koema_comp, &mut painel, "time out", (1, 1));
+                koema_comp.until(&mut painel, &seen, "the time run out", |screen| !asked(screen));
+                continue;
+            }
+            // "Desfazer"
+            koema_comp.type_key(&mut painel, DOWN);
+            hears(&mut koema_comp, &mut painel, "the question", (1, 0));
+            let screen = koema_comp.until_once(&mut painel, &seen, "the question", asked);
+            seen.click(screen.find("button", undo).unwrap());
+            koema_comp.until(&mut painel, &seen, "undone", |screen| !asked(screen));
+            hears(&mut koema_comp, &mut painel, "undone", (1, 1));
+            // "Manter"
+            koema_comp.type_key(&mut painel, DOWN);
+            hears(&mut koema_comp, &mut painel, "the question again", (2, 1));
+            let screen = koema_comp.until_once(&mut painel, &seen, "the question again", asked);
+            seen.click(screen.find("button", keep).unwrap());
+            koema_comp.until(&mut painel, &seen, "kept", |screen| !asked(screen));
+            hears(&mut koema_comp, &mut painel, "kept", (2, 1));
+        }
     }
 }
 
@@ -6931,9 +7508,11 @@ fn the_screen_reader_hears_the_countdown_once_and_that_the_arrangement_went_back
 fn the_screen_reader_does_not_hear_a_way_back_the_disk_refused() {
     for undo in [true, false] {
         let name = format!("monitores-volta-recusada-{undo}");
+        // "Desfazer" is found on the screen and pressed: the count must not run out before that
+        let secs = if undo { "60" } else { "8" };
         let (mut koema_comp, mut painel, config, seen) =
             open_on_twins(&name, (1280, 800), false, |runtime_dir| {
-                std::fs::write(runtime_dir.join("confirmation-secs"), "8").unwrap();
+                std::fs::write(runtime_dir.join("confirmation-secs"), secs).unwrap();
             });
         koema_comp.go(&mut painel, &seen, "monitores");
         koema_comp.until(&mut painel, &seen, "the drawing with the keyboard", |screen| {
@@ -6943,16 +7522,379 @@ fn the_screen_reader_does_not_hear_a_way_back_the_disk_refused() {
         koema_comp.type_key(&mut painel, DOWN);
         let asked = |screen: &seen::Screen| screen.find("button", "Desfazer").is_some();
         let screen = koema_comp.until(&mut painel, &seen, "the question", asked);
+        let file = config.join("koema-comp.toml");
+        // where the monitor went is said once the disk has it
+        koema_comp.run_until(&mut painel, &file, "the move said", |_| {
+            heard.all().iter().any(|said| said.contains("agora abaixo"))
+        });
         koema_comp.wait(&mut painel, Duration::from_millis(700));
         let before = heard.all().len();
-        fill_the_disk(&config.join("koema-comp.toml"));
+        fill_the_disk(&file);
         if undo {
             seen.click(screen.find("button", "Desfazer").unwrap());
         }
         koema_comp.until(&mut painel, &seen, "the card gone", |screen| !asked(screen));
+        koema_comp.run_until(&mut painel, &file, "said", |_| heard.all().len() > before);
         koema_comp.wait(&mut painel, Duration::from_secs(1));
         assert_eq!(heard.all()[before..], [NOT_SAVED], "undo: {undo}");
     }
+}
+
+/// The question of a change made far down the page is in view, whole, with the keyboard on
+/// "Desfazer": an Enter already on its way goes back, and never keeps what nobody saw. The page
+/// does not move again as the question goes, answered or not: the keyboard is on the drawing, under it.
+#[test]
+fn the_question_of_a_resolution_chosen_far_down_the_page_is_in_view_with_the_keyboard() {
+    let (mut koema_comp, mut painel, config, seen) =
+        open_on_twins("monitores-pergunta-a-vista", (1280, 800), false, |runtime_dir| {
+            std::fs::write(runtime_dir.join("confirmation-secs"), "15").unwrap();
+        });
+    offer_two_resolutions(&mut koema_comp);
+    let file = config.join("koema-comp.toml");
+    koema_comp.go(&mut painel, &seen, "monitores");
+    let on_the_list = |page: &seen::Screen| has_the_keyboard(&page.inside("grid cell", "Virtual-2"), 0);
+    let asked = |page: &seen::Screen| page.find("button", "Desfazer").is_some();
+    for answered in ["by an Enter on its way", "by nobody"] {
+        koema_comp.tab_to_where(&mut painel, &seen, "the second monitor's resolutions", on_the_list);
+        koema_comp.type_key(&mut painel, SPACE);
+        koema_comp.until(&mut painel, &seen, "the resolutions", |page| {
+            page.inside("grid cell", "Virtual-2").says("1024 × 768")
+        });
+        let before = std::fs::read_to_string(&file).unwrap();
+        let heard = seen.hear();
+        let after = koema_comp.press(&mut painel, &[&[DOWN]], &[ENTER], &file);
+        assert_ne!(before, after);
+        koema_comp.until(&mut painel, &seen, "the question", asked);
+        // the scroll is over
+        koema_comp.wait(&mut painel, Duration::from_secs(1));
+        let page = koema_comp.read(&mut painel, &seen);
+        for name in ["Manter", "Desfazer"] {
+            assert_in_view(&page, &seen, page.find("button", name).unwrap());
+        }
+        assert!(page.find("button", "Desfazer").unwrap().focused, "{}", page.dump());
+        let questions = heard.all().iter().filter(|said| said.starts_with("Manter esta")).count();
+        assert_eq!(questions, 1, "{:?}", heard.all());
+        if answered == "by an Enter on its way" {
+            koema_comp.type_key(&mut painel, ENTER);
+        }
+        let there = page_title(&page, &seen);
+        let gone = format!("the drawing with the keyboard, answered {answered}");
+        koema_comp.until_within(&mut painel, &seen, Duration::from_secs(15) + TIMEOUT, &gone, |page| {
+            !asked(page) && on_the_drawing(page)
+        });
+        koema_comp.wait(&mut painel, Duration::from_secs(1));
+        let page = koema_comp.read(&mut painel, &seen);
+        assert_eq!(page_title(&page, &seen), there, "answered {answered}");
+        koema_comp.run_until(&mut painel, &file, "the file from before", |_| {
+            std::fs::read_to_string(&file).unwrap() == before
+        });
+    }
+}
+
+/// Whoever is at the top of the page, where the question comes, sees it come and nothing scroll; the
+/// drawing keeps the keyboard, for the next arrow.
+#[test]
+fn the_question_of_a_monitor_moved_at_the_top_of_the_page_scrolls_nothing() {
+    let (mut koema_comp, mut painel, _, seen) =
+        open_on_twins("monitores-pergunta-no-alto", (1280, 800), false, write_confirmation);
+    koema_comp.go(&mut painel, &seen, "monitores");
+    let page = koema_comp.until(&mut painel, &seen, "the drawing with the keyboard", on_the_drawing);
+    let before = page_title(&page, &seen);
+    koema_comp.type_key(&mut painel, DOWN);
+    koema_comp.until(&mut painel, &seen, "the question", |page| page.find("button", "Desfazer").is_some());
+    koema_comp.wait(&mut painel, Duration::from_secs(1));
+    let page = koema_comp.read(&mut painel, &seen);
+    assert_eq!(page_title(&page, &seen), before);
+    assert!(on_the_drawing(&page), "{}", page.dump());
+}
+
+/// With the pointer alone, which gives a switch no keyboard: the page goes up to the question, which has
+/// the keyboard, and stays there once it is answered.
+#[test]
+fn the_question_of_a_switch_clicked_has_the_keyboard_and_the_page_stays_with_it() {
+    for answer in ["Desfazer", "Manter"] {
+        let name = format!("monitores-pergunta-mouse-{answer}");
+        let (mut koema_comp, mut painel, config, seen) =
+            open_on_twins(&name, (1280, 800), false, write_confirmation);
+        let before = arrangement(&config);
+        koema_comp.go(&mut painel, &seen, "monitores");
+        let page = koema_comp.asked_by_a_click(&mut painel, &seen);
+        assert_ne!(arrangement(&config), before);
+        assert_in_view(&page, &seen, page.find("button", answer).unwrap());
+        assert!(page.find("button", "Desfazer").unwrap().focused, "{}", page.dump());
+        let there = page_title(&page, &seen);
+        let at = koema_comp.middle_of(&seen, page.find("button", answer).unwrap());
+        koema_comp.click_at(&mut painel, at);
+        koema_comp.until(&mut painel, &seen, "answered", |page| page.find("button", "Desfazer").is_none());
+        koema_comp.wait(&mut painel, Duration::from_secs(1));
+        let page = koema_comp.read(&mut painel, &seen);
+        assert_eq!(page_title(&page, &seen), there);
+        assert!(on_the_drawing(&page), "{}", page.dump());
+        assert_eq!(arrangement(&config) == before, answer == "Desfazer");
+    }
+}
+
+/// A click that comes once the question is gone, where its button was, changes no monitor.
+#[test]
+fn a_click_after_the_question_went_changes_no_monitor() {
+    for (after, answered) in [(300, false), (700, false), (300, true), (1000, true)] {
+        let name = format!("monitores-clique-tarde-{after}-{answered}");
+        let (mut koema_comp, mut painel, config, seen) =
+            open_on_twins(&name, (1280, 800), false, |runtime_dir| {
+                let secs = if answered { "60" } else { "8" };
+                std::fs::write(runtime_dir.join("confirmation-secs"), secs).unwrap();
+            });
+        let before = arrangement(&config);
+        koema_comp.go(&mut painel, &seen, "monitores");
+        let page = koema_comp.asked_by_a_key(&mut painel, &seen);
+        let at = koema_comp.middle_of(&seen, page.find("button", "Desfazer").unwrap());
+        if answered {
+            koema_comp.click_at(&mut painel, at);
+        } else {
+            let time = koema_comp.time();
+            koema_comp.state.pointer_motion(at.into(), time);
+        }
+        let file = config.join("koema-comp.toml");
+        koema_comp.run_until(&mut painel, &file, "gone back", |_| arrangement(&config) == before);
+        koema_comp.wait(&mut painel, Duration::from_millis(after));
+        koema_comp.click_at(&mut painel, at);
+        koema_comp.wait(&mut painel, Duration::from_secs(1));
+        let page = koema_comp.read(&mut painel, &seen);
+        assert!(page.find("button", "Desfazer").is_none(), "{after} ms, {answered}: {}", page.dump());
+        assert_eq!(arrangement(&config), before, "{after} ms, {answered}");
+    }
+}
+
+/// Nor does a key held down on an answer: it answers, and that is all.
+#[test]
+fn a_key_held_down_on_an_answer_only_answers() {
+    for (key, answer) in [(ENTER, "Desfazer"), (SPACE, "Desfazer"), (ENTER, "Manter")] {
+        let name = format!("monitores-resposta-presa-{key}-{answer}");
+        let (mut koema_comp, mut painel, config, seen) =
+            open_on_twins(&name, (1280, 800), false, write_confirmation);
+        koema_comp.go(&mut painel, &seen, "monitores");
+        to_the_second_switch(&mut koema_comp, &mut painel, &seen);
+        let before = arrangement(&config);
+        koema_comp.type_key(&mut painel, SPACE);
+        koema_comp.until(&mut painel, &seen, "the question", |page| {
+            page.find("button", "Desfazer").is_some_and(|undo| undo.focused)
+        });
+        let changed = arrangement(&config);
+        assert_ne!(changed, before);
+        if answer == "Manter" {
+            koema_comp.chord(&mut painel, &[SHIFT, TAB]);
+        }
+        let code = Keycode::new(key + 8);
+        let time = koema_comp.time();
+        koema_comp.state.key(code, KeyState::Pressed, time);
+        koema_comp.wait(&mut painel, Duration::from_millis(1500));
+        let time = koema_comp.time();
+        koema_comp.state.key(code, KeyState::Released, time);
+        koema_comp.wait(&mut painel, Duration::from_secs(1));
+        let page = koema_comp.read(&mut painel, &seen);
+        assert!(page.find("button", "Desfazer").is_none(), "{answer}: {}", page.dump());
+        let expected = if answer == "Manter" { &changed } else { &before };
+        assert_eq!(&arrangement(&config), expected, "{answer}");
+    }
+}
+
+/// Who went down the page with the wheel, the question still up, stays there when its time runs out.
+#[test]
+fn the_time_run_out_does_not_move_a_page_scrolled_away_from_the_question() {
+    let (mut koema_comp, mut painel, _, seen) =
+        open_on_twins("monitores-pergunta-roda", (1280, 800), false, |runtime_dir| {
+            std::fs::write(runtime_dir.join("confirmation-secs"), "10").unwrap();
+        });
+    koema_comp.go(&mut painel, &seen, "monitores");
+    let page = koema_comp.asked_by_a_key(&mut painel, &seen);
+    let up = page_title(&page, &seen);
+    // not to its end, which comes up as the question goes
+    koema_comp.scroll_by(&mut painel, 8);
+    let page = koema_comp.read(&mut painel, &seen);
+    assert!(page.find("button", "Desfazer").is_some(), "the question is gone already");
+    let there = page_title(&page, &seen);
+    assert_ne!(there, up, "the wheel did nothing");
+    let gone = Duration::from_secs(10) + TIMEOUT;
+    koema_comp.until_within(&mut painel, &seen, gone, "the time run out", |page| {
+        page.find("button", "Desfazer").is_none()
+    });
+    koema_comp.wait(&mut painel, Duration::from_secs(1));
+    assert_eq!(page_title(&koema_comp.read(&mut painel, &seen), &seen), there);
+}
+
+/// Whoever comes back to the page with the question up starts on "Desfazer" too.
+#[test]
+fn coming_back_to_the_question_puts_the_keyboard_on_undo() {
+    let (mut koema_comp, mut painel, _, seen) =
+        open_on_twins("monitores-pergunta-de-volta", (1280, 800), false, write_confirmation);
+    koema_comp.go(&mut painel, &seen, "monitores");
+    koema_comp.asked_by_a_click(&mut painel, &seen);
+    koema_comp.go(&mut painel, &seen, "cantos das janelas");
+    koema_comp.go(&mut painel, &seen, "monitores");
+    koema_comp.wait(&mut painel, Duration::from_secs(1));
+    let page = koema_comp.read(&mut painel, &seen);
+    assert!(page.find("button", "Desfazer").unwrap().focused, "{}", page.dump());
+}
+
+/// A key let go with another window in front, as Alt with Tab, is not taken for one still down.
+#[test]
+fn a_key_let_go_outside_the_window_does_not_keep_the_question_from_the_keyboard() {
+    let (mut koema_comp, mut painel, _, seen) =
+        open_on_twins("monitores-tecla-fora", (1280, 800), false, write_confirmation);
+    koema_comp.go(&mut painel, &seen, "monitores");
+    let alt = Keycode::new(ALT + 8);
+    let time = koema_comp.time();
+    koema_comp.state.key(alt, KeyState::Pressed, time);
+    koema_comp.wait(&mut painel, Duration::from_millis(100));
+    // the desktop beside the window
+    koema_comp.click_at(&mut painel, (3.0, 400.0));
+    assert!(!koema_comp.a_window_has_the_keyboard());
+    let time = koema_comp.time();
+    koema_comp.state.key(alt, KeyState::Released, time);
+    koema_comp.wait(&mut painel, Duration::from_millis(300));
+    let page = koema_comp.asked_by_a_click(&mut painel, &seen);
+    assert!(page.find("button", "Desfazer").unwrap().focused, "{}", page.dump());
+}
+
+/// `node` is whole in the part of the page that is seen: what is asked of a node starts under the title
+/// bar, and the window's height has it.
+fn assert_in_view(page: &seen::Screen, seen: &Seen, node: &seen::Node) {
+    let (top, bottom) = seen.top_and_bottom(node);
+    let (start, end) = seen.top_and_bottom(page.all("window")[0]);
+    let end = end - start - 47;
+    assert!(top >= 0 && bottom <= end, "{:?}: {top} to {bottom} of {end}", node.name);
+}
+
+fn on_the_drawing(page: &seen::Screen) -> bool {
+    (page.nodes().iter()).any(|node| node.focused && node.name.contains("escolha um com Espaço"))
+}
+
+/// Where the Monitores page's own title is, which nothing but a scroll moves; the other is the sidebar's.
+fn page_title(page: &seen::Screen, seen: &Seen) -> (i32, i32, i32, i32) {
+    let mut titles =
+        page.nodes().iter().filter(|node| node.role == "label" && node.name == "Monitores");
+    seen.extents(titles.next_back().unwrap())
+}
+
+impl KoemaComp {
+    /// Where on the monitor the middle of `node` is.
+    fn middle_of(&self, seen: &Seen, node: &seen::Node) -> (f64, f64) {
+        let (x, y, width, height) = seen.extents(node);
+        self.on_screen((48 + x + width / 2, 47 + y + height / 2))
+    }
+
+    /// The question the switch of the second of [`open_on_twins`]' monitors brings, turned with the keyboard
+    /// on the Monitores page, once the page is still.
+    fn asked_by_a_key(&mut self, painel: &mut Painel, seen: &Seen) -> seen::Screen {
+        to_the_second_switch(self, painel, seen);
+        self.type_key(painel, SPACE);
+        self.until(painel, seen, "the question", |page| page.find("button", "Desfazer").is_some());
+        self.wait(painel, Duration::from_secs(1));
+        self.read(painel, seen)
+    }
+
+    /// The Monitores page, in front, scrolled with the wheel to the second of [`open_on_twins`]' monitors, its switch
+    /// clicked, and the question that brings once the page is still.
+    fn asked_by_a_click(&mut self, painel: &mut Painel, seen: &Seen) -> seen::Screen {
+        self.scroll_by(painel, 30);
+        let page = self.read(painel, seen);
+        let at = self.middle_of(seen, page.inside("grid cell", "Virtual-2").all("switch")[0]);
+        self.click_at(painel, at);
+        self.until(painel, seen, "the question", |page| page.find("button", "Desfazer").is_some());
+        self.wait(painel, Duration::from_secs(1));
+        self.read(painel, seen)
+    }
+}
+
+/// A key held down repeats: on the control that made the change, as ever, and never on the question it
+/// brought, which has the keyboard once the key is let go.
+#[test]
+fn a_key_held_down_does_not_answer_the_question_it_brought() {
+    for in_a_list in [true, false] {
+        let name = format!("monitores-tecla-presa-{in_a_list}");
+        let (mut koema_comp, mut painel, config, seen) =
+            open_on_twins(&name, (1280, 800), false, write_confirmation);
+        offer_two_resolutions(&mut koema_comp);
+        let before = arrangement(&config);
+        koema_comp.go(&mut painel, &seen, "monitores");
+        if in_a_list {
+            koema_comp.tab_to_where(&mut painel, &seen, "the second monitor's resolutions", |page| {
+                has_the_keyboard(&page.inside("grid cell", "Virtual-2"), 0)
+            });
+            koema_comp.type_key(&mut painel, SPACE);
+            koema_comp.until(&mut painel, &seen, "the resolutions", |page| {
+                page.inside("grid cell", "Virtual-2").says("1024 × 768")
+            });
+            koema_comp.type_key(&mut painel, DOWN);
+        } else {
+            to_the_second_switch(&mut koema_comp, &mut painel, &seen);
+        }
+        let on_undo = |page: &seen::Screen| page.find("button", "Desfazer").is_some_and(|undo| undo.focused);
+        let code = Keycode::new(ENTER + 8);
+        let time = koema_comp.time();
+        koema_comp.state.key(code, KeyState::Pressed, time);
+        for _ in 0..8 {
+            koema_comp.wait(&mut painel, Duration::from_millis(250));
+            let page = koema_comp.read(&mut painel, &seen);
+            assert!(!on_undo(&page), "{}", page.dump());
+        }
+        let time = koema_comp.time();
+        koema_comp.state.key(code, KeyState::Released, time);
+        if in_a_list {
+            // the repeats open the list again, which keeps the keyboard; what was chosen stays, asked about
+            koema_comp.wait(&mut painel, Duration::from_secs(1));
+            let page = koema_comp.read(&mut painel, &seen);
+            assert!(page.find("button", "Desfazer").is_some(), "{}", page.dump());
+            assert_ne!(arrangement(&config), before);
+        } else {
+            koema_comp.until(&mut painel, &seen, "the keyboard on the question", on_undo);
+        }
+    }
+}
+
+/// The question is whole in a window that is short, with large text, too.
+#[test]
+fn the_question_is_in_view_in_a_short_window_with_large_text() {
+    for (width, height) in [(1280, 420), (700, 420)] {
+        let name = format!("monitores-pergunta-{width}");
+        let (mut koema_comp, mut painel, _, seen) =
+            open_on_twins(&name, (width, height), false, |runtime_dir| {
+                write_confirmation(runtime_dir);
+                let text = "[accessibility]\ntext_scale = 1.5\n";
+                std::fs::write(runtime_dir.join("config/koema/appearance.toml"), text).unwrap();
+            });
+        koema_comp.go(&mut painel, &seen, "monitores");
+        to_the_second_switch(&mut koema_comp, &mut painel, &seen);
+        koema_comp.type_key(&mut painel, SPACE);
+        koema_comp.until(&mut painel, &seen, "the question", |page| page.find("button", "Desfazer").is_some());
+        koema_comp.wait(&mut painel, Duration::from_secs(1));
+        let page = koema_comp.read(&mut painel, &seen);
+        let question = page.nodes().iter().find(|node| node.name.starts_with("Manter esta")).unwrap();
+        for node in [question, page.find("button", "Manter").unwrap(), page.find("button", "Desfazer").unwrap()] {
+            assert_in_view(&page, &seen, node);
+        }
+    }
+}
+
+/// The keyboard to the switch of the second of [`open_on_twins`]' monitors, far down the page.
+fn to_the_second_switch(koema_comp: &mut KoemaComp, painel: &mut Painel, seen: &Seen) {
+    koema_comp.tab_to_where(painel, seen, "the second monitor's switch", |page| {
+        page.inside("grid cell", "Virtual-2").all("switch").iter().any(|on| on.focused)
+    });
+}
+
+/// Every monitor with a second resolution to choose, 1024 x 768.
+fn offer_two_resolutions(koema_comp: &mut KoemaComp) {
+    let modes = [(1280, 800), (1024, 768)].map(|size| Mode { size: size.into(), refresh: 60_000 });
+    let connected = (koema_comp.outputs.iter())
+        .map(|output| koema_comp::arrangement::Connected {
+            name: output.name(),
+            properties: output.physical_properties(),
+            modes: modes.to_vec(),
+            preferred: 0,
+        })
+        .collect();
+    koema_comp.state.set_connected(connected);
 }
 
 /// A second "Desfazer" before the card hides has nothing to undo: the way back is said once, and
@@ -6965,12 +7907,18 @@ fn a_second_undo_says_nothing_before_the_disk_answers() {
     koema_comp.until(&mut painel, &seen, "the drawing with the keyboard", |screen| {
         (screen.nodes().iter()).any(|node| node.focused && node.name.contains("escolha um com Espaço"))
     });
+    let file = config.join("koema-comp.toml");
+    let moved = seen.hear();
     koema_comp.type_key(&mut painel, DOWN);
     let asked = |screen: &seen::Screen| screen.find("button", "Desfazer").is_some();
     let screen = koema_comp.until(&mut painel, &seen, "the question", asked);
+    // where the monitor went is said once the disk has it
+    koema_comp.run_until(&mut painel, &file, "the move said", |_| {
+        moved.all().iter().any(|said| said.contains("agora abaixo"))
+    });
     koema_comp.wait(&mut painel, Duration::from_millis(700));
     let heard = seen.hear();
-    let held = hold_saves(&config.join("koema-comp.toml"));
+    let held = hold_saves(&file);
     // two clicks of the pointer that reach the Painel together, before it hides the card
     let (x, y, width, height) = seen.extents(screen.find("button", "Desfazer").unwrap());
     let button = koema_comp.on_screen((48 + x + width / 2, 47 + y + height / 2));
@@ -7147,12 +8095,22 @@ fn the_screen_reader_hears_where_the_arrows_took_a_monitor() {
             press(&mut koema_comp, &mut painel, key, Some(phrase(one, side, two)));
             press(&mut koema_comp, &mut painel, key, None);
         }
-        press(&mut koema_comp, &mut painel, SPACE, Some(two.to_owned()));
+        // another monitor chosen is in the description of the drawing, which the reader says by itself as
+        // it changes: announced too, it would be heard twice
+        let chosen = |koema_comp: &mut KoemaComp, painel: &mut Painel| {
+            let page = koema_comp.read(painel, &seen);
+            let drawing = page.nodes().iter().find(|node| node.focused).expect("the drawing");
+            seen.description(drawing)
+        };
+        assert_eq!(chosen(&mut koema_comp, &mut painel), one);
+        press(&mut koema_comp, &mut painel, SPACE, None);
+        assert_eq!(chosen(&mut koema_comp, &mut painel), two);
         press(&mut koema_comp, &mut painel, UP, Some(phrase(two, above, one)));
         press(&mut koema_comp, &mut painel, RIGHT, Some(phrase(two, right, one)));
 
         // held, the key asks again and again: nothing is said until it is let go, and then once
-        press(&mut koema_comp, &mut painel, SPACE, Some(one.to_owned()));
+        press(&mut koema_comp, &mut painel, SPACE, None);
+        assert_eq!(chosen(&mut koema_comp, &mut painel), one);
         let code = Keycode::new(RIGHT + 8);
         let time = koema_comp.time();
         koema_comp.state.key(code, KeyState::Pressed, time);
@@ -7354,8 +8312,9 @@ fn outside_koema_comp_the_pages_say_so_and_a_choice_is_still_written() {
         page.find("toggle button", "Koema Claro")
             .is_some_and(|claro| claro.chosen)
     });
-    let shell = std::fs::read_to_string(config.join("shell.toml")).unwrap();
-    assert!(shell.contains("theme = \"Koema Claro\""), "{shell}");
+    saved!(koema_comp, &mut painel, &config.join("shell.toml"), |text| {
+        text.contains("theme = \"Koema Claro\"")
+    });
     assert_eq!(painel.ended, None);
 }
 
@@ -7654,6 +8613,7 @@ fn a_widget_of_the_preview_moves_across_zonas_with_alt_and_the_arrows_and_says_w
         "list item",
         "Relógio: Esquerda, posição 2 de 2",
     );
+    let said = seen.announcements();
     // Alt+Left: before the one it was after
     let text = koema_comp.press(&mut painel, &[], &[ALT, LEFT], &file);
     comments_kept(&text);
@@ -7675,7 +8635,10 @@ fn a_widget_of_the_preview_moves_across_zonas_with_alt_and_the_arrows_and_says_w
     let before = std::fs::read_to_string(&file).unwrap();
     koema_comp.chord(&mut painel, &[ALT, LEFT]);
     koema_comp.wait(&mut painel, Duration::from_millis(500));
+    koema_comp.restarts(&mut painel, &config, &seen);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    koema_comp.go(&mut painel, &seen, "ilha");
+    koema_comp.tab_to(&mut painel, &seen, "list item", here);
 
     // Alt+Right across the Zonas: to the end of the Zona, then the start of the next, and on
     koema_comp.press(&mut painel, &[], &[ALT, RIGHT], &file);
@@ -7705,12 +8668,18 @@ fn a_widget_of_the_preview_moves_across_zonas_with_alt_and_the_arrows_and_says_w
         page.find("list item", "Relógio: Direita, posição 1 de 2")
             .is_some_and(|chip| chip.focused)
     });
+    // each time the reader has it from the name of what the keyboard went to: announced too, it would
+    // be heard twice
+    assert_eq!(said.take(), Vec::<String>::new());
     // the last place of the last Zona: nowhere to go
     koema_comp.tab_to(&mut painel, &seen, "list item", "Volume: Direita, posição 2 de 2");
     let before = std::fs::read_to_string(&file).unwrap();
     koema_comp.chord(&mut painel, &[ALT, RIGHT]);
     koema_comp.wait(&mut painel, Duration::from_millis(500));
+    koema_comp.restarts(&mut painel, &config, &seen);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    koema_comp.go(&mut painel, &seen, "ilha");
+    koema_comp.tab_to(&mut painel, &seen, "list item", "Volume: Direita, posição 2 de 2");
 
     // Delete takes the Widget out, and the keyboard goes to the one before it
     let text = koema_comp.press(&mut painel, &[], &[DELETE], &file);
@@ -7759,16 +8728,14 @@ fn the_gear_opens_the_options_of_a_widget_in_its_line_and_an_option_is_written_a
     );
     assert!(page.find("spin button", "Letras do título").is_none(), "closed");
 
-    koema_comp.tab_to(
-        &mut painel,
-        &seen,
-        "toggle button",
-        "Opções: Título da janela ativa",
-    );
-    koema_comp.type_key(&mut painel, SPACE);
-    let page = koema_comp.until(&mut painel, &seen, "the letters", |page| {
-        page.find("spin button", "Letras do título").is_some()
-    });
+    let opens = |koema_comp: &mut KoemaComp, painel: &mut Painel| {
+        koema_comp.tab_to(painel, &seen, "toggle button", "Opções: Título da janela ativa");
+        koema_comp.type_key(painel, SPACE);
+        koema_comp.until(painel, &seen, "the letters", |page| {
+            page.find("spin button", "Letras do título").is_some()
+        })
+    };
+    let page = opens(&mut koema_comp, &mut painel);
     assert!(
         page.find("toggle button", "Opções: Título da janela ativa")
             .unwrap()
@@ -7776,7 +8743,10 @@ fn the_gear_opens_the_options_of_a_widget_in_its_line_and_an_option_is_written_a
     );
     // the gear did not turn the switch of its line
     assert_eq!(switched(&page, "Título da janela ativa"), Some(true));
+    koema_comp.restarts(&mut painel, &config, &seen);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), ILHA_OPCOES);
+    koema_comp.go(&mut painel, &seen, "ilha");
+    opens(&mut koema_comp, &mut painel);
 
     // the letters: the type gets a Widget of its own for them
     koema_comp.tab_to(&mut painel, &seen, "spin button", "Letras do título");
@@ -7787,7 +8757,8 @@ fn the_gear_opens_the_options_of_a_widget_in_its_line_and_an_option_is_written_a
         unreachable!("the title of the window")
     };
     let next = default + 1;
-    let text = koema_comp.press(&mut painel, &[], &[UP], &file);
+    koema_comp.press(&mut painel, &[], &[UP], &file);
+    let text = saved!(koema_comp, &mut painel, &file, |text| text.contains("center = [\"window_title_1\"]"));
     assert!(
         text.starts_with("# my Ilha\n[[bar]]\nname = \"desk\"\ncenter = [\"window_title_1\"] # the title\n"),
         "{text}"
@@ -7818,8 +8789,8 @@ fn the_gear_opens_the_options_of_a_widget_in_its_line_and_an_option_is_written_a
         page.find("switch", "Botão do monóculo").is_some()
     });
     koema_comp.tab_to(&mut painel, &seen, "switch", "Botão do monóculo");
-    let text = koema_comp.press(&mut painel, &[], &[SPACE], &file);
-    assert!(text.contains("left = [\"tiling_control_1\"]"), "{text}");
+    koema_comp.press(&mut painel, &[], &[SPACE], &file);
+    let text = saved!(koema_comp, &mut painel, &file, |text| text.contains("left = [\"tiling_control_1\"]"));
     assert!(
         text.contains("[widget.tiling_control_1]\ntype = \"tiling_control\"\nmonocle = false\n"),
         "{text}"
@@ -7930,7 +8901,8 @@ fn the_options_of_the_gear_are_written_to_the_bar_the_galeria_is_for() {
         page.find("spin button", "Letras do título").is_some()
     });
     koema_comp.tab_to(&mut painel, &seen, "spin button", "Letras do título");
-    let text = koema_comp.press(&mut painel, &[], &[UP], &file);
+    koema_comp.press(&mut painel, &[], &[UP], &file);
+    let text = saved!(koema_comp, &mut painel, &file, |text| text.contains("center = [\"window_title_1\"]"));
     assert!(
         text.contains("name = \"a\"\ncenter = [\"window_title\"]\n"),
         "{text}"
@@ -8028,8 +9000,9 @@ fn an_ilha_file_with_an_error_dims_the_galeria_and_says_why_at_the_top_and_is_no
         "{}",
         page.dump()
     );
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), wrong);
     assert_eq!(painel.ended, None);
+    koema_comp.quits(&mut painel);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), wrong);
     log_clean(&config);
 }
 
@@ -8176,11 +9149,15 @@ fn the_ilha_page_changes_the_bars_and_follows_the_file() {
                 && page.find("button", "Cancelar").is_some_and(|b| b.focused)
         });
     };
-    asked(&mut koema_comp, &mut painel);
-    koema_comp.type_key(&mut painel, SPACE);
-    koema_comp.until(&mut painel, &seen, "the question gone", |page| {
-        !page.says("Voltar a Ilha ao padrão?")
-    });
+    for _ in 0..2 {
+        // the second time in the same Painel, after its own "no"
+        asked(&mut koema_comp, &mut painel);
+        koema_comp.type_key(&mut painel, SPACE);
+        koema_comp.until(&mut painel, &seen, "the question gone", |page| {
+            !page.says("Voltar a Ilha ao padrão?")
+        });
+    }
+    koema_comp.restarts(&mut painel, &config, &seen);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), mine, "not asked yet");
     asked(&mut koema_comp, &mut painel);
     koema_comp.press(&mut painel, &[&[TAB]], &[SPACE], &file);
@@ -8223,24 +9200,32 @@ fn open_unanswered(name: &str, prepare: impl FnOnce(&Path)) -> (KoemaComp, Paine
     let config = runtime_dir.join("config/koema");
     std::fs::create_dir_all(&config).unwrap();
     prepare(&runtime_dir);
-    let log = runtime_dir.join("painel.log");
     let mut koema_comp = KoemaComp::new();
     koema_comp.state.window_mode = true;
-    let mut painel = painel(&mut koema_comp, &runtime_dir, &config, &log, true, Some(&seen));
+    let painel = unanswered(&mut koema_comp, &config, &seen);
+    (koema_comp, painel, config, seen)
+}
+
+/// The Painel on `config` with its opening's questions unanswered, on the Atalhos page once answered.
+fn unanswered(koema_comp: &mut KoemaComp, config: &Path, seen: &Seen) -> Painel {
+    let runtime_dir = config.parent().unwrap().parent().unwrap();
+    let log = runtime_dir.join("painel.log");
+    let _ = std::fs::remove_file(runtime_dir.join("koema-comp.sock"));
+    let mut painel = painel(koema_comp, runtime_dir, config, &log, true, Some(seen));
     let socket = painel.socket.take();
     koema_comp.run_until(&mut painel, &log, "the Painel's window with the keyboard", |k| {
         k.a_window_has_the_keyboard()
     });
     painel.socket = socket;
     assert!(painel.given_up() > 0, "the Painel gave up on no question");
-    koema_comp.go(&mut painel, &seen, "atalhos");
+    koema_comp.go(&mut painel, seen, "atalhos");
     koema_comp.until(
         &mut painel,
-        &seen,
+        seen,
         "the window mode's Alt, once answered",
         |page| page.find("button", "Alt+Up").is_some(),
     );
-    (koema_comp, painel, config, seen)
+    painel
 }
 
 /// When the question of the window's opening goes unanswered, once the
@@ -8328,19 +9313,24 @@ fn after_an_unanswered_opening_an_action_goes_back_to_the_window_modes_default()
         std::fs::write(runtime_dir.join("config/koema/koema-comp.toml"), mine).unwrap();
     });
     let file = config.join("koema-comp.toml");
-    koema_comp.go(&mut painel, &seen, "remover a area de trabalho");
-    // beside the name, before the recorder
-    koema_comp.back_to(
-        &mut painel,
-        &seen,
-        "button",
-        "Voltar ao padrão: Remover a Área de Trabalho",
-    );
-    koema_comp.chord(&mut painel, &[SPACE]);
-    koema_comp.wait(&mut painel, Duration::from_millis(400));
     let question = "A combinação Alt+Ctrl+W já é de: Nova Área de Trabalho.";
-    koema_comp.until(&mut painel, &seen, "the question", |page| page.says(question));
+    let ask = |koema_comp: &mut KoemaComp, painel: &mut Painel| {
+        koema_comp.go(painel, &seen, "remover a area de trabalho");
+        // beside the name, before the recorder
+        koema_comp.back_to(painel, &seen, "button", "Voltar ao padrão: Remover a Área de Trabalho");
+        koema_comp.chord(painel, &[SPACE]);
+        koema_comp.wait(painel, Duration::from_millis(400));
+        koema_comp.until(painel, &seen, "the question", |page| page.says(question));
+    };
+    ask(&mut koema_comp, &mut painel);
+    // Cancelar has the keyboard: what is still unwritten after it was not written before Trocar
+    koema_comp.type_key(&mut painel, SPACE);
+    koema_comp.until(&mut painel, &seen, "the question gone", |page| !page.says(question));
+    koema_comp.quits(&mut painel);
+    log_clean(&config); // the next one empties the log
     assert_eq!(std::fs::read_to_string(&file).unwrap(), mine, "not before Trocar");
+    painel = unanswered(&mut koema_comp, &config, &seen);
+    ask(&mut koema_comp, &mut painel);
     // on to Trocar, once the keyboard is there
     koema_comp.tab_to(&mut painel, &seen, "button", "Trocar");
     let text = koema_comp.press(&mut painel, &[], &[SPACE], &file);
@@ -8428,12 +9418,13 @@ fn the_ilha_page_adds_a_bar_with_the_default_widgets_and_asks_before_taking_one_
         !page.says(question)
     });
     assert!(page.find("group", "Barra “extra”").is_some());
-    koema_comp.wait(&mut painel, Duration::from_millis(500));
+    koema_comp.restarts(&mut painel, &config, &seen);
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
         text,
         "no is nothing written"
     );
+    koema_comp.go(&mut painel, &seen, "barras da ilha");
 
     // yes: the bar goes
     asked(&mut koema_comp, &mut painel);
@@ -8482,10 +9473,10 @@ fn the_ilha_page_takes_out_of_the_file_a_widget_it_made_once_no_zona_cites_it() 
         "spin button",
         "Letras do título: Centro, posição 1",
     );
-    let text = koema_comp.press(&mut painel, &[], &[UP], &file);
+    koema_comp.press(&mut painel, &[], &[UP], &file);
+    let text = saved!(koema_comp, &mut painel, &file, |text| text.contains("center = [\"window_title_1\"]"));
     let made = format!("{}\n[widget.window_title_1]\n", koema_config::island::MADE);
     assert!(text.contains(&made), "{text}");
-    assert!(text.contains("center = [\"window_title_1\"]"), "{text}");
 
     // taken out of its Zona by Delete: the Widget the Painel made goes too
     let gone = "Título da janela ativa (window_title_1): Centro, posição 1 de 1";
@@ -8493,8 +9484,9 @@ fn the_ilha_page_takes_out_of_the_file_a_widget_it_made_once_no_zona_cites_it() 
         page.find("list item", gone).is_some()
     });
     koema_comp.tab_to(&mut painel, &seen, "list item", gone);
-    let text = koema_comp.press(&mut painel, &[], &[DELETE], &file);
-    assert_eq!(text, written.replace("center = [\"window_title\"]\n", ""));
+    koema_comp.press(&mut painel, &[], &[DELETE], &file);
+    let left = written.replace("center = [\"window_title\"]\n", "");
+    saved!(koema_comp, &mut painel, &file, |text| text == left);
     koema_comp.until(&mut painel, &seen, "the title taken out", |page| {
         page.find("list item", gone).is_none()
     });
@@ -9996,6 +10988,775 @@ fn text_box(page: &seen::Screen, name: &str) -> Option<seen::Node> {
         .cloned()
 }
 
+/// In a list longer than the window, the network with the keyboard goes far down as its signal falls:
+/// the page scrolls to where it went. Nothing scrolls when it had been scrolled out of view, nor when the
+/// keyboard is not in the list.
+#[test]
+fn the_network_with_the_keyboard_stays_in_view_while_the_signals_change_the_order() {
+    let names: Vec<String> = (1..=30).map(|n| format!("Rede {n:02}")).collect();
+    let aps = names.iter().map(|name| private_nm::ap(name.as_bytes(), 60, true)).collect();
+    let (mut koema_comp, mut painel, _, seen, fake) =
+        open_network("rede-a-vista", Some(true), false, aps, &[]);
+    let nm = &fake.nm;
+    koema_comp.rede(&mut painel, &seen);
+    koema_comp.until(&mut painel, &seen, "the networks, free to click", |page| {
+        page.find("button", "Rede 30").is_some_and(|button| button.sensitive)
+    });
+    let place = |page: &seen::Screen, name: &str| {
+        (page.nodes().iter()).position(|node| node.role == "button" && node.name == name)
+    };
+    let on = |name: &'static str| {
+        move |page: &seen::Screen| page.find("button", name).is_some_and(|button| button.focused)
+    };
+    koema_comp.tab_to_where(&mut painel, &seen, "the second network", on("Rede 02"));
+
+    nm.set_strength(2, 10);
+    koema_comp.until(&mut painel, &seen, "the last", |page| place(page, "Rede 02") > place(page, "Rede 30"));
+    koema_comp.wait(&mut painel, Duration::from_secs(1));
+    let page = koema_comp.read(&mut painel, &seen);
+    assert!(on("Rede 02")(&page), "{}", page.dump());
+    assert_in_the_window(&page, &seen, "Rede 02");
+
+    // scrolled out of view by hand, then moved again; and with the keyboard in the search
+    let wifi = |page: &seen::Screen| seen.extents(page.find("switch", "Wi-Fi").unwrap());
+    koema_comp.scroll_by(&mut painel, -40);
+    let before = wifi(&koema_comp.read(&mut painel, &seen));
+    nm.set_strength(2, 90);
+    koema_comp.until(&mut painel, &seen, "the first", |page| place(page, "Rede 02") < place(page, "Rede 01"));
+    koema_comp.wait(&mut painel, Duration::from_secs(1));
+    assert_eq!(wifi(&koema_comp.read(&mut painel, &seen)), before);
+    koema_comp.chord(&mut painel, &[CTRL, F]);
+    koema_comp.focus_on(&mut painel, &seen, SEARCH);
+    nm.set_strength(3, 10);
+    koema_comp.until(&mut painel, &seen, "the last", |page| place(page, "Rede 03") > place(page, "Rede 30"));
+    koema_comp.wait(&mut painel, Duration::from_secs(1));
+    assert_eq!(wifi(&koema_comp.read(&mut painel, &seen)), before);
+}
+
+/// The button `name` is whole in the window: what is asked of a node starts under the title bar, and the
+/// window's height has it.
+fn assert_in_the_window(page: &seen::Screen, seen: &Seen, name: &str) {
+    let (top, bottom) = seen.top_and_bottom(page.find("button", name).unwrap());
+    let (start, end) = seen.top_and_bottom(page.all("window")[0]);
+    let end = end - start - 33;
+    assert!(top >= 0 && bottom <= end, "{name}: {top} to {bottom} of {end}");
+}
+
+/// The same on the Bluetooth page: a device paired from the other side comes above the one with the
+/// keyboard, near the bottom of the window, among the found ones and among the paired ones.
+#[test]
+fn the_device_with_the_keyboard_stays_in_view_while_others_come() {
+    let mut devices: Vec<_> = (1..=9).map(|n| paired(&format!("Fone {n}"), "audio-headset", false, n)).collect();
+    devices.extend((1..=9).map(|n| private_bluez::device(&format!("Mouse {n}"), "input-mouse", false, false)));
+    let (mut koema_comp, mut painel, _, seen, fake) =
+        open_bluetooth("bluetooth-a-vista", Some("on"), devices);
+    koema_comp.bluetooth(&mut painel, &seen);
+    koema_comp.until(&mut painel, &seen, "the devices", |page| {
+        page.find("button", "Parear Mouse 9").is_some()
+    });
+    for (n, name) in [(60, "Esquecer Fone 7"), (70, "Parear Mouse 7")] {
+        let on = |page: &seen::Screen| page.find("button", name).is_some_and(|button| button.focused);
+        koema_comp.tab_to_where(&mut painel, &seen, name, on);
+        koema_comp.wait(&mut painel, Duration::from_secs(1));
+        for k in 0..3 {
+            fake.bluez.arrives(n + k, paired(&format!("Alto-falante {}", n + k), "audio-speakers", false, n + k));
+        }
+        let last = format!("Esquecer Alto-falante {}", n + 2);
+        koema_comp.until(&mut painel, &seen, &last, |page| page.find("button", &last).is_some());
+        koema_comp.wait(&mut painel, Duration::from_secs(1));
+        let page = koema_comp.read(&mut painel, &seen);
+        assert!(on(&page), "{}", page.dump());
+        assert_in_the_window(&page, &seen, name);
+    }
+}
+
+/// The keyboard on a network stays on it while the signal of the others changes their order and
+/// while one comes; an Enter then is for that network. When the network itself goes, the keyboard
+/// is on the Wi-Fi's line, where Enter does nothing. The list of the saved ones is the same.
+#[test]
+fn the_keyboard_stays_on_its_network_while_the_signals_change_the_order() {
+    let aps = [b"Antes".as_slice(), b"Casa", b"Depois"].map(|name| private_nm::ap(name, 60, true));
+    let saved: [(&[u8], bool); 3] = [(b"Longe", true), (b"Perto", true), (b"Quintal", true)];
+    let (mut koema_comp, mut painel, _, seen, fake) =
+        open_network("rede-teclado", Some(true), false, aps.into(), &saved);
+    let nm = &fake.nm;
+    koema_comp.rede(&mut painel, &seen);
+    koema_comp.until(&mut painel, &seen, "the networks, free to click", |page| {
+        page.find("button", "Depois")
+            .is_some_and(|button| button.sensitive)
+            && page
+                .find("button", "Esquecer Quintal")
+                .is_some_and(|button| button.sensitive)
+    });
+    koema_comp.focus_on(&mut painel, &seen, "Wi-Fi");
+    koema_comp.type_key(&mut painel, TAB);
+    koema_comp.focus_on(&mut painel, &seen, "Antes");
+    koema_comp.type_key(&mut painel, TAB);
+    koema_comp.focus_on(&mut painel, &seen, "Casa");
+    let place = |page: &seen::Screen, name: &str| {
+        (page.nodes().iter()).position(|node| node.role == "button" && node.name == name)
+    };
+    let held = |page: &seen::Screen| {
+        let nodes = page.nodes();
+        let node = nodes.iter().rfind(|node| node.focused)?;
+        Some((node.role.clone(), node.name.clone()))
+    };
+    let on = |name: &str| Some(("button".into(), name.into()));
+
+    // another network's signal rises: it goes to the top, and the keyboard stays
+    nm.set_strength(3, 90);
+    let page = koema_comp.until(&mut painel, &seen, "another order", |page| {
+        place(page, "Depois") < place(page, "Antes")
+    });
+    assert_eq!(held(&page), on("Casa"), "{}", page.dump());
+    // one more comes, above it
+    nm.add_ap(4, private_nm::ap(b"Alta", 60, true));
+    let page = koema_comp.until(&mut painel, &seen, "one more", |page| {
+        place(page, "Alta").is_some()
+    });
+    assert!(place(&page, "Alta") < place(&page, "Casa"));
+    assert_eq!(held(&page), on("Casa"), "{}", page.dump());
+    // Enter is for the network the keyboard is on
+    koema_comp.type_key(&mut painel, ENTER);
+    koema_comp.until(&mut painel, &seen, "its password asked", |page| {
+        page.says("Senha de Casa")
+    });
+    koema_comp.type_key(&mut painel, ESC);
+    koema_comp.focus_on(&mut painel, &seen, "Casa");
+
+    // the network itself goes: Enter and Space do nothing
+    nm.remove_ap(2);
+    let page = koema_comp.until(&mut painel, &seen, "the network gone", |page| {
+        place(page, "Casa").is_none()
+    });
+    let calls = nm.service.calls().len();
+    let before = held(&page);
+    // the Wi-Fi's line, which is named as its switch
+    let on_the_line = |page: &seen::Screen| {
+        let on = held(page);
+        assert!(
+            matches!(&on, Some((role, name)) if role != "switch" && name == "Wi-Fi"),
+            "{on:?}"
+        );
+    };
+    on_the_line(&page);
+    koema_comp.type_key(&mut painel, ENTER);
+    koema_comp.type_key(&mut painel, SPACE);
+    koema_comp.wait(&mut painel, Duration::from_millis(500));
+    let page = koema_comp.read(&mut painel, &seen);
+    assert_eq!(held(&page), before);
+    assert!(!page.dump().contains("Senha de"), "{}", page.dump());
+    assert_eq!(nm.service.calls().len(), calls);
+    assert!(nm.wifi_enabled());
+    // and one Tab goes on from there
+    koema_comp.type_key(&mut painel, TAB);
+    koema_comp.until(&mut painel, &seen, "the switch", |page| {
+        held(page) == Some(("switch".into(), "Wi-Fi".into()))
+    });
+
+    // the Wi-Fi switched off elsewhere takes every network, and the section with them
+    koema_comp.type_key(&mut painel, TAB);
+    koema_comp.focus_on(&mut painel, &seen, "Depois");
+    let wifi = |on: bool| {
+        let name = "org.freedesktop.NetworkManager";
+        (nm.service).set(
+            "/org/freedesktop/NetworkManager",
+            name,
+            "WirelessEnabled",
+            glib::variant::ToVariant::to_variant(&on),
+        );
+    };
+    wifi(false);
+    let page = koema_comp.until(&mut painel, &seen, "off", |page| place(page, "Depois").is_none());
+    on_the_line(&page);
+    wifi(true);
+    koema_comp.until(&mut painel, &seen, "on again", |page| {
+        place(page, "Depois").is_some()
+    });
+
+    // a saved network above the one with the keyboard is forgotten elsewhere
+    for _ in 0..20 {
+        if held(&koema_comp.read(&mut painel, &seen)) == on("Esquecer Perto") {
+            break;
+        }
+        koema_comp.type_key(&mut painel, TAB);
+        koema_comp.wait(&mut painel, Duration::from_millis(200));
+    }
+    koema_comp.focus_on(&mut painel, &seen, "Esquecer Perto");
+    let forget = |n: u32| {
+        nm.service
+            .remove(&format!("/org/freedesktop/NetworkManager/Settings/{n}"))
+    };
+    forget(1);
+    let page = koema_comp.until(&mut painel, &seen, "one saved less", |page| {
+        page.find("button", "Esquecer Longe").is_none()
+    });
+    assert_eq!(held(&page), on("Esquecer Perto"), "{}", page.dump());
+    forget(2);
+    let page = koema_comp.until(&mut painel, &seen, "its saved one gone", |page| {
+        page.find("button", "Esquecer Perto").is_none()
+    });
+    on_the_line(&page);
+    assert_eq!(painel.ended, None);
+}
+
+/// What is being typed in the Rede page (a network's password, a company's login, a hidden network's form)
+/// goes with its network, with the Wi-Fi or with NetworkManager: the rest of it, spaces and an Enter in it,
+/// does nothing, and is not shown where a search is typed.
+#[test]
+fn the_rest_of_a_password_does_nothing_once_its_network_is_gone() {
+    let names = [b"Antes".as_slice(), b"Casa", b"Depois"];
+    let aps = || {
+        let mut aps = names.map(|name| private_nm::ap(name, 60, true)).to_vec();
+        aps.push(private_nm::ap_with(b"Matriz", 60, 1, 0, private_nm::ENTERPRISE));
+        aps
+    };
+    let mut found = Vec::new();
+    let cases = [
+        ("Casa", "Senha de Casa", "network"),
+        ("Casa", "Senha de Casa", "Wi-Fi"),
+        ("Casa", "Senha de Casa", "service"),
+        ("Matriz", "Usuário", "network"),
+        ("Matriz", "Usuário", "Wi-Fi"),
+        ("Entrar em uma rede oculta…", "Nome da rede", "Wi-Fi"),
+    ];
+    for (case, (button, field, goes)) in cases.into_iter().enumerate() {
+        let (mut koema_comp, mut painel, _, seen, fake) =
+            open_network(&format!("rede-resto-{case}"), Some(true), false, aps(), &[]);
+        let nm = &fake.nm;
+        koema_comp.rede(&mut painel, &seen);
+        // a keyboard with dead keys: what they compose is no key press
+        let abnt2 = smithay::input::keyboard::XkbConfig { layout: "br", ..Default::default() };
+        let keyboard = koema_comp.state.seat.get_keyboard().unwrap();
+        keyboard.set_xkb_config(&mut koema_comp.state, abnt2).unwrap();
+        let held = |page: &seen::Screen| {
+            let nodes = page.nodes();
+            let node = nodes.iter().rfind(|node| node.focused)?;
+            Some((node.role.clone(), node.name.clone()))
+        };
+        let page = koema_comp.until(&mut painel, &seen, "the button, free to click", |page| {
+            page.find("button", button).is_some_and(|button| button.sensitive)
+        });
+        seen.click(page.find("button", button).unwrap());
+        koema_comp.until(&mut painel, &seen, "the field, with the keyboard", |page| {
+            held(page).is_some_and(|(role, name)| role != "button" && name == field)
+        });
+        koema_comp.type_text(&mut painel, "comeco");
+        let copied = field == "Nome da rede";
+        if copied {
+            koema_comp.chord(&mut painel, &[CTRL, 30]); // a
+            koema_comp.chord(&mut painel, &[CTRL, 46]); // c
+        }
+        match goes {
+            "service" => nm.service.quit(),
+            "Wi-Fi" => nm.service.set(
+                "/org/freedesktop/NetworkManager",
+                "org.freedesktop.NetworkManager",
+                "WirelessEnabled",
+                glib::variant::ToVariant::to_variant(&false),
+            ),
+            _ => nm.remove_ap(if button == "Casa" { 2 } else { 4 }),
+        }
+        koema_comp.until(&mut painel, &seen, "gone", |page| {
+            page.find("button", "Cancelar").is_none()
+        });
+        koema_comp.wait(&mut painel, Duration::from_millis(300));
+        let keyboard = held(&koema_comp.read(&mut painel, &seen));
+        let calls = nm.service.calls().len();
+        koema_comp.type_text(&mut painel, "resto da senha 9-");
+        // an acute and a, a tilde and o, Backspace, Delete
+        for code in [26, 30, 40, 24, 14, 111] {
+            koema_comp.type_key(&mut painel, code);
+        }
+        // AltGr and w, a question mark, and the 1 of the numeric keypad
+        koema_comp.chord(&mut painel, &[100, 17]);
+        for code in [69, 79, 69] {
+            koema_comp.type_key(&mut painel, code);
+        }
+        if copied {
+            koema_comp.chord(&mut painel, &[CTRL, 47]); // v
+        }
+        koema_comp.type_key(&mut painel, ENTER);
+        koema_comp.wait(&mut painel, Duration::from_millis(500));
+        let page = koema_comp.read(&mut painel, &seen);
+        let opened = page.find("button", "Cancelar").is_some();
+        let search = page.find("search box", "Buscar uma opção").map(|search| seen.text(search));
+        let on_the_line = matches!(&keyboard, Some((role, name)) if role == "group" && name == "Wi-Fi");
+        let after = (held(&page), search, opened, nm.service.calls().split_off(calls));
+        found.push((button, goes, keyboard, after));
+        assert_eq!(painel.ended, None);
+        // whoever goes on by Tab finds the search as it was
+        if on_the_line && goes != "service" {
+            koema_comp.wait(&mut painel, A_PAUSE);
+            koema_comp.type_key(&mut painel, TAB);
+            koema_comp.focus_on(&mut painel, &seen, "Wi-Fi");
+            koema_comp.wait(&mut painel, A_PAUSE);
+            koema_comp.type_text(&mut painel, "som");
+            koema_comp.until(&mut painel, &seen, "a search", |page| {
+                page.find("search box", "Buscar uma opção").is_some_and(|search| seen.text(search) == "som")
+            });
+        }
+    }
+    // the Wi-Fi's line, named as its switch
+    let line = found.iter().map(|(button, goes, ..)| {
+        let line = Some(("group".to_owned(), "Wi-Fi".to_owned()));
+        (*button, *goes, line.clone(), (line, Some(String::new()), false, Vec::new()))
+    });
+    let line: Vec<_> = line.collect();
+    assert_eq!(found, line);
+}
+
+/// The three forms of the Rede page a password is typed in: the button that opens each, and its fields.
+const PASSWORD_FORMS: [(&str, &[&str]); 3] = [
+    ("Casa", &["Senha de Casa"]),
+    ("Matriz", &["Usuário", "Senha"]),
+    ("Entrar em uma rede oculta…", &["Nome da rede", "Senha da rede oculta"]),
+];
+
+/// The Rede page with the network Casa, the company's Matriz and one more.
+fn open_password_forms(name: &str) -> (KoemaComp, Painel, Seen, FakeNetwork) {
+    let aps = vec![
+        private_nm::ap(b"Casa", 60, true),
+        private_nm::ap_with(b"Matriz", 60, 1, 0, private_nm::ENTERPRISE),
+        private_nm::ap(b"Outra", 60, true),
+    ];
+    let (mut koema_comp, mut painel, _, seen, fake) = open_network(name, Some(true), false, aps, &[]);
+    koema_comp.rede(&mut painel, &seen);
+    (koema_comp, painel, seen, fake)
+}
+
+/// The role and the name of what has the keyboard.
+fn with_the_keyboard(page: &seen::Screen) -> Option<(String, String)> {
+    let nodes = page.nodes();
+    let node = nodes.iter().rfind(|node| node.focused)?;
+    Some((node.role.clone(), node.name.clone()))
+}
+
+/// The keyboard on the Wi-Fi's line, and what the search has.
+fn on_the_line_with(search: &str) -> (Option<(String, String)>, String) {
+    (Some(("group".to_owned(), "Wi-Fi".to_owned())), search.to_owned())
+}
+
+fn keyboard_and_search(koema_comp: &mut KoemaComp, painel: &mut Painel, seen: &Seen) -> (Option<(String, String)>, String) {
+    let page = koema_comp.read(painel, seen);
+    let search = page.find("search box", "Buscar uma opção").expect("the search");
+    (with_the_keyboard(&page), seen.text(search))
+}
+
+/// Opens the form of `button` and types in each of its `fields`.
+fn fill_the_form(koema_comp: &mut KoemaComp, painel: &mut Painel, seen: &Seen, button: &str, fields: &[&str]) {
+    let page = koema_comp.until(painel, seen, "the button, free to click", |page| {
+        page.find("button", button).is_some_and(|button| button.sensitive)
+    });
+    seen.click(page.find("button", button).unwrap());
+    let on = |page: &seen::Screen, field: &str| {
+        with_the_keyboard(page).is_some_and(|(role, name)| role != "button" && name == field)
+    };
+    koema_comp.until(painel, seen, "the first field, with the keyboard", |page| on(page, fields[0]));
+    for field in fields {
+        for _ in 0..12 {
+            if on(&koema_comp.read(painel, seen), field) {
+                break;
+            }
+            koema_comp.type_key(painel, TAB);
+            koema_comp.wait(painel, Duration::from_millis(100));
+        }
+        koema_comp.until(painel, seen, field, |page| on(page, field));
+        koema_comp.type_text(painel, "algumtexto");
+    }
+}
+
+fn wait_the_form_gone(koema_comp: &mut KoemaComp, painel: &mut Painel, seen: &Seen) {
+    koema_comp.until(painel, seen, "the form gone", |page| page.find("button", "Cancelar").is_none());
+    koema_comp.wait(painel, Duration::from_millis(300));
+}
+
+/// Whoever goes to another window and comes back, before or after the network went, goes on typing the same
+/// password: it does not start a search either.
+#[test]
+fn the_rest_of_a_password_starts_no_search_after_another_window() {
+    let mut found = Vec::new();
+    for away_first in [false, true] {
+        let (mut koema_comp, mut painel, seen, fake) = open_password_forms(&format!("rede-outra-janela-{away_first}"));
+        let (button, fields) = PASSWORD_FORMS[0];
+        fill_the_form(&mut koema_comp, &mut painel, &seen, button, fields);
+        if !away_first {
+            fake.nm.remove_ap(1);
+            wait_the_form_gone(&mut koema_comp, &mut painel, &seen);
+        }
+        let keyboard = koema_comp.state.seat.get_keyboard().unwrap();
+        let window = keyboard.current_focus();
+        assert!(window.is_some());
+        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        keyboard.set_focus(&mut koema_comp.state, None, serial);
+        koema_comp.wait(&mut painel, Duration::from_millis(500));
+        assert!(keyboard.current_focus().is_none(), "the window has the keyboard still");
+        if away_first {
+            fake.nm.remove_ap(1);
+            wait_the_form_gone(&mut koema_comp, &mut painel, &seen);
+        }
+        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        keyboard.set_focus(&mut koema_comp.state, window, serial);
+        koema_comp.wait(&mut painel, Duration::from_millis(500));
+        koema_comp.type_text(&mut painel, "resto da senha");
+        koema_comp.type_key(&mut painel, ENTER);
+        koema_comp.wait(&mut painel, Duration::from_millis(500));
+        found.push(keyboard_and_search(&mut koema_comp, &mut painel, &seen));
+    }
+    assert_eq!(found, [on_the_line_with(""), on_the_line_with("")]);
+}
+
+/// Enter sends what a form has and the form goes: what is typed after it does nothing.
+#[test]
+fn what_is_typed_after_a_password_is_sent_does_nothing() {
+    let mut found = Vec::new();
+    for (case, (button, fields)) in PASSWORD_FORMS.into_iter().enumerate() {
+        let (mut koema_comp, mut painel, seen, fake) = open_password_forms(&format!("rede-enviada-{case}"));
+        fill_the_form(&mut koema_comp, &mut painel, &seen, button, fields);
+        koema_comp.type_key(&mut painel, ENTER);
+        wait_the_form_gone(&mut koema_comp, &mut painel, &seen);
+        koema_comp.type_text(&mut painel, "a mais");
+        koema_comp.type_key(&mut painel, ENTER);
+        koema_comp.wait(&mut painel, Duration::from_millis(500));
+        let sent = (fake.nm.service.calls().iter())
+            .filter(|call| call.ends_with(" AddAndActivateConnection"))
+            .count();
+        found.push((sent, keyboard_and_search(&mut koema_comp, &mut painel, &seen)));
+    }
+    assert_eq!(found, [(); 3].map(|()| (1, on_the_line_with(""))));
+}
+
+/// The sentence that says why the form of a network closed.
+fn out_of_range(page: &seen::Screen) -> Vec<String> {
+    page.nodes().iter().filter(|node| node.name.contains("saiu do alcance")).map(|node| node.name.clone()).collect()
+}
+
+/// The form of a network that leaves says why it closed, on the Wi-Fi's line and once to the screen reader, until the
+/// network is back or something else is asked for there.
+#[test]
+fn the_form_of_a_network_that_left_says_why_it_closed() {
+    for (form, n) in [(0, 1), (1, 2)] {
+        let (mut koema_comp, mut painel, seen, fake) = open_password_forms(&format!("rede-saiu-{form}"));
+        let (button, fields) = PASSWORD_FORMS[form];
+        let sentence = format!("A rede {button} saiu do alcance.");
+        for back in [true, false] {
+            fill_the_form(&mut koema_comp, &mut painel, &seen, button, &fields[..1]);
+            assert_eq!(out_of_range(&koema_comp.read(&mut painel, &seen)), [""; 0], "{button}");
+            let said = seen.announcements();
+            fake.nm.remove_ap(n);
+            wait_the_form_gone(&mut koema_comp, &mut painel, &seen);
+            koema_comp.wait(&mut painel, Duration::from_millis(500));
+            assert_eq!(out_of_range(&koema_comp.read(&mut painel, &seen)), [sentence.clone()], "{button}");
+            let said: Vec<_> = said.take().into_iter().filter(|said| format!("{said:?}").contains("alcance")).collect();
+            assert!(said.len() == 1 && format!("{said:?}").contains(&sentence), "{button}: {said:?}");
+            if back {
+                let rsn = private_nm::ENTERPRISE;
+                fake.nm.add_ap(n, if form == 0 { private_nm::ap(b"Casa", 60, true) } else { private_nm::ap_with(b"Matriz", 60, 1, 0, rsn) });
+                koema_comp.until(&mut painel, &seen, "the sentence gone with the network back", |page| out_of_range(page).is_empty());
+                koema_comp.wait(&mut painel, A_PAUSE);
+            } else {
+                let page = koema_comp.read(&mut painel, &seen);
+                seen.click(page.find("button", "Outra").unwrap());
+                koema_comp.until(&mut painel, &seen, "the sentence gone with another network asked for", |page| {
+                    page.find("button", "Cancelar").is_some() && out_of_range(page).is_empty()
+                });
+            }
+        }
+    }
+}
+
+/// It is not said of a form that the person closed or sent, nor when it is the Wi-Fi that went.
+#[test]
+fn a_form_closed_by_the_person_or_with_the_wifi_does_not_say_its_network_left() {
+    for how in ["Esc", "Cancelar", "Enter", "the Wi-Fi off"] {
+        let (mut koema_comp, mut painel, seen, fake) = open_password_forms(&format!("rede-nao-saiu-{}", how.len()));
+        let (button, fields) = PASSWORD_FORMS[0];
+        fill_the_form(&mut koema_comp, &mut painel, &seen, button, fields);
+        let said = seen.announcements();
+        match how {
+            "Esc" => koema_comp.type_key(&mut painel, ESC),
+            "Enter" => koema_comp.type_key(&mut painel, ENTER),
+            "Cancelar" => {
+                let page = koema_comp.read(&mut painel, &seen);
+                seen.click(page.find("button", "Cancelar").unwrap());
+            }
+            _ => {
+                let off = glib::variant::ToVariant::to_variant(&false);
+                fake.nm.service.set("/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", "WirelessEnabled", off);
+            }
+        }
+        wait_the_form_gone(&mut koema_comp, &mut painel, &seen);
+        if how != "the Wi-Fi off" {
+            fake.nm.remove_ap(1);
+            koema_comp.until(&mut painel, &seen, "the network gone", |page| page.find("button", "Casa").is_none());
+        }
+        koema_comp.wait(&mut painel, Duration::from_millis(500));
+        assert_eq!(out_of_range(&koema_comp.read(&mut painel, &seen)), [""; 0], "{how}");
+        let said: Vec<_> = said.take().into_iter().filter(|said| format!("{said:?}").contains("alcance")).collect();
+        assert!(said.is_empty(), "{how}: {said:?}");
+    }
+}
+
+/// Not compared: the Rede page after the network whose password was asked left, in the four Temas, with the text as it is
+/// and at 150 %, in the three languages. Run with the folder for the PNGs in `KOEMA_PICTURES`.
+#[test]
+#[ignore]
+fn pictures_of_a_network_that_left_with_its_password_asked() {
+    let Some(mut camera) = camera::Camera::new() else {
+        return;
+    };
+    let looks = [
+        ("escuro", "Koema Escuro", false),
+        ("claro", "Koema Claro", false),
+        ("escuro-contraste", "Koema Escuro", true),
+        ("claro-contraste", "Koema Claro", true),
+    ];
+    for (language, field) in [("pt", "Senha de Casa"), ("en", "Password for Casa"), ("es", "Contraseña de Casa")] {
+        for (scheme, look, contrast) in looks {
+            for (size, scale) in [("100", "1.0"), ("150", "1.5")] {
+                let name = format!("{language}-{scheme}-{size}");
+                let aps = vec![private_nm::ap(b"Casa", 60, true), private_nm::ap(b"Outra", 60, true)];
+                let mut fake = None;
+                let (mut koema_comp, mut painel, _, seen) = open_seen(&format!("fotos-rede-saiu-{name}"), |runtime_dir| {
+                    let dir = runtime_dir.join("config/koema");
+                    std::fs::write(dir.join("shell.toml"), format!("theme = \"{look}\"\n")).unwrap();
+                    let accessibility = format!("[accessibility]\nhigh_contrast = {contrast}\ntext_scale = {scale}\n");
+                    std::fs::write(dir.join("appearance.toml"), accessibility).unwrap();
+                    std::fs::write(runtime_dir.join("painel-args"), "--pagina network").unwrap();
+                    fontes_page::suspension::speak(runtime_dir, language);
+                    let bus = seen::private_bus::Bus::system(runtime_dir);
+                    let nm = private_nm::Nm::start(&bus.address, Some(true), false, aps, &[]);
+                    fake = Some(FakeNetwork { nm, _bus: bus });
+                });
+                let fake = fake.unwrap();
+                let page = koema_comp.until(&mut painel, &seen, "the network", |page| page.find("button", "Casa").is_some_and(|button| button.sensitive));
+                seen.click(page.find("button", "Casa").unwrap());
+                koema_comp.until(&mut painel, &seen, "its password asked", |page| with_the_keyboard(page).is_some_and(|(_, name)| name == field));
+                fake.nm.remove_ap(1);
+                koema_comp.until(&mut painel, &seen, "the network gone", |page| page.find("button", "Casa").is_none());
+                shoot(&mut koema_comp, &mut painel, &mut camera, &name);
+            }
+        }
+    }
+}
+
+/// A form with a name before its password, its name typed and its network gone: the page, the keyboard on
+/// the Wi-Fi's line, one more letter of the name just typed.
+fn named_and_gone(name: &str, form: usize) -> (KoemaComp, Painel, Seen, FakeNetwork) {
+    let (mut koema_comp, mut painel, seen, fake) = open_password_forms(name);
+    let (button, fields) = PASSWORD_FORMS[form];
+    fill_the_form(&mut koema_comp, &mut painel, &seen, button, &fields[..1]);
+    if button == "Matriz" {
+        fake.nm.remove_ap(2);
+    } else {
+        let off = glib::variant::ToVariant::to_variant(&false);
+        let name = "org.freedesktop.NetworkManager";
+        fake.nm.service.set("/org/freedesktop/NetworkManager", name, "WirelessEnabled", off);
+    }
+    wait_the_form_gone(&mut koema_comp, &mut painel, &seen);
+    koema_comp.type_text(&mut painel, "o");
+    (koema_comp, painel, seen, fake)
+}
+
+/// More than the time that tells a person who left from one who goes on typing.
+const A_PAUSE: Duration = Duration::from_millis(2300);
+
+/// Whoever types a name, Tab and a password without looking types them all the same when the network goes
+/// during the name: by no key that goes on in a form is the password shown, spoken or acted on.
+#[test]
+fn a_password_typed_after_the_name_of_a_network_that_went_goes_nowhere() {
+    let roads: [(&str, &[&[u32]]); 5] = [
+        ("Tab", &[&[TAB]]),
+        ("Tab, Space", &[&[TAB], &[SPACE]]),
+        ("Shift+Tab, Tab, Tab", &[&[SHIFT, TAB], &[TAB], &[TAB]]),
+        ("Down", &[&[DOWN]]),
+        ("Enter, Tab", &[&[ENTER], &[TAB]]),
+    ];
+    let mut found = Vec::new();
+    for form in [1, 2] {
+        for (case, (road, chords)) in roads.into_iter().enumerate() {
+            let (mut koema_comp, mut painel, seen, fake) = named_and_gone(&format!("rede-nome-{form}-{case}"), form);
+            let said = seen.announcements();
+            let calls = fake.nm.service.calls().len();
+            for chord in chords {
+                koema_comp.chord(&mut painel, chord);
+            }
+            koema_comp.type_text(&mut painel, "segredo som 1");
+            koema_comp.type_key(&mut painel, ENTER);
+            koema_comp.wait(&mut painel, Duration::from_millis(500));
+            let there = keyboard_and_search(&mut koema_comp, &mut painel, &seen);
+            let on = koema_comp.read(&mut painel, &seen).find("switch", "Wi-Fi").map(|switch| switch.chosen);
+            found.push((form, road, there, on, fake.nm.service.calls().split_off(calls), said.take()));
+        }
+    }
+    // the Wi-Fi is on, or off as it was for the hidden network
+    let nowhere = (1..=2).flat_map(|form| {
+        roads.map(|(road, _)| (form, road, on_the_line_with(""), Some(form == 1), vec![], vec![]))
+    });
+    assert_eq!(found, nowhere.collect::<Vec<_>>());
+}
+
+/// Whoever stops, sees the form gone and leaves by Tab goes on as always; a password typed right after that
+/// Tab still goes nowhere.
+#[test]
+fn whoever_leaves_the_line_after_a_pause_has_the_keyboard_back() {
+    let switch = Some(("switch".to_owned(), "Wi-Fi".to_owned()));
+    let (mut koema_comp, mut painel, seen, fake) = named_and_gone("rede-pausa", 1);
+    koema_comp.wait(&mut painel, A_PAUSE);
+    koema_comp.type_key(&mut painel, TAB);
+    koema_comp.type_text(&mut painel, "segredo som 1");
+    koema_comp.type_key(&mut painel, ENTER);
+    koema_comp.wait(&mut painel, Duration::from_millis(300));
+    let there = keyboard_and_search(&mut koema_comp, &mut painel, &seen);
+    assert_eq!(there, (switch, String::new()));
+    // and a search is a search again
+    koema_comp.wait(&mut painel, A_PAUSE);
+    koema_comp.type_text(&mut painel, "som");
+    koema_comp.until(&mut painel, &seen, "a search", |page| {
+        page.find("search box", "Buscar uma opção").is_some_and(|search| seen.text(search) == "som")
+    });
+    drop((koema_comp, painel, seen, fake));
+
+    // Space right after that Tab is a press of the switch
+    let (mut koema_comp, mut painel, seen, fake) = named_and_gone("rede-pausa-espaco", 1);
+    koema_comp.wait(&mut painel, A_PAUSE);
+    koema_comp.type_key(&mut painel, TAB);
+    koema_comp.type_key(&mut painel, SPACE);
+    koema_comp.until(&mut painel, &seen, "the Wi-Fi off", |page| {
+        page.find("switch", "Wi-Fi").is_some_and(|switch| !switch.chosen)
+    });
+    drop(fake);
+}
+
+/// The same by the keys that go back: one leads to the line's own switch, and one more out of the page, to the
+/// sidebar.
+#[test]
+fn a_password_typed_after_going_back_from_the_line_goes_nowhere() {
+    let mut found = Vec::new();
+    let roads = [("Shift+Tab", &[SHIFT, TAB][..], 1), ("Shift+Tab twice", &[SHIFT, TAB], 2), ("Up", &[UP], 1)];
+    for (case, (road, chord, times)) in roads.into_iter().enumerate() {
+        let (mut koema_comp, mut painel, seen, fake) = named_and_gone(&format!("rede-volta-{case}"), 1);
+        koema_comp.wait(&mut painel, A_PAUSE);
+        let calls = fake.nm.service.calls().len();
+        for _ in 0..times {
+            koema_comp.chord(&mut painel, chord);
+        }
+        koema_comp.type_text(&mut painel, "segredo som 1");
+        koema_comp.type_key(&mut painel, ENTER);
+        koema_comp.wait(&mut painel, Duration::from_millis(300));
+        let (_, search) = keyboard_and_search(&mut koema_comp, &mut painel, &seen);
+        let on = koema_comp.read(&mut painel, &seen).find("switch", "Wi-Fi").map(|switch| switch.chosen);
+        found.push((road, search, on, fake.nm.service.calls().split_off(calls)));
+        // and then a search is a search again
+        if found.last().unwrap().1.is_empty() {
+            koema_comp.wait(&mut painel, A_PAUSE);
+            koema_comp.type_text(&mut painel, "som");
+            koema_comp.until(&mut painel, &seen, "a search", |page| {
+                page.find("search box", "Buscar uma opção").is_some_and(|search| seen.text(search) == "som")
+            });
+        }
+    }
+    assert_eq!(found, roads.map(|(road, ..)| (road, String::new(), Some(true), vec![])));
+}
+
+/// A click on the search asks for it as much, wherever the keyboard was: on what the Tab led to, or on the line.
+#[test]
+fn what_is_typed_in_the_search_right_after_a_click_on_it_is_a_search() {
+    let mut found = Vec::new();
+    for (case, tabs) in [1, 0].into_iter().enumerate() {
+        let (mut koema_comp, mut painel, seen, _fake) = named_and_gone(&format!("rede-clique-{case}"), 1);
+        koema_comp.wait(&mut painel, A_PAUSE);
+        for _ in 0..tabs {
+            koema_comp.type_key(&mut painel, TAB);
+        }
+        let page = koema_comp.read(&mut painel, &seen);
+        let (x, y, width, height) = seen.extents(page.find("search box", "Buscar uma opção").expect("the search"));
+        let window = koema_comp.state.space.elements().next().unwrap();
+        let at = koema_comp.state.space.element_location(window).unwrap();
+        koema_comp.click_at(&mut painel, (f64::from(at.x + x + width / 2), f64::from(at.y + y + height / 2)));
+        koema_comp.type_text(&mut painel, "som");
+        koema_comp.wait(&mut painel, Duration::from_millis(500));
+        found.push((tabs, keyboard_and_search(&mut koema_comp, &mut painel, &seen).1));
+    }
+    assert_eq!(found, [1, 0].map(|tabs| (tabs, "som".to_owned())));
+}
+
+/// A click on the page with the keyboard still on the line is not somebody who left it.
+#[test]
+fn a_click_that_leaves_the_keyboard_on_the_line_lets_no_password_through() {
+    let (mut koema_comp, mut painel, seen, _fake) = named_and_gone("rede-clique-fora", 1);
+    let page = koema_comp.read(&mut painel, &seen);
+    let (x, y, width, _) = seen.extents(page.find("label", "O Wi-Fi, o cabo e as redes que você já usou.").expect("what the page is about"));
+    let window = koema_comp.state.space.elements().next().unwrap();
+    let at = koema_comp.state.space.element_location(window).unwrap();
+    koema_comp.click_at(&mut painel, (f64::from(at.x + x + width / 2), f64::from(at.y + y + 4)));
+    koema_comp.type_text(&mut painel, "segredo som 1");
+    koema_comp.wait(&mut painel, Duration::from_millis(500));
+    assert_eq!(keyboard_and_search(&mut koema_comp, &mut painel, &seen), on_the_line_with(""));
+}
+
+/// Ctrl+F asks for the search: what is typed in it is not held back, however soon.
+#[test]
+fn a_search_asked_for_by_its_keys_starts_at_once() {
+    let (mut koema_comp, mut painel, seen, _fake) = named_and_gone("rede-ctrl-f", 1);
+    koema_comp.wait(&mut painel, A_PAUSE);
+    koema_comp.type_key(&mut painel, TAB);
+    koema_comp.chord(&mut painel, &[CTRL, 33]); // f
+    koema_comp.type_text(&mut painel, "som");
+    koema_comp.until(&mut painel, &seen, "a search", |page| {
+        page.find("search box", "Buscar uma opção").is_some_and(|search| seen.text(search) == "som")
+    });
+}
+
+/// A click on Conectar is no typing: what is typed after it is a search, as anywhere.
+#[test]
+fn what_is_typed_after_a_click_on_conectar_is_a_search() {
+    for (case, (button, fields)) in PASSWORD_FORMS.into_iter().enumerate() {
+        let (mut koema_comp, mut painel, seen, _fake) = open_password_forms(&format!("rede-clique-{case}"));
+        fill_the_form(&mut koema_comp, &mut painel, &seen, button, fields);
+        let page = koema_comp.until(&mut painel, &seen, "Conectar, free", |page| {
+            page.find("button", "Conectar").is_some_and(|button| button.sensitive)
+        });
+        seen.click(page.find("button", "Conectar").unwrap());
+        wait_the_form_gone(&mut koema_comp, &mut painel, &seen);
+        let (keyboard, _) = keyboard_and_search(&mut koema_comp, &mut painel, &seen);
+        assert_eq!(keyboard, on_the_line_with("").0, "{button}");
+        koema_comp.type_text(&mut painel, "som");
+        koema_comp.until(&mut painel, &seen, button, |page| {
+            page.find("search box", "Buscar uma opção").is_some_and(|search| seen.text(search) == "som")
+        });
+    }
+}
+
+/// Nothing of what was typed is there when the form is opened again after its network, or the Wi-Fi, came back.
+#[test]
+fn a_form_that_went_with_its_network_opens_empty() {
+    for (case, (button, fields)) in PASSWORD_FORMS.into_iter().enumerate() {
+        let (mut koema_comp, mut painel, seen, fake) = open_password_forms(&format!("rede-vazia-{case}"));
+        let wifi = |on: bool| {
+            let on = glib::variant::ToVariant::to_variant(&on);
+            let name = "org.freedesktop.NetworkManager";
+            fake.nm.service.set("/org/freedesktop/NetworkManager", name, "WirelessEnabled", on);
+        };
+        fill_the_form(&mut koema_comp, &mut painel, &seen, button, fields);
+        wifi(false);
+        wait_the_form_gone(&mut koema_comp, &mut painel, &seen);
+        wifi(true);
+        let page = koema_comp.until(&mut painel, &seen, "the button again", |page| {
+            page.find("button", button).is_some_and(|button| button.sensitive)
+        });
+        seen.click(page.find("button", button).unwrap());
+        let page = koema_comp.until(&mut painel, &seen, "the form again", |page| {
+            page.find("button", "Cancelar").is_some()
+        });
+        for field in fields {
+            let nodes = page.nodes();
+            let field = (nodes.iter()).find(|node| node.name == *field && node.role != "label").expect("the field");
+            assert_eq!(seen.text(field), "", "{button}: {field:?}");
+        }
+    }
+}
+
 /// A saved network is forgotten after a question, from the list of saved
 /// networks (whether it is in range or not); Esc and Cancelar forget nothing and give the
 /// keyboard back; a connection every user may use asks the system's action, which dims the button
@@ -11393,7 +13154,7 @@ fn the_painel_registers_the_agent_and_looks_for_devices_only_while_the_bluetooth
 }
 
 /// A pairing that asks to compare a code: the page says which
-/// and the keyboard is on Parear; Esc and Cancelar answer Rejected and say so in plain words;
+/// and the keyboard is on Cancelar; Esc and Cancelar answer Rejected and say so in plain words;
 /// Parear pairs, trusts and connects, and the device moves to the paired ones.
 #[test]
 fn a_bluetooth_device_is_paired_after_comparing_a_code_and_cancelar_or_esc_refuses_it() {
@@ -11413,12 +13174,12 @@ fn a_bluetooth_device_is_paired_after_comparing_a_code_and_cancelar_or_esc_refus
 
     // Esc refuses
     seen.click(page.find("button", "Parear Caixa").unwrap());
-    let page = koema_comp.until(&mut painel, &seen, "the question, on Parear", |page| {
+    let page = koema_comp.until(&mut painel, &seen, "the question, on Cancelar", |page| {
         page.says("Confirme que o código 000007 aparece em Caixa")
-            && page.find("button", "Parear").is_some_and(|b| b.focused)
+            && page.find("button", "Cancelar").is_some_and(|b| b.focused)
             && page.find("button", "Pareando…").is_some()
     });
-    assert!(page.find("button", "Cancelar").is_some());
+    assert!(page.find("button", "Parear").is_some());
     koema_comp.type_key(&mut painel, ESC);
     koema_comp.until(&mut painel, &seen, "refused, in plain words", |page| {
         page.says("O pareamento foi cancelado.")
@@ -11444,13 +13205,15 @@ fn a_bluetooth_device_is_paired_after_comparing_a_code_and_cancelar_or_esc_refus
     assert_eq!(bluez.answers().len(), 2);
     assert!(!bluez.events().iter().any(|event| event.starts_with("Trusted")));
 
-    // Parear, from the keyboard: Enter on the button the keyboard is on
+    // Parear, from the keyboard: Tab goes to it from Cancelar
     let page = koema_comp.read(&mut painel, &seen);
     seen.click(page.find("button", "Parear Celular").unwrap());
-    koema_comp.until(&mut painel, &seen, "the question, on Parear", |page| {
+    koema_comp.until(&mut painel, &seen, "the question, on Cancelar", |page| {
         page.says("Confirme que o código 123456 aparece em Celular")
-            && page.find("button", "Parear").is_some_and(|b| b.focused)
+            && page.find("button", "Cancelar").is_some_and(|b| b.focused)
     });
+    koema_comp.tab_until(&mut painel, &seen, &[TAB], "button", "Parear");
+    koema_comp.wait(&mut painel, second_enter::READ);
     koema_comp.type_key(&mut painel, ENTER);
     let page = koema_comp.until(&mut painel, &seen, "paired, trusted and connected", |page| {
         page.find("button", "Desconectar Celular").is_some()
@@ -11613,6 +13376,7 @@ fn bluetooth_questions_without_a_code_to_compare_are_shown_and_answered_once() {
         page.find("button", "Parear").is_some() && page.says("Mouse quer parear com este computador")
     });
     koema_comp.tab_until(&mut painel, &seen, &[TAB], "button", "Parear");
+    koema_comp.wait(&mut painel, second_enter::READ);
     koema_comp.type_key(&mut painel, ENTER);
     koema_comp.until(&mut painel, &seen, "allowed", |page| {
         page.find("button", "Cancelar").is_none()
@@ -11680,11 +13444,13 @@ fn pairing_works_from_the_keyboard_in_a_narrow_window() {
     let pair = format!("Parear {long}");
     koema_comp.tab_until(&mut painel, &seen, &[TAB], "button", &pair);
     koema_comp.type_key(&mut painel, ENTER);
-    koema_comp.until(&mut painel, &seen, "the question, on Parear", |page| {
+    koema_comp.until(&mut painel, &seen, "the question, on Cancelar", |page| {
         page.says(&format!("Confirme que o código 654321 aparece em {long}"))
-            && page.find("button", "Parear").is_some_and(|b| b.focused)
+            && page.find("button", "Cancelar").is_some_and(|b| b.focused)
     });
-    // Tab goes to Cancelar and back, and Enter on Parear pairs
+    // Tab goes to Parear, and Enter on it pairs
+    koema_comp.tab_until(&mut painel, &seen, &[TAB], "button", "Parear");
+    koema_comp.wait(&mut painel, second_enter::READ);
     koema_comp.type_key(&mut painel, ENTER);
     koema_comp.until(&mut painel, &seen, "paired", |page| {
         page.find("button", &format!("Desconectar {long}")).is_some()
@@ -13085,7 +14851,6 @@ fn two_browsers(runtime_dir: &Path) {
 #[test]
 fn a_browser_a_protected_folder_refuses_is_not_left_chosen() {
     let name = format!("navegador-protegido-{}", std::process::id());
-    let _removed = Removed(name.clone());
     let (mut koema_comp, mut painel, config, seen) = open_seen(&name, two_browsers);
     let folder = config.parent().unwrap();
     let list = folder.join("mimeapps.list");
@@ -13102,6 +14867,7 @@ fn a_browser_a_protected_folder_refuses_is_not_left_chosen() {
     });
     koema_comp.wait(&mut painel, Duration::from_secs(1));
     assert_eq!(said.take(), [PROTECTED]);
+    koema_comp.quits(&mut painel);
     assert_eq!(std::fs::read_to_string(&list).unwrap(), before);
 }
 
@@ -13190,6 +14956,23 @@ impl KoemaComp {
                 .is_some_and(|node| seen.text(node).starts_with("Sistema"))
         });
     }
+}
+
+/// Arch's PackageKit asks for no restart: an update that takes the running kernel's modules away asks
+/// for it on the page all the same.
+#[test]
+fn an_update_that_replaces_the_running_kernel_asks_for_a_restart_on_the_page() {
+    let (mut koema_comp, mut painel, config, seen, fake) = open_updates("atualizacoes-kernel", Some(two_updates()));
+    let pk = fake.packagekit.as_ref().unwrap();
+    koema_comp.atualizacoes(&mut painel, &seen);
+    let page = koema_comp.until(&mut painel, &seen, "the list", |page| page.says("2 atualizações · 120 MB"));
+    seen.click(page.find("button", "Atualizar tudo").unwrap());
+    koema_comp.until(&mut painel, &seen, "PackageKit asked", |_| pk.updating());
+    std::fs::remove_file(config.parent().unwrap().parent().unwrap().join("kernel/modules.order")).unwrap();
+    pk.finish();
+    koema_comp.until(&mut painel, &seen, "the result", |page| {
+        page.says("O sistema foi atualizado. Reinicie o computador para terminar.")
+    });
 }
 
 /// The Atualizações page lists the updates PackageKit has (name, version, size,
@@ -14007,8 +15790,25 @@ fn open_contas_with(
                 std::fs::write(applications.join(format!("{id}.desktop")), entry).unwrap();
             }
         }
+        // the pictures in another language say it at the end of their name
+        for language in ["en", "es"] {
+            if name.starts_with("fotos-") && name.ends_with(&format!("-{language}")) {
+                std::fs::write(runtime_dir.join("english-locale"), english_locale().display().to_string()).unwrap();
+                std::fs::write(runtime_dir.join("locale-language"), language).unwrap();
+            }
+        }
+        if name == "pa-pular" {
+            for n in 10..40 {
+                let entry = format!("[Desktop Entry]\nType=Application\nName=Programa {n}\nExec=true\n");
+                std::fs::write(runtime_dir.join(format!("data/applications/p{n}.desktop")), entry).unwrap();
+            }
+        }
         if greetd {
             fake_autologin::write_config(runtime_dir, "");
+        }
+        if name == "contas-ao-vivo" {
+            // archiso's folder is there since the boot
+            std::fs::create_dir(runtime_dir.join("archiso")).unwrap();
         }
         fake = Some(FakeAccounts {
             accounts,
@@ -14340,12 +16140,25 @@ fn the_question_to_delete_an_account_is_in_view_on_a_long_list() {
         seen.extents(last).1 >= window_height,
         "the list must be longer than the window"
     );
+    let row_at = |page: &seen::Screen| row_button(page, "Apagar", "joao").map(|row| seen.extents(row).1);
+    let before = row_at(&page).unwrap();
     seen.click(row_button(&page, "Apagar", "joao").unwrap());
+    let said = std::cell::RefCell::new(String::new());
     let page = koema_comp.until(&mut painel, &seen, "the question in view", |page| {
-        page.find("button", "Apagar a conta").is_some_and(|button| {
+        let question = page.find("button", "Apagar a conta").map(|button| {
             let (_, y, _, height) = seen.extents(button);
-            y >= 0 && y + height <= window_height
-        })
+            (y, y + height)
+        });
+        // for a failure: where the question is and how far the page went
+        let now = format!(
+            "the question at {question:?} of {window_height}, the page scrolled {:?} since the click",
+            row_at(page).map(|row| before - row)
+        );
+        if *said.borrow() != now {
+            eprintln!("{now}");
+            said.replace(now);
+        }
+        question.is_some_and(|(top, bottom)| top >= 0 && bottom <= window_height)
     });
     assert!(
         page.says("Apagar a conta de Joao Lima (joao)?"),
@@ -14418,6 +16231,41 @@ fn an_account_is_deleted_after_a_question_about_its_home_folder() {
     assert!(script.interactive.iter().all(|asked| *asked));
     drop(script);
     assert_eq!(painel.ended, None);
+}
+
+/// In the live session the automatic login is the live system's own, and its row would change
+/// nothing: it is not there for the screen reader, the keyboard, the mouse nor the search. On an
+/// installed system it is there, between an account's buttons and the next account's.
+#[test]
+fn the_row_of_the_automatic_login_is_not_in_the_live_session() {
+    for live in [false, true] {
+        let name = if live { "contas-ao-vivo" } else { "contas-instalado" };
+        let (mut koema_comp, mut painel, folder, seen, _fake) = open_contas(name, true, true);
+        koema_comp.go(&mut painel, &seen, "usuarios");
+        let page = koema_comp.until(&mut painel, &seen, "the accounts", |page| {
+            page.says("Joao Lima") && page.says("Ana Dias")
+        });
+        let of_it = |page: &seen::Screen| page.nodes().iter().any(|node| node.name.contains("Login automático"));
+        assert_eq!(of_it(&page), !live, "live: {live}\n{}", page.dump());
+        // the keyboard goes from the last button of an account to what comes after it
+        let on = |page: &seen::Screen, name: &str| page.nodes().iter().any(|node| node.focused && node.name == name);
+        koema_comp.tab_to_where(&mut painel, &seen, "joao's Apagar", |page| on(page, "Apagar"));
+        koema_comp.type_key(&mut painel, TAB);
+        let next = if live { "Tornar administrador" } else { "Login automático de joao" };
+        koema_comp.until(&mut painel, &seen, next, |page| on(page, next));
+        let page = typed_search(&mut koema_comp, &mut painel, &seen, "login automatico");
+        let found = results_of(&page).unwrap();
+        assert!(!live || !found.iter().any(|(line, _)| line.contains("Login automático")), "{found:?}");
+        koema_comp.type_key(&mut painel, ESC);
+        if live {
+            // nor is anything said of a file that only the row needs
+            std::fs::remove_file(fake_autologin::config(&folder)).unwrap();
+            koema_comp.wait(&mut painel, Duration::from_secs(2));
+            let page = koema_comp.read(&mut painel, &seen);
+            assert!(!page.says("O login automático precisa do greetd do KoemaOS: o arquivo de configuração dele não existe neste sistema."));
+        }
+        assert_eq!(painel.ended, None);
+    }
 }
 
 /// The automatic login is read from the greetd file and switched by the helper
@@ -14825,7 +16673,8 @@ fn a_controlled_account_sees_what_is_limited_and_has_no_control() {
 
 /// Pictures of the Controle parental on the Usuários page, in the dark and light looks, with the
 /// text at 1.5 and in alto contraste, wide and narrow, at the section of an account limited (joao,
-/// age 10, no installing, apps with no rating shown, one app blocked) and at the end of the page.
+/// age 10, no installing, apps with no rating shown, one app blocked) and at the end of the page; and
+/// with a search that finds no app.
 /// Run with the folder for the PNGs in `KOEMA_PICTURES`.
 #[test]
 #[ignore]
@@ -14865,6 +16714,14 @@ fn pictures_of_the_parental_control() {
             if *width == "estreita" {
                 koema_comp.narrow(&mut painel);
             }
+            koema_comp.tab_to(&mut painel, &seen, "search box", "Buscar aplicativos (joao)");
+            koema_comp.type_text(&mut painel, "zzz");
+            koema_comp.until(&mut painel, &seen, "nothing found", |page| page.says("Nenhum aplicativo encontrado"));
+            koema_comp.wait(&mut painel, Duration::from_millis(600));
+            let output = koema_comp.outputs[0].clone();
+            camera.take(&mut koema_comp.state, &output, &format!("parental-sem-aplicativo-{look}-{width}"));
+            koema_comp.chord(&mut painel, &[CTRL, A]);
+            koema_comp.type_key(&mut painel, BACKSPACE);
             for (place, notches) in [("controle", if look == "texto-grande" { 15 } else { 9 }), ("fim", 60)] {
                 koema_comp.scroll_by(&mut painel, -80);
                 koema_comp.scroll_by(&mut painel, notches);
@@ -14872,6 +16729,39 @@ fn pictures_of_the_parental_control() {
                 let output = koema_comp.outputs[0].clone();
                 camera.take(&mut koema_comp.state, &output, &format!("parental-{place}-{look}-{width}"));
             }
+        }
+    }
+}
+
+/// Pictures of the sentence that says how far the Controle parental goes, in the four looks and the
+/// three languages. Run with the folder for the PNGs in `KOEMA_PICTURES`.
+#[test]
+#[ignore]
+fn pictures_of_how_far_the_parental_control_goes() {
+    let Some(mut camera) = camera::Camera::new() else {
+        return;
+    };
+    for (look, accessibility, theme) in LOOKS {
+        for (language, title) in [("pt", "Até onde isto vai"), ("en", "How far this goes"), ("es", "Hasta dónde llega esto")] {
+            let users = if language == "en" { "users" } else { "usuarios" };
+            let name = format!("fotos-limite-{look}-{language}");
+            let (mut koema_comp, mut painel, _, seen, _fake) = open_contas_with(&name, true, true, true, (accessibility, theme));
+            koema_comp.chord(&mut painel, &[CTRL, F]);
+            koema_comp.type_text(&mut painel, users);
+            koema_comp.wait(&mut painel, Duration::from_secs(2));
+            koema_comp.type_key(&mut painel, ENTER);
+            let output = koema_comp.outputs[0].clone();
+            // down the page until the line is whole in the window
+            for _ in 0..40 {
+                let page = koema_comp.until(&mut painel, &seen, title, |page| page.says(title));
+                let line = page.nodes().iter().find(|node| node.name == title).unwrap();
+                if (100..500).contains(&seen.extents(line).1) {
+                    break;
+                }
+                koema_comp.scroll_by(&mut painel, 1);
+            }
+            koema_comp.wait(&mut painel, Duration::from_millis(600));
+            camera.take(&mut koema_comp.state, &output, &name);
         }
     }
 }
@@ -14983,11 +16873,9 @@ fn chooser_with_channel(name: &str, list: &str, channel: Option<&Path>) -> (Koem
         runtime_dir.join("escolha").display().to_string(),
         runtime_dir.join("painel.log").display().to_string(),
     ]);
-    let child = Command::new("env")
-        .args(args)
-        .stdin(Stdio::from(OwnedFd::from(client_end)))
-        .spawn_tied()
-        .unwrap();
+    let mut command = Command::new("env");
+    command.args(args).stdin(Stdio::from(OwnedFd::from(client_end)));
+    let child = koema_comp::spawn::own_open_files(&mut command).spawn_tied().unwrap();
     let mut painel = Painel {
         child,
         ended: None,
@@ -15029,6 +16917,8 @@ fn the_screen_chooser_lists_the_monitors_and_enter_prints_the_chosen_ones_line()
     let window = koema_comp.state.space.elements().next().unwrap().geometry();
     assert!(window.size.w <= 700, "fits a narrow monitor: {window:?}");
 
+    // the window is deaf to Enter while nobody can have read it
+    koema_comp.wait(&mut painel, second_enter::READ);
     koema_comp.type_key(&mut painel, DOWN);
     koema_comp.type_key(&mut painel, ENTER);
     let (status, printed) = chooser_ended(&mut koema_comp, &mut painel, &runtime_dir);
@@ -15131,6 +17021,8 @@ fn the_screen_chooser_lists_windows_under_the_monitors_and_tells_the_pace() {
     assert_eq!(opened, "org.koema.EscolherTela");
 
     // the monitor is the first; two arrows reach the second window; Tab goes to the pace
+    // the window is deaf to Enter while nobody can have read it
+    koema_comp.wait(&mut painel, second_enter::READ);
     koema_comp.type_key(&mut painel, DOWN);
     koema_comp.type_key(&mut painel, DOWN);
     koema_comp.type_key(&mut painel, ENTER);
@@ -15176,7 +17068,8 @@ fn the_screen_chooser_tells_sixty_when_the_user_chose_it() {
     let (mut koema_comp, mut painel, runtime_dir, seen) = chooser_with_channel("escolher-tela-sessenta-janela", list, Some(&channel));
     let page = koema_comp.until(&mut painel, &seen, "the pace", |page| page.find("toggle button", "60").is_some());
     seen.click(page.find("toggle button", "60").unwrap());
-    koema_comp.wait(&mut painel, Duration::from_millis(300));
+    // the window is deaf to Enter while nobody can have read it
+    koema_comp.wait(&mut painel, second_enter::READ);
     koema_comp.type_key(&mut painel, ENTER);
     let (status, printed) = chooser_ended(&mut koema_comp, &mut painel, &runtime_dir);
     assert!(status.success(), "{status:?}");
@@ -16241,7 +18134,7 @@ fn a_click_on_the_line_of_a_switch_turns_it_once() {
     let text = koema_comp.on_screen((48 + x + 24, 47 + y + height / 2));
     koema_comp.click_at(&mut painel, text);
     on(&mut koema_comp, &mut painel, false);
-    assert!(std::fs::read_to_string(&file).unwrap().contains("shadow = false"));
+    saved!(koema_comp, &mut painel, &file, |text| text.contains("shadow = false"));
     // and back, by the switch itself: once
     let (x, y, width, height) = seen.extents(page.find("switch", "Sombra das janelas").unwrap());
     let switch = koema_comp.on_screen((48 + x + width / 2, 47 + y + height / 2));
@@ -16249,7 +18142,7 @@ fn a_click_on_the_line_of_a_switch_turns_it_once() {
     on(&mut koema_comp, &mut painel, true);
     koema_comp.wait(&mut painel, Duration::from_millis(500));
     on(&mut koema_comp, &mut painel, true);
-    assert!(!std::fs::read_to_string(&file).unwrap().contains("shadow"));
+    saved!(koema_comp, &mut painel, &file, |text| !text.contains("shadow"));
 }
 
 /// The button of a switch's line that puts its key back to the default does that and no more: the
@@ -16281,7 +18174,7 @@ fn the_reset_of_a_switch_line_takes_the_key_out_and_does_not_turn_the_switch() {
     // and it stays on: the click was not also the line's
     koema_comp.wait(&mut painel, Duration::from_secs(1));
     koema_comp.until(&mut painel, &seen, "still on", on);
-    assert!(!std::fs::read_to_string(&file).unwrap().contains("shadow"));
+    saved!(koema_comp, &mut painel, &file, |text| !text.contains("shadow"));
 }
 
 /// The end of a long page is reached by scrolling at the window's size, with the text at its largest

@@ -24,16 +24,13 @@ const ICON: i32 = 32;
 pub struct Loaded {
     pub index: Index,
     pub flatpak_on: bool,
-    /// The ages Flathub's catalogue says, for the Controle parental only; the Menu never searches them.
-    pub ages: Vec<loja_index::Aged>,
 }
 
 /// The index of this session's language; an index of an older catalogue still serves.
 fn read() -> Option<Loaded> {
-    let (header, records, ages) = loja_index::read_with_ages(&loja_index::path())?;
+    let (header, records) = loja_index::read(&loja_index::path())?;
     (header.languages == loja_index::languages()).then(|| Loaded {
         index: Index::new(records),
-        ages,
         flatpak_on: koema_config::load(&koema_config::dir(), &Store::default()).config.flatpak,
     })
 }

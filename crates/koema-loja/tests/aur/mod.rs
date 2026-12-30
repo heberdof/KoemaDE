@@ -12,6 +12,7 @@ pub mod aurcommon;
 
 use aurcommon::{Resp, Server, TOY_PKGBUILD, snapshot, srcinfo};
 use serde_json::json;
+use std::io::Write;
 
 const ONLY_TRUSTED: u64 = 1 << 1;
 const SIMULATE: u64 = 1 << 2;
@@ -120,6 +121,17 @@ pub fn pacman_dir(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("pacman-{name}-{}", std::process::id()))
 }
 
+/// The fake `pacman` of the test `name` is let go when the test ends, by a failure too: it would wait for ever.
+struct LetGo(&'static str);
+
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        for file in ["hold-one", "held"] {
+            let _ = std::fs::remove_file(pacman_dir(self.0).join(file));
+        }
+    }
+}
+
 pub fn pacman_env(name: &str, list: &[private_packagekit::Package], provides: &[(&str, &[&str])]) -> Vec<(&'static str, String)> {
     let dir = pacman_dir(name);
     let stage = dir.join("stage");
@@ -147,7 +159,7 @@ pub fn pacman_env(name: &str, list: &[private_packagekit::Package], provides: &[
     std::fs::create_dir_all(&stage).unwrap();
     let packed = std::process::Command::new("tar").args(["--sort=name", "-czf"]).arg(dir.join("sync/extra.db")).arg("-C").arg(&stage).arg(".").status().unwrap();
     assert!(packed.success());
-    let script = "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$@\" >> \"$d/log\"\ncase \"$1\" in\n-T) shift; [ \"$1\" = -- ] && shift; rc=0\n  for a in \"$@\"; do n=${a%%[<>=]*}; grep -qx -- \"$n\" \"$d/installed\" || { echo \"$a\"; rc=127; }; done; exit $rc;;\n-Sp) for a in \"$@\"; do :; done; n=${a%%[<>=]*}\n  p=$(grep \"^$n \" \"$d/picks\" | cut -d' ' -f2); [ -n \"$p\" ] && { echo \"$p\"; exit 0; }\n  grep -qx -- \"$n\" \"$d/names\" && { echo \"$n\"; exit 0; }; exit 1;;\n--repo-list) echo extra; exit 0;;\nesac\nexit 1\n";
+    let script = "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$@\" >> \"$d/log\"\nwhile [ -e \"$d/hold\" ]; do sleep 0.02; done\nmv \"$d/hold-one\" \"$d/held\" 2>/dev/null && while [ -e \"$d/held\" ]; do sleep 0.02; done\ncase \"$1\" in\n-T) shift; [ \"$1\" = -- ] && shift; rc=0\n  for a in \"$@\"; do n=${a%%[<>=]*}; grep -qx -- \"$n\" \"$d/installed\" || { echo \"$a\"; rc=127; }; done; exit $rc;;\n-Sp) for a in \"$@\"; do :; done; n=${a%%[<>=]*}\n  p=$(grep \"^$n \" \"$d/picks\" | cut -d' ' -f2); [ -n \"$p\" ] && { echo \"$p\"; exit 0; }\n  grep -qx -- \"$n\" \"$d/names\" && { echo \"$n\"; exit 0; }; exit 1;;\n--repo-list) echo extra; exit 0;;\nesac\nexit 1\n";
     for program in ["pacman", "pacman-conf"] {
         crate::executable_file::write_executable(dir.join(program), script);
     }
@@ -438,6 +450,53 @@ fn the_page_has_the_button_at_the_top_and_the_window_shows_the_recipe_as_plain_t
     // nothing was accepted by looking, and the AUR was asked only for this page's package
     assert!(!record_of(&world, "toyaur").exists());
     assert!(server.hits().iter().all(|h| h.contains("toyaur")), "{:?}", server.hits());
+}
+
+/// "Ver a linha" of a finding, near the top, in the middle or at the end of a recipe, by the button's
+/// accessibility action and by the keyboard, and again in the same window: the line is in sight, in its file's
+/// box and in the part of the window that scrolls, however the window is still being laid out when it is asked
+/// for.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn ver_a_linha_leaves_the_line_in_sight_every_time() {
+    let server = Server::start();
+    // the name, how many lines are over the finding's and under it, and how many times: it was missed about one
+    // time in five, by the keyboard, at the end of a long recipe, and one in seven when asked for again at the
+    // end of a short one
+    let recipes = [("toyshort", 1, 0, 6), ("toymiddle", 20, 5, 2), ("toylong", 60, 300, 2), ("toyend", 120, 0, 8)];
+    for (name, over, under, _) in recipes {
+        let lines = |many: usize| (1..=many).map(|n| format!("# line {n}\n")).collect::<String>();
+        serve(&server, name, &toy(name, &format!("{}# hidden: \u{202E}x\n{}", lines(over), lines(under)), ""), "");
+    }
+    let (mut koema_comp, mut loja, world) = open("aur-ver-linha", &setup(&server));
+    let mut wrong = Vec::new();
+    for (name, .., rounds) in recipes {
+        open_page(&mut koema_comp, &mut loja, &world, name);
+        koema_comp.until(&mut loja, &world.seen, "the button", ready);
+        for round in 0..rounds {
+            let page = open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+            let go = window_of(&page).all("button").into_iter().find(|b| b.name.starts_with("Ver a linha")).cloned().unwrap_or_else(|| panic!("{}", page.dump()));
+            for time in ["first", "again"] {
+                if round == 0 {
+                    world.seen.click(&go);
+                } else {
+                    press(&mut koema_comp, &mut loja, &world, &go.name);
+                }
+                koema_comp.until(&mut loja, &world.seen, "the file", |s| s.find("text box", "Arquivo PKGBUILD").is_some_and(|t| t.focused));
+                // what scrolls has scrolled
+                koema_comp.wait(&mut loja, Duration::from_millis(700));
+                let page = koema_comp.read(&mut loja, &world.seen);
+                let text = file_text(&world, &page, "PKGBUILD");
+                let at = text.chars().position(|c| c == '⟨').expect("the mark") as i32;
+                wrong.extend(out_of_sight(&world, &page, at).map(|said| format!("{name}, round {round}, {time}: {said}")));
+                // away from the line, in the file and in the window, for the next time
+                koema_comp.chord(&mut loja, &[CTRL, HOME]);
+            }
+            koema_comp.type_key(&mut loja, ESC);
+            koema_comp.until(&mut loja, &world.seen, "closed", |s| s.find("dialog", WINDOW).is_none());
+        }
+    }
+    assert!(wrong.is_empty(), "the line is out of sight: {wrong:#?}");
 }
 
 #[test]
@@ -817,6 +876,10 @@ fn the_dependencies_recipes_are_seen_one_by_one_then_built_in_order_and_what_onl
 /// A made-up root recipe that needs `java-runtime`, a name only a `provides` answers, and a system
 /// with the repository packages `names` (installed or not, as `installed` says).
 pub fn provides_world(server: &Server, name: &str, names: &[&str], installed: &[&str]) -> (KoemaComp, Loja, World) {
+    open(name, &provides_setup(server, name, names, installed))
+}
+
+fn provides_setup(server: &Server, name: &str, names: &[&str], installed: &[&str]) -> Setup {
     use private_packagekit::Package;
     serve(server, "toyroot", &toy("toyroot", "depends=(java-runtime)\n", ""), "\tdepends = java-runtime");
     let mut list = packages(true);
@@ -824,7 +887,7 @@ pub fn provides_world(server: &Server, name: &str, names: &[&str], installed: &[
     let mut tools = Setup { packages: Some(list.clone()), ..setup(server) };
     tools.extra_env.retain(|(key, _)| !key.starts_with("KOEMA_LOJA_PACMAN"));
     tools.extra_env.extend(pacman_env(name, &list, &[("java-runtime", names)]));
-    open(name, &tools)
+    tools
 }
 
 /// The pick's button (its description says which package it is for).
@@ -1027,6 +1090,69 @@ fn an_installed_package_of_the_aur_is_recognised_in_instalados_and_removing_it_f
     assert!(record_of(&world, "toyaur").exists(), "the record stays until it is gone");
     fake(&world).finish();
     koema_comp.run_until(&mut loja, "the record is forgotten", |_| !record_of(&world, "toyaur").exists());
+}
+
+/// The page of `toyaur`, installed, once its removal was answered and runs.
+fn removing_it(name: &str) -> (KoemaComp, Loja, World) {
+    let server = Server::start();
+    serve(&server, "toyaur", &toy("toyaur", "", ""), "");
+    let mut with = packages(true);
+    with.push(private_packagekit::Package { id: "toyaur;1-1;any;installed".into(), summary: "a made-up package".into(), size: Some(1_000), info: 1 });
+    let args = vec!["--aur".to_owned(), "toyaur".to_owned()];
+    let (mut koema_comp, mut loja, world) = open(name, &Setup { packages: Some(with), args, ..setup(&server) });
+    koema_comp.until(&mut loja, &world.seen, "its page", |s| s.find("heading", "toyaur").is_some() && installed_here(s));
+    press(&mut koema_comp, &mut loja, &world, "Remover");
+    koema_comp.until(&mut loja, &world.seen, "the question", |s| s.find("button", "Cancelar").is_some_and(|b| b.focused));
+    press(&mut koema_comp, &mut loja, &world, "Remover");
+    koema_comp.run_until(&mut loja, "the removal", |_| fake(&world).updating());
+    koema_comp.wait(&mut loja, Duration::from_millis(400));
+    (koema_comp, loja, world)
+}
+
+#[test]
+fn a_removal_that_ends_on_the_page_of_the_aur_leaves_the_keyboard_on_the_page_or_where_the_person_took_it() {
+    use crate::keyboard_elsewhere::{SEARCH, focused, leave_the_page};
+    let (mut found, mut want) = (Vec::new(), Vec::new());
+    for lap in 0..5 {
+        // whoever stays: on the page, and on no button of it
+        let (mut koema_comp, mut loja, world) = removing_it("teclado-aur-perto");
+        let said = world.seen.announcements();
+        fake(&world).finish();
+        // "Instalar" is there after the last change of the page; the keyboard arrives a little after it
+        let page = koema_comp.until(&mut loja, &world.seen, "the end", |s| s.find("button", "Instalar").is_some() && !focused(s).is_empty());
+        found.push((lap, focused(&page)));
+        want.push((lap, "group toyaur".to_owned()));
+        // and the end is said to them, once
+        koema_comp.wait(&mut loja, Duration::from_millis(1500));
+        assert_eq!(said.take(), ["toyaur. Removido."]);
+        drop((koema_comp, loja, world));
+        // whoever goes to the search in the middle of it
+        let (mut koema_comp, mut loja, world) = removing_it("teclado-aur-longe");
+        let said = world.seen.announcements();
+        fake(&world).finish();
+        leave_the_page(&mut koema_comp, &mut loja, &world, lap * 12, SEARCH);
+        let page = koema_comp.until(&mut loja, &world.seen, "the end", |s| s.find("button", "Instalar").is_some());
+        found.push((lap, focused(&page)));
+        want.push((lap, SEARCH.to_owned()));
+        koema_comp.wait(&mut loja, Duration::from_millis(1500));
+        assert_eq!(said.take(), ["toyaur. Removido."]);
+    }
+    assert_eq!(found, want);
+}
+
+/// Whoever waits for the end in another window finds the keyboard on the page of the AUR too.
+#[test]
+fn a_removal_that_ends_while_another_window_is_in_use_leaves_the_keyboard_on_the_page_of_the_aur() {
+    let mut found = Vec::new();
+    for away in [false, true] {
+        let (mut koema_comp, mut loja, world) = removing_it(&format!("teclado-aur-janela-{away}"));
+        let after = crate::keyboard_elsewhere::after_waiting(&mut koema_comp, &mut loja, &world, away, &mut |koema_comp, loja| {
+            fake(&world).finish();
+            koema_comp.until(loja, &world.seen, "the end", |s| s.find("button", "Instalar").is_some());
+        });
+        found.push((away, after));
+    }
+    assert_eq!(found, [false, true].map(|away| (away, "group toyaur".to_owned())));
 }
 
 mod pictures_of_the_aur;
@@ -1269,4 +1395,1068 @@ fn a_package_built_from_the_aur_has_one_line_in_the_search_and_never_says_dos_re
     koema_comp.type_key(&mut loja, ENTER);
     let page = koema_comp.until(&mut loja, &world.seen, "its page", |s| s.find("heading", "toyaur").is_some() && s.says("Do AUR"));
     assert!(!page.says("Dos repositórios"), "{}", page.dump());
+}
+
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn a_page_of_the_aur_that_is_left_leaves_no_widget_alive() {
+    let server = Server::start();
+    serve(&server, "toyaur", &toy("toyaur", "", ""), "");
+    serve(&server, "toyhere", &toy("toyhere", "", ""), "");
+    let mut list = packages(true);
+    list.push(private_packagekit::Package::listed("toyhere", "1-1", 1_000, true));
+    let (setup, sobras) = counting_what_is_left("sobras-aur-conta", Setup { packages: Some(list), ..setup(&server) });
+    let (mut koema_comp, mut loja, world) = open("sobras-aur", &setup);
+    accepted_before(&server, &world, "toyhere", &toy("toyhere", "", ""));
+    // one that is not installed and one that is
+    for name in ["toyaur", "toyhere", "toyaur", "toyhere"] {
+        open_page(&mut koema_comp, &mut loja, &world, name);
+        koema_comp.until(&mut loja, &world.seen, "what the AUR says", |s| has(s, "Mantenedor") && installed_here(s) == (name == "toyhere"));
+        koema_comp.type_key(&mut loja, ESC);
+        koema_comp.type_key(&mut loja, ESC);
+        koema_comp.until(&mut loja, &world.seen, "the Início again", |s| s.find("heading", "Destaques").is_some() && !has(s, "Resultados para"));
+    }
+    pictures::section(&mut koema_comp, &mut loja, &world, "Configurações");
+    nothing_is_left(&mut koema_comp, &mut loja, &world, &sobras);
+}
+
+/// Enter on "Ver a linha" in the same breath as the Tab that reaches it, while the window is still sliding to
+/// the button: that slide does not take the line out of sight.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn ver_a_linha_pressed_while_the_window_still_slides_to_it_leaves_the_line_in_sight() {
+    pressed_while_the_window_slides("aur-ver-linha-tab", 10);
+}
+
+/// The same, often enough to see a miss of one time in ten.
+#[test]
+#[ignore = "slow: 30 windows, run before an image and when GTK changes"]
+fn ver_a_linha_pressed_while_the_window_still_slides_to_it_thirty_times() {
+    pressed_while_the_window_slides("aur-ver-linha-tab-30", 30);
+}
+
+fn pressed_while_the_window_slides(run: &str, rounds: usize) {
+    let server = Server::start();
+    // enough findings for the last one's button to be out of the window at first
+    let many: String = (1..=10).map(|n| format!("# hidden {n}: \u{202E}x\n# line {n}\n")).collect();
+    serve(&server, "toymany", &toy("toymany", &many, ""), "");
+    let (mut koema_comp, mut loja, world) = open(run, &setup(&server));
+    open_page(&mut koema_comp, &mut loja, &world, "toymany");
+    koema_comp.until(&mut loja, &world.seen, "the button", ready);
+    let last = |s: &seen::Screen| window_of(s).all("button").into_iter().rfind(|b| b.name.starts_with("Ver a linha")).cloned().unwrap_or_else(|| panic!("{}", s.dump()));
+    // how many steps back from Cancelar, where the keyboard starts
+    let mut page = open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    let (_, bottom) = world.seen.top_and_bottom(&last(&page));
+    let (buttons, _) = world.seen.top_and_bottom(window_of(&page).find("button", "Cancelar").unwrap());
+    assert!(bottom > buttons, "nothing to slide to: the button is at {bottom}, over {buttons}");
+    // the line that button says it leads to, as the window has it
+    let line: usize = labels_with(&page, "Em PKGBUILD, linha ").last().and_then(|said| said.split("linha ").last()?.trim_end_matches('.').parse().ok()).unwrap_or_else(|| panic!("{}", page.dump()));
+    let mut steps = 0;
+    while !last(&page).focused {
+        assert!(steps < 20, "the keyboard never reached the last finding: {}", page.dump());
+        koema_comp.chord(&mut loja, &[SHIFT, TAB]);
+        steps += 1;
+        page = koema_comp.read(&mut loja, &world.seen);
+    }
+    koema_comp.type_key(&mut loja, ESC);
+    let mut wrong = Vec::new();
+    for round in 0..rounds {
+        koema_comp.until(&mut loja, &world.seen, "closed", |s| s.find("dialog", WINDOW).is_none());
+        open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+        for _ in 0..steps {
+            koema_comp.chord(&mut loja, &[SHIFT, TAB]);
+        }
+        koema_comp.type_key(&mut loja, ENTER);
+        koema_comp.until(&mut loja, &world.seen, "the file", |s| s.find("text box", "Arquivo PKGBUILD").is_some_and(|t| t.focused));
+        // what scrolls has scrolled
+        koema_comp.wait(&mut loja, Duration::from_millis(700));
+        let page = koema_comp.read(&mut loja, &world.seen);
+        let file = window_of(&page).find("text box", "Arquivo PKGBUILD").unwrap().clone();
+        let at: usize = world.seen.text(&file).split_inclusive('\n').take(line - 1).map(|l| l.chars().count()).sum();
+        wrong.extend(out_of_sight(&world, &page, at as i32).map(|said| format!("round {round}: {said}")));
+        koema_comp.type_key(&mut loja, ESC);
+    }
+    assert!(wrong.is_empty(), "the line is out of sight: {wrong:#?}");
+}
+
+/// Shift+Tab right after "Ver a linha", on a low screen where the file's box fills the window: the window goes to
+/// what has the keyboard now, the file's title over the box, and is not pulled back to the line.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn the_keyboard_taken_elsewhere_right_after_ver_a_linha_leaves_what_has_the_keyboard_in_sight() {
+    let server = Server::start();
+    // enough findings for the ones on top to be out of the window when the file is in it
+    let many: String = (1..=10).map(|n| format!("# hidden {n}: \u{202E}x\n# line {n}\n")).collect();
+    serve(&server, "toymany", &toy("toymany", &many, ""), "");
+    let (mut koema_comp, mut loja, world) = open("aur-ver-linha-sai", &Setup { size: (1280, 400), ..setup(&server) });
+    open_page(&mut koema_comp, &mut loja, &world, "toymany");
+    koema_comp.until(&mut loja, &world.seen, "the button", ready);
+    let (mut wrong, mut judged) = (Vec::new(), 0);
+    let mut skipped = Vec::new();
+    // at another moment each time, until enough presses came while the window scrolled
+    for gap in (240..340).step_by(10).cycle().take(25) {
+        if judged == 8 {
+            break;
+        }
+        let page = open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+        let go = window_of(&page).all("button").into_iter().rfind(|b| b.name.starts_with("Ver a linha")).cloned().unwrap_or_else(|| panic!("{}", page.dump()));
+        world.seen.click(&go);
+        koema_comp.wait(&mut loja, Duration::from_millis(gap));
+        koema_comp.chord(&mut loja, &[SHIFT, TAB]);
+        koema_comp.wait(&mut loja, Duration::from_millis(900));
+        let page = koema_comp.read(&mut loja, &world.seen);
+        let window = window_of(&page);
+        let on = window.nodes().iter().rfind(|n| n.focused).unwrap_or_else(|| panic!("{}", page.dump()));
+        let (top, bottom) = world.seen.top_and_bottom(on);
+        let (_, title) = world.seen.top_and_bottom(window.find("heading", WINDOW).unwrap());
+        let (buttons, _) = world.seen.top_and_bottom(window.find("button", "Cancelar").unwrap());
+        // not judged: pressed before the button did its work, or before the file's text scrolled. The window may have
+        // gone to the file's box by then, and the title that has the keyboard may be out of sight: a known limit
+        let file = window.find("text box", "Arquivo PKGBUILD").unwrap();
+        let begun = world.seen.characters(file, 0, 1).is_some_and(|(_, start, _, _)| start < world.seen.top_and_bottom(file).0);
+        if on.role != "text box" && begun {
+            judged += 1;
+            if top < title || top >= buttons {
+                wrong.push(format!("{gap} ms: {} {}, {top}..{bottom}, window {title}..{buttons}", on.role, on.name));
+            }
+        } else {
+            skipped.push(format!("{gap} ms: on the {}, {top}..{bottom}", if on.role == "text box" { "file still" } else { "title" }));
+        }
+        koema_comp.type_key(&mut loja, ESC);
+        koema_comp.until(&mut loja, &world.seen, "closed", |s| s.find("dialog", WINDOW).is_none());
+    }
+    // straight to the terminal, for a test that passes too: how much of it was judged
+    let _ = writeln!(std::io::stderr(), "Shift+Tab after Ver a linha: {judged} judged, {} out of sight; {} too early, not judged: {skipped:?}", wrong.len(), skipped.len());
+    assert!(judged == 8, "only {judged} presses came while the window scrolled");
+    assert!(wrong.is_empty(), "what has the keyboard is out of sight: {wrong:#?}");
+}
+
+/// Where the character `at` of the PKGBUILD is, when it is not in its file's box and in the part of the window
+/// that scrolls, which is between the title and the buttons.
+fn out_of_sight(world: &World, page: &seen::Screen, at: i32) -> Option<String> {
+    let window = window_of(page);
+    let file = window.find("text box", "Arquivo PKGBUILD").unwrap();
+    let (_, top, _, height) = world.seen.characters(file, at, at + 1).expect("the line has a place");
+    let (box_top, box_bottom) = world.seen.top_and_bottom(file);
+    let (_, title) = world.seen.top_and_bottom(window.find("heading", WINDOW).unwrap());
+    let (buttons, _) = world.seen.top_and_bottom(window.find("button", "Cancelar").unwrap());
+    let seen = height > 0 && top >= box_top.max(title) && top + height <= box_bottom.min(buttons);
+    (!seen).then(|| format!("line {top}+{height}, file {box_top}..{box_bottom}, window {title}..{buttons}"))
+}
+
+/// The window of the recipe closed while it is still going to a line, and the list of "Trocar", on
+/// the page and in the window: nothing of them stays.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn the_window_of_the_recipe_and_the_list_of_trocar_leave_no_widget_alive() {
+    let server = Server::start();
+    let (setup, sobras) = counting_what_is_left("sobras-receita-conta", provides_setup(&server, "sobras-receita", &["jre-a", "jre-b"], &[]));
+    serve(&server, "toyroot", &toy("toyroot", "depends=(java-runtime)\n# hidden: \u{202E}x\n", ""), "\tdepends = java-runtime");
+    let (mut koema_comp, mut loja, world) = open("sobras-receita", &setup);
+    for gap in [10, 25, 40, 60] {
+        open_page(&mut koema_comp, &mut loja, &world, "toyroot");
+        koema_comp.until(&mut loja, &world.seen, "the pick", |s| ready(s) && s.find("button", TROCAR).is_some());
+        // another package on the page, and again in the window: each time what the page says of the needs is made anew
+        change_the_pick(&mut koema_comp, &mut loja, &world);
+        koema_comp.until(&mut loja, &world.seen, "the button again", ready);
+        open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+        let page = change_the_pick(&mut koema_comp, &mut loja, &world);
+        let go = window_of(&page).all("button").into_iter().find(|b| b.name.starts_with("Ver a linha")).cloned().unwrap_or_else(|| panic!("{}", page.dump()));
+        let cancel = window_of(&page).find("button", "Cancelar").unwrap().clone();
+        // one right after the other: the window closes in the first frames of the recipe on it
+        world.seen.click(&go);
+        koema_comp.wait(&mut loja, Duration::from_millis(gap));
+        world.seen.click(&cancel);
+        koema_comp.until(&mut loja, &world.seen, "closed", |s| s.find("dialog", WINDOW).is_none());
+        koema_comp.type_key(&mut loja, ESC);
+        koema_comp.type_key(&mut loja, ESC);
+        koema_comp.until(&mut loja, &world.seen, "the Início again", |s| s.find("heading", "Destaques").is_some() && !has(s, "Resultados para"));
+    }
+    pictures::section(&mut koema_comp, &mut loja, &world, "Configurações");
+    nothing_is_left(&mut koema_comp, &mut loja, &world, &sobras);
+}
+
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn the_keyboard_stays_on_trocar_after_another_package_is_taken_on_the_page() {
+    let server = Server::start();
+    let (mut koema_comp, mut loja, world) = provides_world(&server, "aur-trocar-pagina", &["jre-a", "jre-b"], &[]);
+    open_page(&mut koema_comp, &mut loja, &world, "toyroot");
+    koema_comp.until(&mut loja, &world.seen, "the page", ready);
+    let mut found = Vec::new();
+    for _ in 0..4 {
+        change_the_pick(&mut koema_comp, &mut loja, &world);
+        // the needs are asked again and shown a second time
+        koema_comp.wait(&mut loja, Duration::from_secs(1));
+        found.push(crate::keyboard_elsewhere::focused(&koema_comp.read(&mut loja, &world.seen)));
+    }
+    assert_eq!(found, ["button Trocar"; 4]);
+}
+
+const TWO: [(&str, u32); 2] = [("jre-plain", 90), ("jre-fonts", 3)];
+/// The one that needs some-font is the first of the list.
+const FONTS_FIRST: [(&str, u32); 2] = [("jre-plain", 90), ("jre-fonts", 500)];
+const THREE: [(&str, u32); 3] = [("jre-plain", 90), ("jre-fonts", 3), ("jre-new", 50)];
+
+/// The packages of the AUR that provide java-runtime, with their votes.
+fn java_is_provided_by(server: &Server, all: &[(&str, u32)]) {
+    let found: Vec<_> = all.iter().map(|(name, votes)| voted(name, *votes)).collect();
+    server.set("/rpc/v5/search/java-runtime?by=provides", Resp::json(json!({"version": 5, "type": "search", "resultcount": found.len(), "results": found})));
+}
+
+fn voted(name: &str, votes: u32) -> serde_json::Value {
+    let mut p = pkg(name, name, "1-1", json!("someone"), 1_700_000_000);
+    p["NumVotes"] = json!(votes);
+    p
+}
+
+/// The Loja with a `toyroot` that needs some-shell (two in the repositories) and java-runtime (of the AUR); of those
+/// that provide the second, jre-fonts needs some-font, which is a third choice.
+fn three_needs(server: &Server, name: &str) -> (KoemaComp, Loja, World) {
+    three_needs_with(server, name, &[])
+}
+
+fn three_needs_with(server: &Server, name: &str, installed: &[private_packagekit::Package]) -> (KoemaComp, Loja, World) {
+    let nothing = || Resp::json(json!({"version": 5, "type": "multiinfo", "resultcount": 0, "results": []}));
+    for path in ["info?arg%5B%5D=java-runtime", "info?arg%5B%5D=some-font", "search/some-font?by=provides"] {
+        server.set(&format!("/rpc/v5/{path}"), nothing());
+    }
+    for (name, votes) in TWO {
+        server.set(&format!("/rpc/v5/info?arg%5B%5D={name}"), Resp::json(json!({"version": 5, "type": "multiinfo", "resultcount": 1, "results": [voted(name, votes)]})));
+    }
+    let (fonts, shells) = (["font-a", "font-b"], ["shell-a", "shell-b"]);
+    let mut list = packages(true);
+    list.extend_from_slice(installed);
+    list.extend(fonts.into_iter().chain(shells).map(|n| private_packagekit::Package::listed(n, "1-1", 3_000_000, false)));
+    let mut tools = Setup { packages: Some(list.clone()), session: !installed.is_empty(), ..setup(server) };
+    tools.extra_env.retain(|(key, _)| !key.starts_with("KOEMA_LOJA_PACMAN"));
+    tools.extra_env.extend(pacman_env(name, &list, &[("some-font", &fonts), ("some-shell", &shells)]));
+    serve(server, "toyroot", &toy("toyroot", "depends=(some-shell java-runtime)\n", ""), "\tdepends = some-shell\n\tdepends = java-runtime");
+    let (tools, _) = counting_what_is_left(name, tools);
+    let (koema_comp, loja, world) = open(name, &tools);
+    // accepted before, so that what it needs is asked too
+    let recipe = [("PKGBUILD", toy("jre-fonts", "depends=(some-font)\n", "")), (".SRCINFO", srcinfo("jre-fonts", "1-1", "\tdepends = some-font"))];
+    let recipe = aurcommon::recipe("jre-fonts", &recipe.each_ref().map(|(name, text)| (*name, text.as_str())));
+    aurcommon::aur(server, &world.runtime_dir).accept(&recipe, Some("someone"), 1).unwrap();
+    (koema_comp, loja, world)
+}
+
+/// A package that brings a choice of its own, or that takes it away again, and a list that is itself another one by
+/// the time it is asked again: the keyboard is on the "Trocar" that was used, on the page and in the window.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn the_keyboard_stays_on_trocar_when_the_package_taken_changes_the_choices_themselves() {
+    let server = Server::start();
+    let (mut koema_comp, mut loja, world) = three_needs(&server, "aur-trocar-escolhas");
+    let mut found = Vec::new();
+    for window in [false, true] {
+        java_is_provided_by(&server, &TWO);
+        open_page(&mut koema_comp, &mut loja, &world, "toyroot");
+        koema_comp.until(&mut loja, &world.seen, "the pick", |s| ready(s) && has(s, "Para java-runtime: jre-plain ("));
+        if window {
+            open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+        }
+        let on_top = |s: &seen::Screen| if window { window_of(s) } else { s.clone() };
+        // the line whose "Trocar" is used, what is taken in it, what the AUR lists for the first one by then, and how many
+        // lines that makes. The first line is never touched: GTK gives the keyboard of what goes away to the first button
+        for (line, taken, listed, lines) in [(1, "jre-fonts", &TWO[..], 3), (2, "font-b", &THREE, 3), (2, "font-a", &TWO, 3), (1, "jre-plain", &THREE, 2), (1, "jre-fonts", &TWO, 3), (1, "jre-plain", &TWO, 2)] {
+            java_is_provided_by(&server, listed);
+            let trocar = |s: &seen::Screen| on_top(s).all("button").into_iter().filter(|b| b.name == TROCAR).cloned().collect::<Vec<_>>();
+            let page = koema_comp.read(&mut loja, &world.seen);
+            world.seen.click(&trocar(&page)[line]);
+            let page = koema_comp.until(&mut loja, &world.seen, "the list", |s| radio_of(&on_top(s), &format!("{taken}, ")).is_some());
+            world.seen.click(&radio_of(&on_top(&page), &format!("{taken}, ")).unwrap());
+            let need = ["some-shell", "java-runtime", "some-font"][line];
+            koema_comp.until(&mut loja, &world.seen, "the choices of the new pick", |s| has(&on_top(s), &format!("Para {need}: {taken} (")) && trocar(s).len() == lines);
+            // the needs are asked again and shown a second time
+            koema_comp.wait(&mut loja, Duration::from_secs(1));
+            let page = koema_comp.read(&mut loja, &world.seen);
+            found.push((window, line, taken, trocar(&page).iter().position(|b| b.focused), crate::keyboard_elsewhere::focused(&page)));
+        }
+        koema_comp.type_key(&mut loja, ESC);
+        koema_comp.type_key(&mut loja, ESC);
+        koema_comp.type_key(&mut loja, ESC);
+        koema_comp.until(&mut loja, &world.seen, "the Início again", |s| s.find("heading", "Destaques").is_some() && !has(s, "Resultados para"));
+    }
+    assert!(found.iter().all(|(_, line, _, keyboard, _)| *keyboard == Some(*line)), "{found:#?}");
+    // and of the lines that were made again beside others that stayed, nothing is alive
+    pictures::section(&mut koema_comp, &mut loja, &world, "Configurações");
+    let sobras = world.sobras.as_deref().expect("it was told to count");
+    nothing_is_left(&mut koema_comp, &mut loja, &world, sobras);
+}
+
+/// Where the keyboard is, among the buttons "Trocar" and by its name.
+fn on_which_trocar(page: &seen::Screen) -> (Option<usize>, String) {
+    (trocars(page).iter().position(|b| b.focused), crate::keyboard_elsewhere::focused(page))
+}
+
+fn trocars(page: &seen::Screen) -> Vec<seen::Node> {
+    page.all("button").into_iter().filter(|b| b.name == TROCAR).cloned().collect()
+}
+
+/// Takes `package` in the list of the "Trocar" of the line `line`.
+fn take(koema_comp: &mut KoemaComp, loja: &mut Loja, world: &World, line: usize, package: &str) {
+    let page = koema_comp.read(loja, &world.seen);
+    world.seen.click(&trocars(&page)[line]);
+    let page = koema_comp.until(loja, &world.seen, "the list", |s| radio_of(s, &format!("{package}, ")).is_some());
+    world.seen.click(&radio_of(&page, &format!("{package}, ")).unwrap());
+    koema_comp.until(loja, &world.seen, "the pick", |s| has(s, &format!(": {package} (")));
+}
+
+/// While the answer to a pick is on its way, the person opens the list of another line, or goes to the line that the
+/// answer takes away. The list stays open only if it still says what can be taken, and the keyboard never goes to the
+/// "Trocar" of another line, which the next Enter would open.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn the_choices_that_arrive_leave_the_open_list_and_never_give_the_keyboard_to_another_trocar() {
+    let server = Server::start();
+    java_is_provided_by(&server, &TWO);
+    let name = "aur-trocar-enquanto";
+    let (mut koema_comp, mut loja, world) = three_needs(&server, name);
+    let hold = pacman_dir(name).join("hold");
+    open_page(&mut koema_comp, &mut loja, &world, "toyroot");
+    koema_comp.until(&mut loja, &world.seen, "the pick", |s| ready(s) && trocars(s).len() == 2);
+
+    // a list opened meanwhile, of a line that stays as it was: it is open still, and works
+    std::fs::write(&hold, "").unwrap();
+    take(&mut koema_comp, &mut loja, &world, 1, "jre-fonts");
+    let page = koema_comp.read(&mut loja, &world.seen);
+    world.seen.click(&trocars(&page)[0]);
+    koema_comp.until(&mut loja, &world.seen, "the list", |s| radio_of(s, "shell-a, ").is_some_and(|r| r.focused));
+    std::fs::remove_file(&hold).unwrap();
+    let page = koema_comp.until(&mut loja, &world.seen, "the third line", |s| trocars(s).len() == 3);
+    assert!(radio_of(&page, "shell-a, ").is_some_and(|r| r.focused), "{}", page.dump());
+    world.seen.click(&radio_of(&page, "shell-b, ").unwrap());
+    koema_comp.until(&mut loja, &world.seen, "what the resolver took", |s| has(s, "Dos repositórios, a Loja vai instalar antes: ") && has(s, "Para some-shell: shell-b ("));
+
+    // on the line that goes away: Enter does nothing there, and Tab goes to the first line
+    std::fs::write(&hold, "").unwrap();
+    take(&mut koema_comp, &mut loja, &world, 1, "jre-plain");
+    koema_comp.type_key(&mut loja, TAB);
+    koema_comp.until(&mut loja, &world.seen, "on the third line", |s| on_which_trocar(s).0 == Some(2));
+    std::fs::remove_file(&hold).unwrap();
+    koema_comp.until(&mut loja, &world.seen, "the third line gone", |s| trocars(s).len() == 2);
+    koema_comp.wait(&mut loja, Duration::from_millis(700));
+    koema_comp.type_key(&mut loja, ENTER);
+    koema_comp.wait(&mut loja, Duration::from_millis(700));
+    let page = koema_comp.read(&mut loja, &world.seen);
+    let (trocar, keyboard) = on_which_trocar(&page);
+    assert!(trocar.is_none() && keyboard == "group O que ele precisa", "{keyboard}: {}", page.dump());
+    assert!(radio_of(&page, "shell-a, ").is_none() && radio_of(&page, "jre-plain, ").is_none(), "{}", page.dump());
+    koema_comp.type_key(&mut loja, TAB);
+    koema_comp.until(&mut loja, &world.seen, "the first line", |s| on_which_trocar(s).0 == Some(0));
+
+    // a list opened meanwhile, that is another one when the answer comes: what is not offered any more cannot be taken
+    std::fs::write(&hold, "").unwrap();
+    java_is_provided_by(&server, &[THREE[0], THREE[2]]);
+    take(&mut koema_comp, &mut loja, &world, 0, "shell-a");
+    let page = koema_comp.read(&mut loja, &world.seen);
+    world.seen.click(&trocars(&page)[1]);
+    koema_comp.until(&mut loja, &world.seen, "the old list", |s| radio_of(s, "jre-fonts, ").is_some_and(|_| radio_of(s, "jre-plain, ").is_some_and(|r| r.focused)));
+    std::fs::remove_file(&hold).unwrap();
+    let page = koema_comp.until(&mut loja, &world.seen, "the old list gone", |s| radio_of(s, "jre-fonts, ").is_none());
+    assert_eq!(on_which_trocar(&page).0, Some(1), "{}", page.dump());
+    koema_comp.type_key(&mut loja, ENTER);
+    koema_comp.until(&mut loja, &world.seen, "the new list", |s| radio_of(s, "jre-new, ").is_some() && radio_of(s, "jre-fonts, ").is_none());
+}
+
+/// In the window, the only choice there is goes away with the keyboard on it: the keyboard does not go to "Instalar",
+/// which the next Enter would press.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn the_last_choice_that_goes_away_in_the_window_does_not_give_the_keyboard_to_instalar() {
+    let server = Server::start();
+    java_is_provided_by(&server, &TWO);
+    let (mut koema_comp, mut loja, world) = three_needs(&server, "aur-trocar-nenhuma");
+    serve(&server, "toyone", &toy("toyone", "depends=(java-runtime)\n", ""), "\tdepends = java-runtime");
+    open_page(&mut koema_comp, &mut loja, &world, "toyone");
+    koema_comp.until(&mut loja, &world.seen, "the pick", |s| ready(s) && trocars(s).len() == 1);
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    // the first makes two choices; the second leaves one package alone, and no choice
+    change_to(&mut koema_comp, &mut loja, &world, "jre-fonts");
+    koema_comp.until(&mut loja, &world.seen, "two", |s| trocars(&window_of(s)).len() == 2);
+    java_is_provided_by(&server, &TWO[..1]);
+    change_to(&mut koema_comp, &mut loja, &world, "jre-plain");
+    koema_comp.until(&mut loja, &world.seen, "none", |s| trocars(&window_of(s)).is_empty());
+    koema_comp.wait(&mut loja, Duration::from_millis(700));
+    // Enter does nothing there: the window stays, and nothing is accepted
+    koema_comp.type_key(&mut loja, ENTER);
+    koema_comp.wait(&mut loja, Duration::from_millis(700));
+    let page = koema_comp.read(&mut loja, &world.seen);
+    assert_eq!(crate::keyboard_elsewhere::focused(&page), "group O que ele precisa", "{}", page.dump());
+    assert!(page.find("dialog", WINDOW).is_some() && !record_of(&world, "toyone").exists(), "{}", page.dump());
+}
+
+fn change_to(koema_comp: &mut KoemaComp, loja: &mut Loja, world: &World, package: &str) {
+    let page = koema_comp.read(loja, &world.seen);
+    world.seen.click(&trocars(&window_of(&page))[0]);
+    let page = koema_comp.until(loja, &world.seen, "the list", |s| radio_of(&window_of(s), &format!("{package}, ")).is_some());
+    world.seen.click(&radio_of(&window_of(&page), &format!("{package}, ")).unwrap());
+}
+
+/// Two picks, one right after the other, and the answer to the first one comes last: the line, the list and what is
+/// installed say the second one.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn the_answer_to_an_older_pick_that_comes_last_does_not_undo_the_newer_one() {
+    let server = Server::start();
+    let name = "aur-trocar-duas-vezes";
+    let _let_go = LetGo(name);
+    let (mut koema_comp, mut loja, world) = provides_world(&server, name, &["jre-a", "jre-b"], &[]);
+    let (hold, held) = (pacman_dir(name).join("hold-one"), pacman_dir(name).join("held"));
+    open_page(&mut koema_comp, &mut loja, &world, "toyroot");
+    koema_comp.until(&mut loja, &world.seen, "the pick", |s| ready(s) && has(s, "Para java-runtime: jre-a ("));
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    std::fs::write(&hold, "").unwrap();
+    change_the_pick(&mut koema_comp, &mut loja, &world);
+    koema_comp.run_until(&mut loja, "the first question is held", |_| held.exists());
+    change_the_pick(&mut koema_comp, &mut loja, &world);
+    koema_comp.wait(&mut loja, Duration::from_secs(1));
+    let page = koema_comp.read(&mut loja, &world.seen);
+    assert!(has(&window_of(&page), "Para java-runtime: jre-a ("), "{}", page.dump());
+    std::fs::remove_file(&held).unwrap();
+    koema_comp.wait(&mut loja, Duration::from_secs(2));
+    let page = koema_comp.read(&mut loja, &world.seen);
+    let line = page.nodes().iter().find(|n| n.name.starts_with("Para java-runtime: ")).unwrap().name.clone();
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.run_until(&mut loja, "the repository package installs", |_| fake(&world).updating());
+    let call = fake(&world).asked_of("InstallPackages").into_iter().find(|c| c.flags & SIMULATE == 0).unwrap();
+    assert_eq!((line.as_str(), call.ids), ("Para java-runtime: jre-a (dos repositórios)", vec!["jre-a;1-1;x86_64;extra".to_owned()]));
+}
+
+/// The page of `toyroot` open, saying `shown`; `hold` keeps the first question on its way.
+fn toyroot_open(server: &Server, name: &str, hold: bool, shown: &str) -> (KoemaComp, Loja, World) {
+    let (mut koema_comp, mut loja, world) = three_needs(server, name);
+    if hold {
+        std::fs::write(pacman_dir(name).join("hold-one"), "").unwrap();
+    }
+    open_page(&mut koema_comp, &mut loja, &world, "toyroot");
+    koema_comp.until(&mut loja, &world.seen, shown, |s| ready(s) && has(s, shown));
+    (koema_comp, loja, world)
+}
+
+/// While the question is on its way "Instalar" is out of reach, and the window and the screen reader say why; with the
+/// answer both say what the program needs, and what is installed is that.
+fn out_of_reach_until_answered(koema_comp: &mut KoemaComp, loja: &mut Loja, world: &World, name: &str, said: &seen::Announcements) {
+    koema_comp.wait(loja, Duration::from_millis(2500));
+    let page = koema_comp.read(loja, &world.seen);
+    let window = window_of(&page);
+    assert!(!window.find("button", "Instalar").unwrap().sensitive && has(&window, "Vendo do que ele precisa…"), "{}", page.dump());
+    assert_eq!(said.take(), ["Vendo do que ele precisa…"]);
+    std::fs::remove_file(pacman_dir(name).join("held")).unwrap();
+    let page = koema_comp.until(loja, &world.seen, "the yes", |s| window_of(s).find("button", "Instalar").is_some_and(|b| b.sensitive));
+    let window = window_of(&page);
+    assert!(!has(&window, "Vendo do que ele precisa…") && has(&window, "Para some-font: font-a ("), "{}", page.dump());
+    koema_comp.wait(loja, Duration::from_secs(2));
+    let heard = said.take();
+    assert!(heard.len() == 1 && heard[0].contains("a Loja vai instalar antes: shell-a, font-a."), "{heard:?}");
+    say_yes(koema_comp, loja, world, "Instalar");
+    koema_comp.run_until(loja, "what the window said installs", |_| fake(world).updating());
+    let ids = fake(world).asked_of("InstallPackages").into_iter().find(|c| c.flags & SIMULATE == 0).unwrap().ids;
+    assert_eq!(ids, ["shell-a;1-1;x86_64;extra", "font-a;1-1;x86_64;extra"]);
+}
+
+/// "Instalar" was pressed in the window before the page said that jre-fonts comes, and font-a with it: nothing is
+/// installed, the window is back with it said, and what is installed after another "Instalar" is what it says.
+fn comes_back_with(koema_comp: &mut KoemaComp, loja: &mut Loja, world: &World, server: &Server, held: &std::path::Path) {
+    let installs = |world: &World| fake(world).asked_of("InstallPackages").into_iter().filter(|c| c.flags & SIMULATE == 0).collect::<Vec<_>>();
+    koema_comp.wait(loja, Duration::from_secs(4));
+    let page = koema_comp.read(loja, &world.seen);
+    assert!(installs(world).is_empty(), "installed unseen: {:?}, in {}", installs(world), page.dump());
+    let page = koema_comp.until(loja, &world.seen, "the window again", |s| s.find("dialog", WINDOW).is_some() && has(&window_of(s), "Para some-font: font-a ("));
+    assert!(has(&window_of(&page), "Para java-runtime: jre-fonts (") && has(&window_of(&page), "Para some-shell: shell-a ("), "{}", page.dump());
+    for said in ["Nada foi instalado. Esta é a lista atual do que este programa precisa: confira antes de aceitar.", "a Loja vai instalar antes: shell-a, font-a.", "a Loja vai montar antes: jre-fonts."] {
+        assert!(has(&window_of(&page), said), "{said}: {}", page.dump());
+    }
+    if held.exists() {
+        // the question that was on its way is answered last, and otherwise: what the window says stays
+        java_is_provided_by(server, &TWO[..1]);
+        std::fs::remove_file(held).unwrap();
+        koema_comp.wait(loja, Duration::from_secs(3));
+        let page = koema_comp.read(loja, &world.seen);
+        assert!(has(&window_of(&page), "Para java-runtime: jre-fonts (") && has(&window_of(&page), "Para some-font: font-a ("), "{}", page.dump());
+        java_is_provided_by(server, &FONTS_FIRST);
+    }
+    say_yes(koema_comp, loja, world, "Instalar");
+    koema_comp.run_until(loja, "what the window said installs", |_| fake(world).updating());
+    let mut ids = installs(world).swap_remove(0).ids;
+    ids.sort();
+    assert_eq!(ids, ["font-a;1-1;x86_64;extra", "shell-a;1-1;x86_64;extra"]);
+}
+
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn instalar_right_after_trocar_does_not_install_a_choice_that_was_not_shown() {
+    let server = Server::start();
+    java_is_provided_by(&server, &TWO);
+    let name = "aur-antes-trocar";
+    let _let_go = LetGo(name);
+    let (mut koema_comp, mut loja, world) = toyroot_open(&server, name, false, "Para java-runtime: jre-plain (");
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    std::fs::write(pacman_dir(name).join("hold-one"), "").unwrap();
+    let page = koema_comp.read(&mut loja, &world.seen);
+    let trocar = window_of(&page).all("button").into_iter().filter(|b| b.name == TROCAR).nth(1).unwrap().clone();
+    world.seen.click(&trocar);
+    let page = koema_comp.until(&mut loja, &world.seen, "the list", |s| radio_of(&window_of(s), "jre-fonts, ").is_some());
+    let said = world.seen.announcements();
+    world.seen.click(&radio_of(&window_of(&page), "jre-fonts, ").unwrap());
+    koema_comp.run_until(&mut loja, "the question is on its way", |_| pacman_dir(name).join("held").exists());
+    out_of_reach_until_answered(&mut koema_comp, &mut loja, &world, name, &said);
+}
+
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn instalar_before_the_first_answer_does_not_install_what_was_not_shown() {
+    let server = Server::start();
+    java_is_provided_by(&server, &FONTS_FIRST);
+    let _let_go = LetGo("aur-antes-primeira");
+    let (mut koema_comp, mut loja, world) = toyroot_open(&server, "aur-antes-primeira", true, "Vendo do que ele precisa…");
+    let said = world.seen.announcements();
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    out_of_reach_until_answered(&mut koema_comp, &mut loja, &world, "aur-antes-primeira", &said);
+}
+
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn instalar_after_a_question_that_failed_does_not_install_what_was_not_shown() {
+    let server = Server::start();
+    server.set("/rpc/v5/search/java-runtime?by=provides", Resp::status(500));
+    let (mut koema_comp, mut loja, world) = toyroot_open(&server, "aur-antes-falhou", false, "Não consegui ver do que ele precisa");
+    java_is_provided_by(&server, &FONTS_FIRST);
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    comes_back_with(&mut koema_comp, &mut loja, &world, &server, &pacman_dir("aur-antes-falhou").join("held"));
+}
+
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn a_pick_that_changed_by_itself_since_it_was_shown_is_not_installed() {
+    let server = Server::start();
+    java_is_provided_by(&server, &TWO);
+    let (mut koema_comp, mut loja, world) = toyroot_open(&server, "aur-antes-votos", false, "Para java-runtime: jre-plain (");
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    // the votes of the AUR moved while the window was open
+    java_is_provided_by(&server, &FONTS_FIRST);
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    comes_back_with(&mut koema_comp, &mut loja, &world, &server, &pacman_dir("aur-antes-votos").join("held"));
+}
+
+/// The same, found out on the page of a dependency: the Loja goes back to the package asked for, with its window open.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn a_pick_that_changed_while_a_dependency_was_read_goes_back_to_the_window_of_the_package() {
+    let server = Server::start();
+    java_is_provided_by(&server, &TWO);
+    serve_recipe(&server, "jre-plain", &toy("jre-plain", "", ""), "");
+    let (mut koema_comp, mut loja, world) = toyroot_open(&server, "aur-antes-dependencia", false, "Para java-runtime: jre-plain (");
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.until(&mut loja, &world.seen, "the dependency", |s| s.find("heading", "jre-plain").is_some() && ready(s));
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    java_is_provided_by(&server, &FONTS_FIRST);
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    comes_back_with(&mut koema_comp, &mut loja, &world, &server, &pacman_dir("aur-antes-dependencia").join("held"));
+}
+
+/// What was said, on the page of the package and on the one of its dependency, is installed with no window coming back.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn what_was_said_page_by_page_goes_to_the_fila_at_once() {
+    let server = Server::start();
+    java_is_provided_by(&server, &TWO);
+    serve_recipe(&server, "jre-plain", &toy("jre-plain", "depends=(some-font)\n", ""), "\tdepends = some-font");
+    let (mut koema_comp, mut loja, world) = toyroot_open(&server, "aur-antes-dito", false, "Para java-runtime: jre-plain (");
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    // font-a is said here only
+    koema_comp.until(&mut loja, &world.seen, "the dependency", |s| s.find("heading", "jre-plain").is_some() && has(s, "Para some-font: font-a ("));
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.run_until(&mut loja, "the Fila installs what comes first", |_| fake(&world).updating());
+    let mut ids = fake(&world).asked_of("InstallPackages").into_iter().find(|c| c.flags & SIMULATE == 0).unwrap().ids;
+    ids.sort();
+    assert_eq!(ids, ["font-a;1-1;x86_64;extra", "shell-a;1-1;x86_64;extra"]);
+}
+
+/// The same for an update: the window that comes back still says "Atualizar".
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn the_window_that_comes_back_from_a_dependency_of_an_update_says_atualizar() {
+    let server = Server::start();
+    java_is_provided_by(&server, &TWO);
+    serve_recipe(&server, "jre-plain", &toy("jre-plain", "", ""), "");
+    let older = private_packagekit::Package::listed("toyroot", "0-1", 1_000, true);
+    let (mut koema_comp, mut loja, world) = three_needs_with(&server, "aur-antes-atualizar", &[older]);
+    crate::appimages::second_start(&mut koema_comp, &mut loja, &world, &["--aur".to_owned(), "toyroot".to_owned()]);
+    koema_comp.until(&mut loja, &world.seen, "the pick", |s| has(s, "Para java-runtime: jre-plain ("));
+    open_window(&mut koema_comp, &mut loja, &world, "Atualizar");
+    say_yes(&mut koema_comp, &mut loja, &world, "Atualizar");
+    koema_comp.until(&mut loja, &world.seen, "the dependency", |s| s.find("heading", "jre-plain").is_some() && ready(s));
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    java_is_provided_by(&server, &FONTS_FIRST);
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    let page = koema_comp.until(&mut loja, &world.seen, "the window again", |s| s.find("dialog", WINDOW).is_some() && has(&window_of(s), "Para some-font: font-a ("));
+    let window = window_of(&page);
+    assert!(window.find("button", "Atualizar").is_some() && window.find("button", "Instalar").is_none(), "{}", page.dump());
+}
+
+/// The page that was to open the window again did not load: a later visit does not open it by itself.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn a_window_that_could_not_come_back_does_not_open_by_itself_later() {
+    let server = Server::start();
+    java_is_provided_by(&server, &TWO);
+    serve_recipe(&server, "jre-plain", &toy("jre-plain", "", ""), "");
+    let (mut koema_comp, mut loja, world) = toyroot_open(&server, "aur-antes-rede", false, "Para java-runtime: jre-plain (");
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.until(&mut loja, &world.seen, "the dependency", |s| s.find("heading", "jre-plain").is_some() && ready(s));
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    java_is_provided_by(&server, &FONTS_FIRST);
+    server.set("/rpc/v5/info?arg%5B%5D=toyroot", Resp::status(500));
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.until(&mut loja, &world.seen, "no page", |s| has(s, "Não consegui abrir a receita"));
+    serve(&server, "toyroot", &toy("toyroot", "depends=(some-shell java-runtime)\n", ""), "\tdepends = some-shell\n\tdepends = java-runtime");
+    open_page(&mut koema_comp, &mut loja, &world, "toyroot");
+    koema_comp.until(&mut loja, &world.seen, "the page", |s| ready(s) && has(s, "Para some-font: font-a ("));
+    koema_comp.wait(&mut loja, Duration::from_secs(2));
+    let page = koema_comp.read(&mut loja, &world.seen);
+    assert!(page.find("dialog", WINDOW).is_none(), "{}", page.dump());
+}
+
+/// "Instalar" twice, the second while the first is still asking: one installation, and no window coming back.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn instalar_again_before_the_first_ends_installs_once_and_brings_no_window_back() {
+    let server = Server::start();
+    java_is_provided_by(&server, &FONTS_FIRST);
+    let name = "aur-antes-dois-sins";
+    let _let_go = LetGo(name);
+    let (mut koema_comp, mut loja, world) = toyroot_open(&server, name, false, "Para some-font: font-a (");
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    std::fs::write(pacman_dir(name).join("hold-one"), "").unwrap();
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    let held = pacman_dir(name).join("held");
+    koema_comp.run_until(&mut loja, "the first is asking", |_| held.exists());
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.run_until(&mut loja, "it installs", |_| fake(&world).updating());
+    std::fs::remove_file(held).unwrap();
+    koema_comp.wait(&mut loja, Duration::from_secs(3));
+    let page = koema_comp.read(&mut loja, &world.seen);
+    assert!(page.find("dialog", WINDOW).is_none(), "{}", page.dump());
+    fake(&world).finish();
+    koema_comp.wait(&mut loja, Duration::from_secs(3));
+    let installs = fake(&world).asked_of("InstallPackages").into_iter().filter(|c| c.flags & SIMULATE == 0).count();
+    assert_eq!(installs, 1);
+}
+
+/// The same on the page of a dependency: the program that was asked for is not forgotten.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn instalar_again_on_the_page_of_a_dependency_still_installs_the_program_asked_for() {
+    let server = Server::start();
+    java_is_provided_by(&server, &TWO);
+    serve_recipe(&server, "jre-plain", &toy("jre-plain", "", ""), "");
+    let name = "aur-antes-dois-sins-dep";
+    let _let_go = LetGo(name);
+    let (mut koema_comp, mut loja, world) = toyroot_open(&server, name, false, "Para java-runtime: jre-plain (");
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.until(&mut loja, &world.seen, "the dependency", |s| s.find("heading", "jre-plain").is_some() && ready(s));
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    std::fs::write(pacman_dir(name).join("hold-one"), "").unwrap();
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    let held = pacman_dir(name).join("held");
+    koema_comp.run_until(&mut loja, "the first is asking", |_| held.exists());
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.wait(&mut loja, Duration::from_secs(2));
+    std::fs::remove_file(held).unwrap();
+    // the order is of toyroot, which some-shell is for: the Loja goes back to its page
+    koema_comp.until(&mut loja, &world.seen, "the order of toyroot", |s| s.find("heading", "toyroot").is_some() && s.find("list item", "Fila: 1 pedido para fazer").is_some());
+    koema_comp.run_until(&mut loja, "it installs", |_| fake(&world).updating());
+}
+
+/// The recipe of the dependency changes between two yeses: its page is made again, and the program asked for is still
+/// what is installed.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn a_dependency_whose_recipe_changed_after_a_yes_still_leads_to_the_program_asked_for() {
+    let server = Server::start();
+    java_is_provided_by(&server, &TWO);
+    serve_recipe(&server, "jre-plain", &toy("jre-plain", "", ""), "");
+    let name = "aur-antes-mudou-dep";
+    let _let_go = LetGo(name);
+    let (mut koema_comp, mut loja, world) = toyroot_open(&server, name, false, "Para java-runtime: jre-plain (");
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.until(&mut loja, &world.seen, "the dependency", |s| s.find("heading", "jre-plain").is_some() && ready(s));
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    std::fs::write(pacman_dir(name).join("hold-one"), "").unwrap();
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    let held = pacman_dir(name).join("held");
+    koema_comp.run_until(&mut loja, "the first is asking", |_| held.exists());
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    serve_recipe(&server, "jre-plain", &toy("jre-plain", "# another one\n", ""), "");
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.until(&mut loja, &world.seen, "the new recipe", |s| s.find("dialog", WINDOW).is_some() && has(&window_of(s), "A receita mudou enquanto você lia."));
+    std::fs::remove_file(held).unwrap();
+    koema_comp.wait(&mut loja, Duration::from_secs(1));
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.until(&mut loja, &world.seen, "the order of toyroot", |s| s.find("heading", "toyroot").is_some() && s.find("list item", "Fila: 1 pedido para fazer").is_some());
+    koema_comp.run_until(&mut loja, "it installs", |_| fake(&world).updating());
+}
+
+/// The window that is open when the first "Instalar" goes to the Fila closes by itself, and "Trocar" is out of reach until
+/// the order ends: neither would change what is on its way.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn with_the_package_in_the_fila_the_window_closes_and_its_picks_are_only_read() {
+    let server = Server::start();
+    java_is_provided_by(&server, &FONTS_FIRST);
+    let name = "aur-antes-ja-na-fila";
+    let _let_go = LetGo(name);
+    let (mut koema_comp, mut loja, world) = toyroot_open(&server, name, false, "Para some-font: font-a (");
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    std::fs::write(pacman_dir(name).join("hold-one"), "").unwrap();
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    let held = pacman_dir(name).join("held");
+    koema_comp.run_until(&mut loja, "the first is asking", |_| held.exists());
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    std::fs::remove_file(held).unwrap();
+    koema_comp.run_until(&mut loja, "it installs", |_| fake(&world).updating());
+    let page = koema_comp.until(&mut loja, &world.seen, "no window", |s| s.find("dialog", WINDOW).is_none());
+    let picks = |s: &seen::Screen| s.all("button").iter().filter(|b| b.name == TROCAR).map(|b| b.sensitive).collect::<Vec<_>>();
+    assert_eq!((picks(&page), page.find("list item", "Fila: 1 pedido para fazer").is_some()), (vec![false; 3], true), "{}", page.dump());
+    assert!(!focused_name(&page).is_empty(), "the keyboard is on nothing: {}", page.dump());
+    click(&mut koema_comp, &mut loja, &world, "button", "Cancelar");
+    koema_comp.until(&mut loja, &world.seen, "the picks again", |s| picks(s) == [true; 3]);
+}
+
+/// A pick changed after "Instalar", on the page and then in the window opened again, while the Loja asks once more what
+/// the package needs: nothing is installed, and the window is there with the new pick, for another "Instalar".
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn a_pick_changed_after_instalar_is_not_passed_over() {
+    let server = Server::start();
+    java_is_provided_by(&server, &FONTS_FIRST);
+    let name = "aur-depois-do-sim";
+    let _let_go = LetGo(name);
+    let (mut koema_comp, mut loja, world) = toyroot_open(&server, name, false, "Para some-font: font-a (");
+    let (hold, held) = (pacman_dir(name).join("hold-one"), pacman_dir(name).join("held"));
+    let installs = |world: &World| fake(world).asked_of("InstallPackages").into_iter().filter(|c| c.flags & SIMULATE == 0).map(|c| c.ids).collect::<Vec<_>>();
+    let said_yes = |s: &seen::Screen| s.find("dialog", WINDOW).is_some() && window_of(s).find("button", "Instalar").is_some_and(|b| b.sensitive);
+
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    std::fs::write(&hold, "").unwrap();
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.run_until(&mut loja, "the yes is asking", |_| held.exists());
+    take(&mut koema_comp, &mut loja, &world, 2, "font-b");
+    std::fs::remove_file(&held).unwrap();
+    koema_comp.wait(&mut loja, Duration::from_secs(3));
+    let page = koema_comp.read(&mut loja, &world.seen);
+    assert!(installs(&world).is_empty(), "installed: {:?}, in {}", installs(&world), page.dump());
+    let page = koema_comp.until(&mut loja, &world.seen, "the window again", said_yes);
+    assert!(has(&window_of(&page), "Para some-font: font-b (") && has(&window_of(&page), "Nada foi instalado. Esta é a lista atual"), "{}", page.dump());
+
+    std::fs::write(&hold, "").unwrap();
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.run_until(&mut loja, "the second yes is asking", |_| held.exists());
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    let page = koema_comp.read(&mut loja, &world.seen);
+    world.seen.click(&trocars(&window_of(&page))[2]);
+    let page = koema_comp.until(&mut loja, &world.seen, "the list", |s| radio_of(&window_of(s), "font-a, ").is_some());
+    world.seen.click(&radio_of(&window_of(&page), "font-a, ").unwrap());
+    koema_comp.until(&mut loja, &world.seen, "the pick", |s| has(&window_of(s), "Para some-font: font-a ("));
+    std::fs::remove_file(&held).unwrap();
+    koema_comp.wait(&mut loja, Duration::from_secs(3));
+    let page = koema_comp.until(&mut loja, &world.seen, "the window stays", said_yes);
+    assert!(installs(&world).is_empty() && has(&window_of(&page), "Para some-font: font-a ("), "{:?}, in {}", installs(&world), page.dump());
+
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.run_until(&mut loja, "it installs", |_| fake(&world).updating());
+    let mut ids = installs(&world).swap_remove(0);
+    ids.sort();
+    assert_eq!(ids, ["font-a;1-1;x86_64;extra", "shell-a;1-1;x86_64;extra"]);
+}
+
+/// A list of "Trocar" that was open when the order went to the Fila closes: what is taken there would be shown and not installed.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn a_list_open_when_the_order_goes_to_the_fila_closes() {
+    let server = Server::start();
+    java_is_provided_by(&server, &FONTS_FIRST);
+    let name = "aur-lista-aberta";
+    let _let_go = LetGo(name);
+    let (mut koema_comp, mut loja, world) = toyroot_open(&server, name, false, "Para some-font: font-a (");
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    std::fs::write(pacman_dir(name).join("hold-one"), "").unwrap();
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    let held = pacman_dir(name).join("held");
+    koema_comp.run_until(&mut loja, "the yes is asking", |_| held.exists());
+    let page = koema_comp.read(&mut loja, &world.seen);
+    world.seen.click(&trocars(&page)[2]);
+    koema_comp.until(&mut loja, &world.seen, "the list", |s| radio_of(s, "font-b, ").is_some());
+    std::fs::remove_file(held).unwrap();
+    koema_comp.run_until(&mut loja, "it installs", |_| fake(&world).updating());
+    koema_comp.wait(&mut loja, Duration::from_secs(1));
+    let page = koema_comp.read(&mut loja, &world.seen);
+    if let Some(open) = radio_of(&page, "font-b, ") {
+        world.seen.click(&open);
+        koema_comp.wait(&mut loja, Duration::from_secs(1));
+        panic!("the list is open, and taking font-b in it leaves the page so: {}", koema_comp.read(&mut loja, &world.seen).dump());
+    }
+    assert!(has(&page, "Para some-font: font-a (") && !focused_name(&page).is_empty(), "{}", page.dump());
+}
+
+/// The same for whoever went to another window with the keyboard in the list, just before the order went to the Fila.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn the_list_that_closes_while_another_window_is_in_use_leaves_the_keyboard_on_the_page() {
+    let mut found = Vec::new();
+    for (away, name) in [(false, "aur-lista-perto"), (true, "aur-lista-longe")] {
+        let server = Server::start();
+        java_is_provided_by(&server, &FONTS_FIRST);
+        let _let_go = LetGo(name);
+        let (mut koema_comp, mut loja, world) = toyroot_open(&server, name, false, "Para some-font: font-a (");
+        open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+        std::fs::write(pacman_dir(name).join("hold-one"), "").unwrap();
+        say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+        let held = pacman_dir(name).join("held");
+        koema_comp.run_until(&mut loja, "the yes is asking", |_| held.exists());
+        let page = koema_comp.read(&mut loja, &world.seen);
+        world.seen.click(&trocars(&page)[2]);
+        koema_comp.until(&mut loja, &world.seen, "the keyboard in the list", |s| radio_of(s, "font-a, ").is_some_and(|option| option.focused));
+        found.push(crate::keyboard_elsewhere::after_waiting(&mut koema_comp, &mut loja, &world, away, &mut |koema_comp, loja| {
+            std::fs::remove_file(&held).unwrap();
+            koema_comp.run_until(loja, "it installs", |_| fake(&world).updating());
+        }));
+    }
+    assert!(!found[0].is_empty() && found[1] == found[0], "{found:?}");
+}
+
+fn focused_name(screen: &seen::Screen) -> String {
+    screen.nodes().iter().find(|n| n.focused).map(|n| n.name.clone()).unwrap_or_default()
+}
+
+/// font-a, said to come from the repositories, left them: the one of the AUR, accepted once, does not take its place unsaid.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn a_package_that_changed_from_the_repositories_to_the_aur_is_not_installed_unseen() {
+    let server = Server::start();
+    java_is_provided_by(&server, &TWO);
+    let name = "aur-antes-origem";
+    let (mut koema_comp, mut loja, world) = three_needs(&server, name);
+    serve(&server, "toyroot", &toy("toyroot", "depends=(font-a)\n", ""), "\tdepends = font-a");
+    serve(&server, "font-a", &toy("font-a", "", ""), "");
+    let recipe = aurcommon::recipe("font-a", &[("PKGBUILD", &toy("font-a", "", "")), (".SRCINFO", &srcinfo("font-a", "1-1", ""))]);
+    aurcommon::aur(&server, &world.runtime_dir).accept(&recipe, Some("someone"), 1).unwrap();
+    open_page(&mut koema_comp, &mut loja, &world, "toyroot");
+    koema_comp.until(&mut loja, &world.seen, "the repositories", |s| ready(s) && has(s, "Dos repositórios, a Loja vai instalar antes: font-a."));
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    let names = pacman_dir(name).join("names");
+    let left = std::fs::read_to_string(&names).unwrap().replace("font-a\n", "");
+    std::fs::write(&names, left).unwrap();
+    std::fs::remove_file(pacman_dir(name).join("sync/extra.db")).unwrap();
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.wait(&mut loja, Duration::from_secs(4));
+    let page = koema_comp.read(&mut loja, &world.seen);
+    assert!(page.find("dialog", WINDOW).is_some() && has(&page, "com receitas que você já aceitou, a Loja vai montar antes: font-a."), "{}", page.dump());
+}
+
+/// A pick changed on the page of a dependency is the one that counts: what the first page said for it is past.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn a_pick_changed_on_the_page_of_a_dependency_is_installed_at_once() {
+    let server = Server::start();
+    java_is_provided_by(&server, &TWO);
+    serve_recipe(&server, "jre-plain", &toy("jre-plain", "depends=(some-shell)\n", ""), "\tdepends = some-shell");
+    let (mut koema_comp, mut loja, world) = toyroot_open(&server, "aur-antes-escolha", false, "Para some-shell: shell-a (");
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.until(&mut loja, &world.seen, "the dependency", |s| s.find("heading", "jre-plain").is_some() && has(s, "Para some-shell: shell-a ("));
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    let page = koema_comp.read(&mut loja, &world.seen);
+    seen_click(&world, &window_of(&page), "button", TROCAR);
+    let page = koema_comp.until(&mut loja, &world.seen, "the list", |s| radio_of(&window_of(s), "shell-b, ").is_some());
+    world.seen.click(&radio_of(&window_of(&page), "shell-b, ").unwrap());
+    koema_comp.until(&mut loja, &world.seen, "the other", |s| has(&window_of(s), "Para some-shell: shell-b ("));
+    koema_comp.wait(&mut loja, Duration::from_secs(1));
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.run_until(&mut loja, "it installs", |_| fake(&world).updating());
+    let ids = fake(&world).asked_of("InstallPackages").into_iter().find(|c| c.flags & SIMULATE == 0).unwrap().ids;
+    assert_eq!(ids, ["shell-b;1-1;x86_64;extra"]);
+}
+
+/// Opens the list of "Trocar" in what is on top, the page or its window, and takes the package that is not chosen.
+fn change_the_pick(koema_comp: &mut KoemaComp, loja: &mut Loja, world: &World) -> seen::Screen {
+    let on_top = |s: &seen::Screen| if s.find("dialog", WINDOW).is_some() { window_of(s) } else { s.clone() };
+    let page = koema_comp.until(loja, &world.seen, "Trocar", |s| on_top(s).find("button", TROCAR).is_some());
+    seen_click(world, &on_top(&page), "button", TROCAR);
+    let page = koema_comp.until(loja, &world.seen, "the list", |s| radio_of(&on_top(s), "jre-a, ").is_some());
+    let other = if radio_of(&on_top(&page), "jre-a, ").unwrap().chosen { "jre-b" } else { "jre-a" };
+    world.seen.click(&radio_of(&on_top(&page), &format!("{other}, ")).unwrap());
+    koema_comp.until(loja, &world.seen, "the new pick", |s| has(&on_top(s), &format!("Para java-runtime: {other} (")))
+}
+
+/// The window of the recipe before the first answer and once it is back, and the page behind it:
+/// `aur-<state>-<look>`.
+#[test]
+#[ignore = "pictures"]
+fn pictures_of_the_window_of_a_recipe_that_comes_back() {
+    use crate::pictures::{DARK, LIGHT, camera, look, shoot};
+    let mut camera = camera();
+    let both = |koema_comp: &mut KoemaComp, loja: &mut Loja, world: &World, camera: &mut _, state: &str| {
+        for (name, shell) in [("escuro", DARK), ("claro", LIGHT)] {
+            look(koema_comp, loja, world, shell, "");
+            shoot(koema_comp, loja, camera, &format!("aur-{state}-{name}"));
+        }
+    };
+    let server = Server::start();
+    java_is_provided_by(&server, &FONTS_FIRST);
+    let _let_go = LetGo("foto-aur-espera");
+    let (mut koema_comp, mut loja, world) = toyroot_open(&server, "foto-aur-espera", true, "Vendo do que ele precisa…");
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    both(&mut koema_comp, &mut loja, &world, &mut camera, "1-esperando");
+    drop((koema_comp, loja, world));
+
+    let server = Server::start();
+    java_is_provided_by(&server, &TWO);
+    let (mut koema_comp, mut loja, world) = toyroot_open(&server, "foto-aur-volta", false, "Para java-runtime: jre-plain (");
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    java_is_provided_by(&server, &FONTS_FIRST);
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.until(&mut loja, &world.seen, "the window again", |s| s.find("dialog", WINDOW).is_some() && has(&window_of(s), "Para some-font: font-a ("));
+    both(&mut koema_comp, &mut loja, &world, &mut camera, "2-de-volta");
+    koema_comp.type_key(&mut loja, ESC);
+    koema_comp.until(&mut loja, &world.seen, "the page", |s| s.find("dialog", WINDOW).is_none());
+    both(&mut koema_comp, &mut loja, &world, &mut camera, "3-pagina");
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.run_until(&mut loja, "it installs", |_| fake(&world).updating());
+    koema_comp.chord(&mut loja, &[ALT, UP]);
+    koema_comp.run_until(&mut loja, "Alt+Up maximises", |k| k.state.focused_window().is_some_and(|window| window.is_maximized()));
+    both(&mut koema_comp, &mut loja, &world, &mut camera, "4-na-fila");
+}
+
+/// The walk of `toyroot` stopped on the page of its dependency: the yes there could not see what `toyroot` needs.
+fn stopped_on_the_dependency(server: &Server, name: &str) -> (KoemaComp, Loja, World) {
+    java_is_provided_by(server, &TWO);
+    serve_recipe(server, "jre-plain", &toy("jre-plain", "", ""), "");
+    server.set("/rpc/v5/search/jre-plain?by=name-desc", Resp::json(json!({"version": 5, "type": "search", "resultcount": 1, "results": [voted("jre-plain", 90)]})));
+    let (mut koema_comp, mut loja, world) = toyroot_open(server, name, false, "Para java-runtime: jre-plain (");
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.until(&mut loja, &world.seen, "the dependency", |s| s.find("heading", "jre-plain").is_some() && ready(s));
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    server.set("/rpc/v5/search/java-runtime?by=provides", Resp::status(500));
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.until(&mut loja, &world.seen, "the yes failed", |s| has(s, "Não consegui ver do que ele precisa"));
+    java_is_provided_by(server, &TWO);
+    (koema_comp, loja, world)
+}
+
+/// The page of the dependency, looked for by its own name.
+fn look_for_the_dependency(koema_comp: &mut KoemaComp, loja: &mut Loja, world: &World) -> seen::Screen {
+    koema_comp.chord(loja, &[CTRL, F]);
+    for _ in 0.."toyroot".len() {
+        koema_comp.type_key(loja, BACKSPACE);
+    }
+    open_page(koema_comp, loja, world, "jre-plain");
+    koema_comp.until(loja, &world.seen, "the page of the dependency", ready)
+}
+
+const OF_TOYROOT: &str = "Este pacote é uma dependência de toyroot.";
+
+/// Going to a section of the sidebar gives up what was being installed: the dependency looked for later is installed alone.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn a_section_of_the_sidebar_ends_the_walk_and_the_dependency_is_installed_alone() {
+    let server = Server::start();
+    let (mut koema_comp, mut loja, world) = stopped_on_the_dependency(&server, "aur-caminhada-secao");
+    crate::pictures::section(&mut koema_comp, &mut loja, &world, "Início");
+    koema_comp.until(&mut loja, &world.seen, "the Início", |s| s.find("heading", "jre-plain").is_none());
+    let page = look_for_the_dependency(&mut koema_comp, &mut loja, &world);
+    assert!(!has(&page, OF_TOYROOT), "{}", page.dump());
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    // running, or already over where nothing can be built
+    let one = |s: &seen::Screen| s.all("list item").iter().any(|row| row.name.starts_with("Fila: ") && row.name.contains('1'));
+    koema_comp.until(&mut loja, &world.seen, "one order", |s| one(s));
+    koema_comp.wait(&mut loja, Duration::from_secs(2));
+    let page = koema_comp.read(&mut loja, &world.seen);
+    assert!(one(&page) && page.find("heading", "jre-plain").is_some() && !page.dump().contains("toyroot"), "{}", page.dump());
+}
+
+/// So does Configurações, and so it is with the question of a yes still on its way: its answer takes the person nowhere.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn configuracoes_with_a_yes_on_its_way_ends_the_walk_and_nothing_is_installed() {
+    let server = Server::start();
+    java_is_provided_by(&server, &TWO);
+    serve_recipe(&server, "jre-plain", &toy("jre-plain", "", ""), "");
+    server.set("/rpc/v5/search/jre-plain?by=name-desc", Resp::json(json!({"version": 5, "type": "search", "resultcount": 1, "results": [voted("jre-plain", 90)]})));
+    let name = "aur-caminhada-config";
+    let _let_go = LetGo(name);
+    let (mut koema_comp, mut loja, world) = toyroot_open(&server, name, false, "Para java-runtime: jre-plain (");
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.until(&mut loja, &world.seen, "the dependency", |s| s.find("heading", "jre-plain").is_some() && ready(s));
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    std::fs::write(pacman_dir(name).join("hold-one"), "").unwrap();
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    let held = pacman_dir(name).join("held");
+    koema_comp.run_until(&mut loja, "the yes is asking", |_| held.exists());
+    crate::pictures::section(&mut koema_comp, &mut loja, &world, "Configurações");
+    std::fs::remove_file(held).unwrap();
+    koema_comp.wait(&mut loja, Duration::from_secs(3));
+    let page = koema_comp.until(&mut loja, &world.seen, "Configurações", |s| s.find("switch", "AUR").is_some());
+    assert!(page.find("list item", "Fila: 1 pedido para fazer").is_none(), "{}", page.dump());
+    let page = look_for_the_dependency(&mut koema_comp, &mut loja, &world);
+    assert!(!has(&page, OF_TOYROOT), "{}", page.dump());
+}
+
+/// The window of the recipe given up, "Voltar" and the pages of the walk itself end nothing.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn voltar_and_the_window_given_up_keep_the_walk() {
+    let server = Server::start();
+    let (mut koema_comp, mut loja, world) = stopped_on_the_dependency(&server, "aur-caminhada-voltar");
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    click(&mut koema_comp, &mut loja, &world, "button", "Cancelar");
+    koema_comp.until(&mut loja, &world.seen, "no window", |s| s.find("dialog", WINDOW).is_none());
+    click(&mut koema_comp, &mut loja, &world, "button", "Voltar");
+    koema_comp.until(&mut loja, &world.seen, "toyroot again", |s| s.find("heading", "toyroot").is_some() && ready(s));
+    let page = look_for_the_dependency(&mut koema_comp, &mut loja, &world);
+    assert!(has(&page, OF_TOYROOT), "{}", page.dump());
+    open_window(&mut koema_comp, &mut loja, &world, "Instalar");
+    say_yes(&mut koema_comp, &mut loja, &world, "Instalar");
+    koema_comp.until(&mut loja, &world.seen, "the order of toyroot", |s| s.find("list item", "Fila: 1 pedido para fazer").is_some() && s.find("heading", "toyroot").is_some());
+}
+
+/// On the page, Esc with a list of "Trocar" open closes the list and leaves the keyboard on its "Trocar"; the next Esc goes back.
+#[test]
+#[cfg_attr(arch_container, ignore = "needs user namespaces and the user's systemd, which the Arch container has not")]
+fn on_the_page_esc_closes_the_open_list_before_it_goes_back() {
+    let server = Server::start();
+    java_is_provided_by(&server, &TWO);
+    let (mut koema_comp, mut loja, world) = toyroot_open(&server, "aur-esc-lista", false, "Para java-runtime: jre-plain (");
+    // the keyboard on an option of the list, and then on the "Trocar" that opened it
+    for back_to_trocar in [false, true] {
+        let page = koema_comp.read(&mut loja, &world.seen);
+        world.seen.click(&trocars(&page)[1]);
+        koema_comp.until(&mut loja, &world.seen, "the list", |s| radio_of(s, "jre-plain, ").is_some_and(|r| r.focused));
+        if back_to_trocar {
+            koema_comp.chord(&mut loja, &[SHIFT, TAB]);
+            koema_comp.until(&mut loja, &world.seen, "on Trocar", |s| on_which_trocar(s).0 == Some(1));
+        }
+        koema_comp.type_key(&mut loja, ESC);
+        koema_comp.wait(&mut loja, Duration::from_secs(1));
+        let page = koema_comp.read(&mut loja, &world.seen);
+        assert!(page.find("heading", "toyroot").is_some() && radio_of(&page, "jre-plain, ").is_none(), "{back_to_trocar}: {}", page.dump());
+        assert_eq!(on_which_trocar(&page).0, Some(1), "{back_to_trocar}: {}", page.dump());
+    }
+    koema_comp.type_key(&mut loja, ESC);
+    koema_comp.until(&mut loja, &world.seen, "the page before", |s| s.find("heading", "toyroot").is_none());
 }

@@ -46,11 +46,30 @@ struct History {
     scrolled: gtk::ScrolledWindow,
     /// Said in place of the list: that it is empty, or who else answers for the Notificações.
     line: gtk::Label,
+    /// The place of `line`, which can have the keyboard, as a label cannot.
+    empty: gtk::Box,
     clear: gtk::Button,
     /// The Não perturbe.
     quiet: gtk::Switch,
     /// The entries shown, newest first, each with what it shows.
     rows: Vec<(Notification, gtk::Box)>,
+}
+
+/// `widget` may have the keyboard while [`hold`] gives it: no stop for Tab.
+fn may_hold(widget: &impl IsA<gtk::Widget>) {
+    let focus = gtk::EventControllerFocus::new();
+    focus.connect_leave(|focus| {
+        if let Some(widget) = focus.widget() {
+            widget.set_focusable(false);
+        }
+    });
+    widget.add_controller(focus);
+}
+
+/// Gives the keyboard to `widget`, where Enter does nothing.
+fn hold(widget: &impl IsA<gtk::Widget>) {
+    widget.set_focusable(true);
+    widget.grab_focus();
 }
 
 thread_local! {
@@ -112,7 +131,13 @@ pub fn history(service: &Service, place: Place) -> gtk::Box {
     line.set_xalign(0.0);
     line.set_wrap(true);
     line.set_max_width_chars(place.nothing_width());
-    section.append(&line);
+    let empty = gtk::Box::builder()
+        .accessible_role(gtk::AccessibleRole::Group)
+        .visible(false)
+        .build();
+    empty.append(&line);
+    may_hold(&empty);
+    section.append(&empty);
 
     let list = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let scrolled = gtk::ScrolledWindow::new();
@@ -130,6 +155,7 @@ pub fn history(service: &Service, place: Place) -> gtk::Box {
         list,
         scrolled,
         line,
+        empty,
         clear,
         quiet,
         rows,
@@ -159,8 +185,21 @@ pub fn refresh(service: &Service) {
     let unchanged = history.rows.iter().map(|(shown, _)| shown).eq(&wanted);
     let said = other.unwrap_or_else(|| gettext("Nenhuma notificação"));
     if !unchanged || history.line.text() != said {
+        // the entry with the keyboard, or the Limpar, may go: the keyboard then goes to the entry in
+        // its place and not to a button of it, which a second Enter would press
+        let focus = history.list.root().and_then(|root| root.focus());
+        let on = |widget: &gtk::Widget| {
+            (focus.as_ref()).is_some_and(|focus| focus == widget || focus.is_ancestor(widget))
+        };
+        let held_at = history.rows.iter().position(|(_, row)| on(row.upcast_ref()));
+        let cleared = on(history.clear.upcast_ref()) && wanted.is_empty();
+        // or one comes, and the line that said there were none goes
+        let first = on(history.empty.upcast_ref()) && !wanted.is_empty();
         history.line.set_text(&said);
-        history.line.set_visible(wanted.is_empty());
+        history
+            .empty
+            .update_property(&[gtk::accessible::Property::Label(&said)]);
+        history.empty.set_visible(wanted.is_empty());
         history.scrolled.set_visible(!wanted.is_empty());
         history.clear.set_visible(!wanted.is_empty());
         let mut old = std::mem::take(&mut history.rows);
@@ -171,6 +210,7 @@ pub fn refresh(service: &Service) {
                 Some(kept) => old.remove(kept).1,
                 None => {
                     let row = crate::avisos::card(&notification, service, true);
+                    may_hold(&row);
                     history.list.append(&row);
                     row
                 }
@@ -178,6 +218,16 @@ pub fn refresh(service: &Service) {
             history.list.reorder_child_after(&row, last.as_ref());
             last = Some(row.clone());
             history.rows.push((notification, row));
+        }
+        let went = held_at.is_some_and(|_| old.iter().any(|(_, gone)| on(gone.upcast_ref())));
+        if went || cleared || first {
+            let next = held_at
+                .and_then(|at| history.rows.get(at))
+                .or(history.rows.last());
+            match next {
+                Some((_, row)) => hold(row),
+                None => hold(&history.empty),
+            }
         }
         for (_, gone) in old {
             history.list.remove(&gone);

@@ -100,26 +100,13 @@ impl Bluetooths {
                 return false;
             }
             let mut listed = listed.borrow_mut();
-            let same = listed.len() == shown.devices.len()
-                && listed
-                    .iter()
-                    .zip(&shown.devices)
-                    .all(|(old, new)| old.0 == new.path);
-            // made anew only when the list changes: the keyboard stays on a button otherwise
-            if !same {
-                while let Some(child) = parts.items.first_child() {
-                    parts.items.remove(&child);
-                }
-                *listed = (shown.devices.iter())
-                    .map(|device| {
-                        let button = quick_row::item();
-                        let (source, path) = (source.clone(), device.path.clone());
-                        button.connect_clicked(move |_| source.click(&path));
-                        parts.items.append(&button);
-                        (device.path.clone(), button)
-                    })
-                    .collect();
-            }
+            let paths = (shown.devices.iter()).map(|device| device.path.clone()).collect();
+            parts.list(&mut listed, paths, |path| {
+                let button = quick_row::item();
+                let (source, path) = (source.clone(), path.clone());
+                button.connect_clicked(move |_| source.click(&path));
+                button
+            });
             for ((_, button), device) in listed.iter().zip(&shown.devices) {
                 // BlueZ names the coloured icon; its symbolic one first, and the Bluetooth's
                 // for none

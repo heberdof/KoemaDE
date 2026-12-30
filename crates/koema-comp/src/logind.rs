@@ -106,7 +106,7 @@ impl Default for Logind {
 /// `systemd-ac-power`: a computer with no battery is on mains. When it cannot be asked, so is
 /// this one: no suspend is better than one that drains a battery unseen.
 fn systemd_ac_power() -> bool {
-    std::process::Command::new("systemd-ac-power")
+    crate::spawn::own_open_files(&mut std::process::Command::new("systemd-ac-power"))
         .status()
         .map(|status| status.success())
         .unwrap_or(true)
@@ -247,8 +247,13 @@ impl State {
     }
 }
 
-/// A connection to the bus of this kind, or to the one at `address` (the tests' private bus).
-pub(crate) fn connect(kind: gio::BusType, address: Option<String>) -> Result<DBusConnection, glib::Error> {
+/// A connection to the bus of this kind, or to the one at `address` (the tests' private bus). Only
+/// `quit` ends the wait for a bus that accepts and never answers.
+pub(crate) fn connect(
+    kind: gio::BusType,
+    address: Option<String>,
+    quit: Option<&gio::Cancellable>,
+) -> Result<DBusConnection, glib::Error> {
     match address {
         Some(address) => Ok(address.into()),
         None => gio::dbus_address_get_for_bus_sync(kind, gio::Cancellable::NONE),
@@ -258,7 +263,7 @@ pub(crate) fn connect(kind: gio::BusType, address: Option<String>) -> Result<DBu
             &address,
             DBusConnectionFlags::AUTHENTICATION_CLIENT | DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
             None,
-            gio::Cancellable::NONE,
+            quit,
         )
     })
 }
@@ -275,7 +280,7 @@ fn run(
     events: channel::Sender<Event>,
     commands: mpsc::Receiver<Command>,
 ) {
-    let connected = connect(gio::BusType::System, address);
+    let connected = connect(gio::BusType::System, address, None);
     let connection = match connected {
         Ok(connection) => connection,
         Err(error) => {

@@ -3,7 +3,7 @@
 //! window that makes or edits one.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     rc::{Rc, Weak},
 };
 
@@ -18,8 +18,12 @@ use koema_painel::{
     tiling::{RuleRow, action_name, change, comparisons},
 };
 
-use super::{Painel, clear};
-use crate::{network_view::note_refused, saving::asking};
+use super::Painel;
+use crate::{
+    network_view::note_refused,
+    saving::asking,
+    service::{self, Refocus, hold},
+};
 
 /// Only shown: the pointer and the keyboard pass it by.
 pub(super) struct Sample {
@@ -169,7 +173,7 @@ pub(super) struct RuleList {
     rows: gtk::Box,
     painel: Weak<Painel>,
     /// The row and the button the keyboard goes to once the list is shown again after a change.
-    refocus: Rc<Cell<Option<(usize, usize)>>>,
+    refocus: Refocus,
     /// The rules the rows show: made again only when they change, so a reload of the same file
     /// leaves the keyboard where it is.
     shown: RefCell<Option<Vec<RuleRow>>>,
@@ -212,13 +216,17 @@ impl RuleList {
             return;
         }
         *self.shown.borrow_mut() = Some(rules.clone());
-        clear(&self.rows);
+        service::make_again(&self.rows, &self.refocus, || self.fill(rules));
+    }
+
+    fn fill(&self, rules: &[RuleRow]) {
         let last = rules.len().saturating_sub(1);
         for (i, rule) in rules.iter().enumerate() {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            row.add_css_class("app-row");
+            let row = service::row(&rule.shown);
             let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
             text.set_hexpand(true);
+            // level with the buttons, which are taller than a line of text
+            text.set_valign(gtk::Align::Center);
             text.append(
                 &gtk::Label::builder()
                     .label(&rule.shown)
@@ -256,37 +264,29 @@ impl RuleList {
                     rule.shown
                 ))]);
                 let (painel, focus, draft) = (self.painel.clone(), self.refocus.clone(), rule.draft.clone());
+                let line = row.downgrade();
                 button.connect_clicked(move |_| {
                     let Some(painel) = painel.upgrade() else { return };
-                    // the moved rule's button, or the next rule's after one taken out
-                    let (rule, target) = match kind {
-                        0 => (RuleChange::Swap(i, i - 1), (i - 1, 0)),
-                        1 => (RuleChange::Swap(i, i + 1), (i + 1, 1)),
+                    // the keyboard goes with the rule moved, and leaves the button that takes one out
+                    painel.rules(match kind {
+                        0 => {
+                            focus.set(Some((i - 1, 0)));
+                            RuleChange::Swap(i, i - 1)
+                        }
+                        1 => {
+                            focus.set(Some((i + 1, 1)));
+                            RuleChange::Swap(i, i + 1)
+                        }
                         2 => return edit_rule(&painel, Some(i), &draft),
-                        _ => (RuleChange::Remove(i), (i.min(last.saturating_sub(1)), 3)),
-                    };
-                    focus.set(Some(target));
-                    painel.rules(rule);
+                        _ => {
+                            line.upgrade().iter().for_each(hold);
+                            RuleChange::Remove(i)
+                        }
+                    });
                 });
                 row.append(&button);
             }
             self.rows.append(&row);
-        }
-        // another of the row's buttons when that one cannot be used there
-        let Some((index, kind)) = self.refocus.take() else {
-            return;
-        };
-        let row = std::iter::successors(self.rows.first_child(), |row| row.next_sibling()).nth(index);
-        let buttons: Vec<gtk::Widget> =
-            std::iter::successors(row.and_then(|row| row.first_child()), |w| w.next_sibling())
-                .filter(|w| w.is::<gtk::Button>())
-                .collect();
-        if let Some(button) = buttons
-            .get(kind)
-            .filter(|b| b.is_sensitive())
-            .or(buttons.iter().find(|b| b.is_sensitive()))
-        {
-            button.grab_focus();
         }
     }
 }

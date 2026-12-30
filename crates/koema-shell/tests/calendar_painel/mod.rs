@@ -148,7 +148,7 @@ impl Session {
                 .find(|node| matches(&node.name))
                 .cloned()
         });
-        seen.click(&node);
+        koema_comp.click_node(shell, seen, &node);
         koema_comp.idle(shell);
     }
 
@@ -617,4 +617,88 @@ fn the_painel_do_calendario_is_the_same_from_the_clock_and_from_the_widget() {
     );
     assert_eq!(by_the_clock_size, by_the_widget_size, "the same size");
     assert_eq!(by_the_clock, by_the_widget, "the same content");
+}
+
+const KEY_ENTER: u32 = 28;
+
+/// The keyboard on the `button` of the open Painel, by Tab.
+fn tab_to(session: &mut Session, button: &str) {
+    const KEY_TAB: u32 = 15;
+    for _ in 0..40 {
+        if (session.painel().nodes().iter()).any(|node| node.focused && node.name == button) {
+            break;
+        }
+        session.koema_comp.type_key(KEY_TAB);
+        session.koema_comp.idle(&mut session.shell);
+    }
+    let painel = session.painel();
+    assert!(painel.find("button", button).unwrap().focused, "{}", painel.dump());
+}
+
+/// Enter pressed twice at once on Apagar, or on Salvar, which ask first: the second Enter does not
+/// answer the question for the person, neither for one event nor for a series.
+#[test]
+fn a_second_enter_does_not_answer_the_question_of_the_editor() {
+    let mut session = Session::start("calendario-dois-enter", &calendar(), None, None, false);
+    session.open_by_the_clock();
+    let before = session.file();
+    for (event, button) in [
+        ("Almoço com a Bia", "Apagar"),
+        ("Reunião de equipe", "Apagar"),
+        ("Reunião de equipe", "Salvar"),
+    ] {
+        session.click_where("button", event, |name| {
+            name.contains(event) && !name.starts_with("A seguir")
+        });
+        session.until("its editor", |painel| painel.find("button", "Salvar").is_some());
+        tab_to(&mut session, button);
+        session.koema_comp.type_key(KEY_ENTER);
+        session.koema_comp.type_key(KEY_ENTER);
+        session.koema_comp.idle(&mut session.shell);
+        thread::sleep(Duration::from_millis(700));
+        session.koema_comp.idle(&mut session.shell);
+        assert_eq!(session.file(), before, "{button}, {event}");
+        // the second one was Cancelar: Esc, out of the editor
+        session.until("the buttons", |painel| painel.find("button", "Salvar").is_some());
+        session.koema_comp.type_key(KEY_ESC);
+        session.until("the month", |painel| painel.find("button", "Novo evento").is_some());
+        thread::sleep(Duration::from_millis(700));
+        session.koema_comp.idle(&mut session.shell);
+    }
+}
+
+/// Not compared: pictures of the question of the editor in the four looks. Run with the folder for the PNGs in `KOEMA_PICTURES`.
+#[test]
+#[ignore]
+fn pictures_of_the_question_of_the_editor() {
+    let Some(mut camera) = camera::Camera::new() else { return };
+    let mut session = Session::start("fotos-calendario-pergunta", &calendar(), None, None, false);
+    let config = session.runtime_dir.join("config/koema");
+    session.open_by_the_clock();
+    session.click_where("button", "Almoço com a Bia", |name| {
+        name.contains("Almoço com a Bia") && !name.starts_with("A seguir")
+    });
+    session.until("its editor", |painel| painel.find("button", "Apagar").is_some());
+    tab_to(&mut session, "Apagar");
+    session.koema_comp.type_key(KEY_ENTER);
+    session.until("the question", |painel| {
+        painel.find("button", "Cancelar").is_some()
+    });
+    for (look, appearance, theme) in [
+        ("escuro", "", ""),
+        ("claro", "", "theme = \"Koema Claro\"\n"),
+        ("texto-grande", "[accessibility]\ntext_scale = 1.5\n", ""),
+        ("alto-contraste", "[accessibility]\nhigh_contrast = true\n", ""),
+    ] {
+        std::fs::write(config.join("appearance.toml"), appearance).unwrap();
+        std::fs::write(config.join("shell.toml"), theme).unwrap();
+        session.koema_comp.state.load_config(&config);
+        for _ in 0..3 {
+            thread::sleep(Duration::from_millis(500));
+            session.koema_comp.idle(&mut session.shell);
+        }
+        let output = session.koema_comp.outputs[0].clone();
+        let name = format!("anel-calendario-cancelar-{look}");
+        camera.take(&mut session.koema_comp.state, &output, &name);
+    }
 }

@@ -2,24 +2,21 @@
 //! pattern of [`crate::screensaver`] and [`crate::reader_keys`].
 
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
     thread,
     time::{Duration, Instant},
 };
 
 use gio::{
-    DBusConnection, DBusSignalFlags,
+    Cancellable, DBusConnection, DBusSignalFlags,
     glib::{MainContext, variant::ToVariant},
+    prelude::CancellableExt,
 };
 
 use crate::logind::connect;
 
 /// Ends the thread when dropped.
 pub(crate) struct Link {
-    quit: Arc<AtomicBool>,
+    quit: Cancellable,
     context: MainContext,
 }
 
@@ -32,7 +29,7 @@ impl Link {
 
 impl Drop for Link {
     fn drop(&mut self) {
-        self.quit.store(true, Ordering::SeqCst);
+        self.quit.cancel();
         self.context.wakeup();
     }
 }
@@ -48,23 +45,39 @@ pub(crate) fn link<T>(
     serve: impl Fn(&DBusConnection) -> T + Send + 'static,
     gone: impl Fn() + Send + 'static,
 ) -> Link {
-    let quit = Arc::new(AtomicBool::new(false));
+    let session = move |quit: &Cancellable| connect(gio::BusType::Session, address.clone(), Some(quit));
+    link_with(session, without, serve, gone)
+}
+
+/// [`link`] to the bus `connect` gives a connection to, or gives up when it is cancelled.
+pub(crate) fn link_with<T>(
+    connect: impl Fn(&Cancellable) -> Result<DBusConnection, gio::glib::Error> + Send + 'static,
+    without: &'static str,
+    serve: impl Fn(&DBusConnection) -> T + Send + 'static,
+    gone: impl Fn() + Send + 'static,
+) -> Link {
+    let quit = Cancellable::new();
     let context = MainContext::new();
     let (own, stop) = (context.clone(), quit.clone());
     thread::spawn(move || {
         let _ = own.with_thread_default(|| {
             let (mut wait, mut said) = (1, false);
-            while !stop.load(Ordering::SeqCst) {
-                match connect(gio::BusType::Session, address.clone()) {
+            while !stop.is_cancelled() {
+                match connect(&stop) {
                     Ok(connection) => {
                         (wait, said) = (1, false);
                         let served = serve(&connection);
-                        while !stop.load(Ordering::SeqCst) && !connection.is_closed() {
+                        while !stop.is_cancelled() && !connection.is_closed() {
                             own.iteration(true);
                         }
                         drop(served);
                     }
-                    Err(error) if !without.is_empty() && !std::mem::replace(&mut said, true) => {
+                    // a connection cancelled because the link is let go is no missing bus
+                    Err(error)
+                        if !without.is_empty()
+                            && !stop.is_cancelled()
+                            && !std::mem::replace(&mut said, true) =>
+                    {
                         crate::logind::say(without, &error)
                     }
                     Err(_) => {}
@@ -72,7 +85,7 @@ pub(crate) fn link<T>(
                 gone();
                 // between tries (a bus that closes at once is not spun on); the 100 ms steps are cheap
                 let until = Instant::now() + Duration::from_secs(wait);
-                while !stop.load(Ordering::SeqCst) && Instant::now() < until {
+                while !stop.is_cancelled() && Instant::now() < until {
                     thread::sleep(Duration::from_millis(100));
                 }
                 wait = (wait * 2).min(8);

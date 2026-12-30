@@ -9,9 +9,10 @@
 //!
 //! The command line is what a double click and the Extensão da Loja hand over: `koema-loja:` addresses
 //! and `.AppImage` and `.flatpakref` files. They are read as hostile text (`koema_loja::address`) and
-//! can only make a card of confirmation appear (`appimages`). Our own programs add three options, which
+//! can only make a card of confirmation appear (`appimages`). Our own programs add four options, which
 //! a site can never pass: `--aplicativo <id>` and `--aur <name>` only open a page (`pagina_de_fora`),
-//! and `--escrever-indice` writes the Menu Iniciar's index and ends, with no window (`indice`).
+//! `--escrever-indice` writes the Menu Iniciar's index and `--idades` says the apps' ages for the Controle
+//! parental, and both end with no window (`indice`).
 
 #[cfg(test)]
 #[path = "../../koema-shell/tests/short_dir/mod.rs"]
@@ -42,7 +43,7 @@ mod sheet;
 mod shots;
 mod views;
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
+use std::{cell::RefCell, io::Write, path::PathBuf, rc::Rc, time::Duration};
 
 use gtk4::{self as gtk, gio, glib, prelude::*};
 use koema_loja::queue::{Queue, State};
@@ -62,6 +63,19 @@ fn main() -> glib::ExitCode {
             Ok(_) => glib::ExitCode::SUCCESS,
             Err(why) => {
                 eprintln!("koema-loja: --escrever-indice: {why}");
+                glib::ExitCode::FAILURE
+            }
+        };
+    }
+    // and what the Controle parental asks: on the output, never in a file
+    if std::env::args().nth(1).as_deref() == Some("--idades") && std::env::args().len() == 2 {
+        return match indice::ages() {
+            Ok(ages) => match std::io::stdout().write_all(ages.text().as_bytes()) {
+                Ok(()) => glib::ExitCode::SUCCESS,
+                Err(_) => glib::ExitCode::FAILURE,
+            },
+            Err(why) => {
+                eprintln!("koema-loja: --idades: {why}");
                 glib::ExitCode::FAILURE
             }
         };
@@ -122,7 +136,10 @@ fn keep_alive_while_busy(app: &gtk::Application, queue: &Queue) {
     let notify = {
         let app = app.clone();
         move |task: &koema_loja::queue::Task| {
-            if !app.windows().is_empty() {
+            if let Some(window) = app.windows().first() {
+                if let Some(said) = fila::spoken(task) {
+                    actions::announce_once_settled(window, said);
+                }
                 return;
             }
             if let Some((title, body)) = fila::notice_of(task) {

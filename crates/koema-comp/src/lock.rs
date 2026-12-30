@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use smithay::{
     backend::{
-        input::{ButtonState, InputTime},
+        input::InputTime,
         renderer::{
             element::{
                 Id, Kind,
@@ -24,7 +24,7 @@ use smithay::{
         },
     },
     desktop::{LayerSurface, WindowSurfaceType, utils::under_from_surface_tree},
-    input::pointer::{ButtonEvent, CursorImageStatus, PointerTarget},
+    input::pointer::CursorImageStatus,
     output::Output,
     reexports::{
         calloop::timer::{TimeoutAction, Timer},
@@ -38,7 +38,7 @@ use smithay::{
     wayland::session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker},
 };
 
-use crate::{State, focus::{By, KeyboardFocusTarget}, pointer_focus::PointerFocusTarget, render::OutputElement};
+use crate::{State, focus::{By, KeyboardFocusTarget}, render::OutputElement};
 
 /// How long a lock screen waits for `locked` at most, when a monitor draws no locked frame: the
 /// system gives 5 s before it suspends.
@@ -122,6 +122,10 @@ impl State {
             if target.is_none() {
                 self.keyboard_taken_during_nudge();
             }
+            if let Some(held) = &mut self.turns.held {
+                held.to = Some((target, serial));
+                return;
+            }
             self.keyboard().set_focus(self, target, serial);
         }
         self.sync_pointer_constraint();
@@ -165,13 +169,13 @@ impl State {
         self.fail_captures(None);
         self.fail_thumbnails();
         self.cancel_screenshots();
+        self.let_the_keyboard_go();
         // nothing is recorded behind a lock: the file is finished and the Koema Shell told
         self.stop_recording(crate::recording::End::Saved);
         self.cancel_switcher();
         let keyboard = self.keyboard();
         self.lock.focus_after = keyboard.current_focus();
         self.lock.all_went = false;
-        self.release_to_x11_focus();
         // a drag, a resize, a menu
         self.end_grab();
         keyboard.unset_grab(self);
@@ -189,28 +193,6 @@ impl State {
         // not an app's pointer image
         self.cursor.set_status(CursorImageStatus::default_named());
         self.pointer_motion(self.pointer_location(), InputTime::now());
-    }
-
-    /// An X11 app that had the press of a held button is told the release now: the real one
-    /// goes to the lock screen, and the app, XWayland taking the pointer away without one, would
-    /// keep its pointer grab, and a drag of its own with the icon it draws, over the unlocked
-    /// session.
-    fn release_to_x11_focus(&mut self) {
-        let pointer = self.seat.get_pointer().unwrap();
-        let Some(focus @ PointerFocusTarget::X11(_)) = pointer.current_focus() else {
-            return;
-        };
-        let seat = self.seat.clone();
-        for button in self.buttons_down.clone() {
-            let event = ButtonEvent {
-                button,
-                state: ButtonState::Released,
-                serial: SERIAL_COUNTER.next_serial(),
-                time: InputTime::now(),
-            };
-            focus.button(&seat, self, &event);
-        }
-        focus.frame(&seat, self);
     }
 
     /// Tells the lock screen waiting for it that the session is locked.

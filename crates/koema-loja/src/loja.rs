@@ -9,6 +9,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 use gettextrs::gettext;
@@ -165,6 +166,12 @@ fn category_icon(id: &str) -> &'static str {
     }
 }
 
+/// Whether what has the keyboard is inside `place`. Asked of the window, which keeps it while another window is in use:
+/// `focus_child` says none then.
+pub fn inside(place: &impl IsA<gtk::Widget>) -> bool {
+    place.root().and_then(|window| window.focus()).is_some_and(|focus| focus.is_ancestor(place))
+}
+
 impl Loja {
     pub fn open(app: &gtk::Application, paths: Paths, pk: packagekit::Client, queue: Queue) {
         let window = gtk::ApplicationWindow::builder()
@@ -218,7 +225,7 @@ impl Loja {
             held_args: RefCell::default(),
             packages: RefCell::new(Packages::Loading),
             search: gtk::SearchEntry::builder().placeholder_text(gettext("Buscar aplicativos")).build(),
-            holder: gtk::Box::new(gtk::Orientation::Vertical, 0),
+            holder: gtk::Box::builder().orientation(gtk::Orientation::Vertical).accessible_role(gtk::AccessibleRole::Group).build(),
             provider,
             look: Cell::new(None),
             sidebar: gtk::Box::new(gtk::Orientation::Vertical, 8),
@@ -332,6 +339,8 @@ impl Loja {
             let text = entry.text().trim().to_owned();
             let in_results = matches!(*loja.route.borrow(), Route::Results(_));
             match (text.is_empty(), in_results) {
+                // said late of a text put back by "Voltar": the page is already there, with the keyboard on it
+                (false, true) if *loja.route.borrow() == Route::Results(text.clone()) => {}
                 (false, true) => loja.show(Route::Results(text)),
                 (false, false) => loja.go(Route::Results(text)),
                 (true, true) => loja.back(),
@@ -385,6 +394,7 @@ impl Loja {
             })),
         ));
         self.window.add_controller(keys);
+        self.guard_a_second_enter();
 
         // Tab leaves a list of the sidebar in one step (GTK's walks it row by row): the sections,
         // then Configurações, then the search and the page
@@ -447,6 +457,8 @@ impl Loja {
         content.add_css_class("content");
         content.set_hexpand(true);
         self.holder.set_vexpand(true);
+        self.holder.add_css_class("page-holder");
+        crate::actions::may_rest(&self.holder);
         // the search in the same column as the pages: the same left edge at every width
         content.append(&koema_painel::layout::Clamp::new(&self.search, crate::views::WIDE + 2 * koema_painel::layout::MARGIN));
         content.append(&self.holder);
@@ -459,6 +471,7 @@ impl Loja {
         overlay.set_child(Some(&layout));
         *self.sheets.overlay.borrow_mut() = Some(overlay.clone());
         self.window.set_child(Some(&overlay));
+        crate::memory::note_what_is_shown(&self.window);
 
         // the window's width, maximised or tiled too
         self.window.connect_realize({
@@ -558,6 +571,41 @@ impl Loja {
         }
     }
 
+    /// An Enter presses only what the person saw: when the last key was an Enter too and the keyboard has just
+    /// been handed on to another control (the one pressed went away, a question came up), it does nothing.
+    fn guard_a_second_enter(&self) {
+        let arrived = Rc::new(Cell::new(Instant::now()));
+        let held = Rc::new(Cell::new(false));
+        let last: RefCell<Option<glib::WeakRef<gtk::Widget>>> = RefCell::default();
+        let moved = arrived.clone();
+        self.window.connect_focus_widget_notify(move |_| moved.set(Instant::now()));
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let window = self.window.downgrade();
+        let up = held.clone();
+        keys.connect_key_released(move |_, _, _, _| up.set(false));
+        // let go of over another window, the key is not heard here
+        let up = held.clone();
+        self.window.connect_is_active_notify(move |_| up.set(false));
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if !matches!(key, gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter | gdk::Key::space) {
+                held.set(false);
+                last.take();
+                return glib::Propagation::Proceed;
+            }
+            let focus = window.upgrade().and_then(|window| gtk::prelude::GtkWindowExt::focus(&window));
+            let elsewhere = last.borrow().as_ref().is_some_and(|last| last.upgrade() != focus);
+            // a key held down never gets through; one pressed again does, once the time is over
+            let still_down = held.replace(true);
+            if elsewhere && (still_down || arrived.get().elapsed() < Duration::from_millis(crate::sheet::GUARD_MS)) {
+                return glib::Propagation::Stop;
+            }
+            last.replace(focus.map(|focus| focus.downgrade()));
+            glib::Propagation::Proceed
+        });
+        self.window.add_controller(keys);
+    }
+
     /// The sidebar with its icons only.
     fn set_narrow(&self, narrow: bool) {
         if self.narrow.replace(narrow) == narrow {
@@ -593,7 +641,9 @@ impl Loja {
     }
 
     /// Goes to a section of the sidebar: a new start, whose way back is the Início.
+    /// It ends what was being installed from the AUR, too.
     pub(crate) fn go_top(self: &Rc<Self>, route: Route) {
+        crate::aur_page::end_walk();
         if *self.route.borrow() == route {
             return;
         }
@@ -616,10 +666,31 @@ impl Loja {
             _ => self.set_search(""),
         }
         self.show(route);
+        // whoever comes back goes on from the list: the keyboard on its first card. Never on a button, which
+        // may act ("Cancelar" of what is running): without a card it stays on the page
+        if self.holder.is_focus() {
+            let first = crate::actions::find(self.holder.upcast_ref(), &|widget| {
+                widget.is_visible() && (widget.is::<gtk::ListBoxRow>() || widget.is::<gtk::FlowBoxChild>())
+            });
+            first.map(|first| first.grab_focus());
+        }
+    }
+
+    /// The page as a place to rest is called by its title, and by nothing when it has none.
+    pub fn name_the_page(&self) {
+        let title = crate::actions::find(self.holder.upcast_ref(), &|widget| widget.has_css_class("page-title") || widget.has_css_class("status-title"));
+        match title.and_downcast::<gtk::Label>() {
+            Some(title) => self.holder.update_property(&[gtk::accessible::Property::Label(&title.label())]),
+            None => self.holder.reset_property(gtk::AccessibleProperty::Label),
+        }
     }
 
     /// Shows the page of `route` in place of the one shown.
     pub fn show(self: &Rc<Self>, route: Route) {
+        // the page goes from under the keyboard, which GTK would hand on to the sidebar or to "Voltar"
+        if self.holder.is_focus() || inside(&self.holder) {
+            crate::actions::rest_on(&self.holder);
+        }
         // what the page before asked for stops
         self.page.replace(gio::Cancellable::new()).cancel();
         self.watchers.borrow_mut().clear();
@@ -628,6 +699,7 @@ impl Loja {
         self.keep_reviews_for(&route);
         self.sync_nav();
         while let Some(child) = self.holder.first_child() {
+            crate::memory::note_what_is_left(&child);
             self.holder.remove(&child);
         }
         let page = match &route {
@@ -652,6 +724,7 @@ impl Loja {
             },
         };
         self.holder.append(&page);
+        self.name_the_page();
         crate::memory::after_leaving_a_page();
     }
 
@@ -662,7 +735,25 @@ impl Loja {
         if matches!(route, Route::Aur(_)) {
             return self.queue_changed();
         }
+        let place = |loja: &Self| crate::actions::find(loja.holder.upcast_ref(), &|widget| widget.has_css_class(crate::actions::RESTING_PLACE)).and_downcast::<gtk::Box>();
+        let had_focus = self.holder.is_focus() || inside(&self.holder);
+        let pressed = place(self).and_then(|action| crate::actions::focused_label(&action));
         self.show(route);
+        if had_focus {
+            match place(self) {
+                Some(action) if action.is_visible() => crate::actions::rest(&action, pressed),
+                // the Fila has it: its line is there in place of the buttons
+                Some(_) => {
+                    let line = crate::actions::find(self.holder.upcast_ref(), &|widget| widget.has_css_class("task-line"));
+                    glib::idle_add_local_once(move || {
+                        if let Some(line) = line.filter(crate::actions::still_rests) {
+                            crate::actions::rest_on(&line);
+                        }
+                    });
+                }
+                None => {}
+            }
+        }
     }
 
     /// The catalogue as this account may see it.
